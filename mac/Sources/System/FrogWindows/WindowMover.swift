@@ -77,6 +77,19 @@ public actor WindowMover<Access: WindowFrameAccess> {
         return applied
     }
 
+    /// Moves and resizes a window to `frame` without recording it in Restore history (for drag-away size restore).
+    public func setFrame(_ frame: CGRect, of window: Handle) async throws(WindowError) {
+        guard access.isTrusted else { throw .notTrusted }
+        let state = await access.state(of: window)
+        guard !state.fullScreen else { throw .fullScreen }
+        let current = try await access.frame(of: window)
+        guard frame != current else { return }
+        guard state.movable else { throw .notMovable }
+        let resize = frame.size != current.size
+        if resize, !state.resizable { throw .notResizable }
+        try await access.setFrame(frame, of: window, resize: resize)
+    }
+
     /// Where an action would put the window; for Restore, the frame it would return to. Writes nothing.
     public func preview(_ action: WindowAction, of window: Handle, id: WindowID, displays: [DisplayInfo],
                         options: WindowLayoutOptions = .plain) async -> CGRect? {

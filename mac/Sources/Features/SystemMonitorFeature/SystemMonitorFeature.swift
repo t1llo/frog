@@ -14,8 +14,6 @@ public final class SystemMonitorFeature: Feature {
 
     static let menuBarItemAction: ActionID = "system-monitor.menu-bar-item"
     static let openAction: ActionID = "system-monitor.open"
-    /// Registered by the app: opens the settings window on the page of the feature whose id is the input's text.
-    static let openSettingsAction: ActionID = "settings.open"
 
     private let context: FeatureContext
     private let settings: SettingsBox<SystemMonitorSettings>
@@ -75,13 +73,13 @@ public final class SystemMonitorFeature: Feature {
         meterShown = true
         model.setLiveReadout(true)
         guard placesStatusItem else { return }
-        let actions = context.actions
         let item = MenuBarItem(id: Self.info.id.rawValue) {
             MeterLabel(model: model)
         } popup: { [weak self] in
-            MonitorPopup(model: model, actions: actions) { self?.item?.closePopup() }
+            MonitorPopup(model: model, openPage: { self?.context.showOwnPage() }, close: { self?.item?.closePopup() })
         }
         item.isVisible = true
+        item.button?.toolTip = MonitorFormat.description(model.menuReading)
         self.item = item
         model.onMenuReadingChange = { [weak item] reading in
             let description = MonitorFormat.description(reading)
@@ -112,9 +110,8 @@ public final class SystemMonitorFeature: Feature {
                 guard let self else { return }
                 if let item = self.item {
                     item.openPopup()
-                } else if self.context.actions.action(Self.openSettingsAction) != nil {
-                    try await self.context.actions.run(Self.openSettingsAction,
-                                                       ActionInput(source: .commandBar, text: Self.info.id.rawValue))
+                } else {
+                    self.context.showOwnPage()
                 }
             },
         ]

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import FrogCore
 import FrogInput
@@ -17,7 +18,7 @@ import Testing
     }
 
     @Test func partialAndWrongTypedFieldsFallBackOneByOne() throws {
-        let value = try decode(#"{"autoHide": false, "autoHideSeconds": "soon", "startHidden": 1, "showOnHover": true, "shortcut": 7}"#)
+        let value = try decode(#"{"autoHide": false, "autoHideSeconds": "soon", "startHidden": 1, "showOnHover": true, "shortcut": 7, "unknown": "ignored"}"#)
         #expect(!value.autoHide)
         #expect(value.autoHideSeconds == 10)
         #expect(!value.startHidden)
@@ -27,10 +28,13 @@ import Testing
 
     @Test func theDelayIsKeptWithinOneSecondAndAnHour() throws {
         #expect(try decode(#"{"autoHideSeconds": 0}"#).autoHideSeconds == 1)
+        #expect(try decode(#"{"autoHideSeconds": -10}"#).autoHideSeconds == 1)
         #expect(try decode(#"{"autoHideSeconds": 99999}"#).autoHideSeconds == 3600)
         #expect(try decode(#"{"autoHideSeconds": 2.5}"#).autoHideSeconds == 2.5)
         var value = HiddenBarSettings()
         value.autoHideSeconds = .infinity
+        #expect(value.normalized.autoHideSeconds == 10)
+        value.autoHideSeconds = .nan
         #expect(value.normalized.autoHideSeconds == 10)
         value.autoHideSeconds = -4
         #expect(value.normalized.autoHideSeconds == 1)
@@ -57,6 +61,7 @@ import Testing
     struct Harness {
         let fixture: OrganizerFixture
         let input: FakeInputService
+        let navigation: FakeAppNavigation
         let actions: ActionRegistry
         let store: SettingsStore
         let feature: HiddenBarFeature
@@ -64,10 +69,12 @@ import Testing
         init() {
             fixture = OrganizerFixture()
             input = FakeInputService()
+            navigation = FakeAppNavigation()
             actions = ActionRegistry()
             store = SettingsStore(persistence: MemorySettingsPersistence(), debounce: .milliseconds(1))
             let services = Services()
             services.register((any InputService).self, input)
+            services.register((any AppNavigation).self, navigation)
             let fixture = self.fixture
             services.register(HiddenBarSystem.self, HiddenBarSystem { fixture.makeOrganizer() })
             feature = HiddenBarFeature(context: FeatureContext(id: HiddenBarFeature.info.id, services: services,
@@ -123,14 +130,21 @@ import Testing
         try await Task.sleep(for: .milliseconds(20))
         #expect(harness.input.registrations.isEmpty)
 
-        // A clash is refused and said on the page.
+        // A clash is refused and said on the page; once freed, a settings reapply claims it.
         harness.input.refusals[first] = .takenByAnotherApp
         harness.settings.value.shortcut = first
         try await Task.sleep(for: .milliseconds(20))
         #expect(harness.feature.model.shortcutError == ShortcutError.takenByAnotherApp.description)
+        #expect(harness.input.registrations.isEmpty)
+        harness.input.refusals[first] = nil
+        harness.settings.value.autoHide.toggle()
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(harness.feature.model.shortcutError == nil)
+        #expect(harness.input.registrations.map(\.combo) == [first])
         harness.settings.value.shortcut = nil
         try await Task.sleep(for: .milliseconds(20))
         #expect(harness.feature.model.shortcutError == nil)
+        #expect(harness.input.registrations.isEmpty)
         await harness.feature.stop()
     }
 
@@ -174,15 +188,27 @@ import Testing
         await harness.feature.stop()
     }
 
-    @Test func theArrowsSettingsItemAsksForThePage() async throws {
+    @Test func theArrowsSettingsItemOpensOwnSettingsPage() async throws {
         let harness = Harness()
         await harness.feature.start()
-        nonisolated(unsafe) var asked: [String] = []
-        let token = NotificationCenter.default.addObserver(forName: HiddenBarFeature.openSettingsNotification, object: nil,
-                                                           queue: nil) { note in asked.append(note.object as? String ?? "") }
-        defer { NotificationCenter.default.removeObserver(token) }
         harness.fixture.items.menuAction?(.settings)
-        #expect(asked == ["hidden-bar"])
+        #expect(harness.navigation.shown == [HiddenBarFeature.info.id])
+        await harness.feature.stop()
+    }
+
+    @Test func appTerminationRestoresCompactWidthsWhileHidden() async throws {
+        let harness = Harness()
+        harness.settings.value.alwaysHiddenSection = true
+        await harness.feature.start()
+        let organizer = try #require(harness.feature.model.organizer)
+        organizer.tick()
+        organizer.toggle()
+        #expect(harness.fixture.items.lengths[.divider] == 2880)
+        #expect(harness.fixture.items.lengths[.permanentDivider] == 2880)
+        NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: nil)
+        #expect(harness.fixture.items.active.isEmpty, "Quitting takes every helper out of the bar")
+        #expect(harness.fixture.items.removedLengths == [.toggle: 24, .divider: 18, .permanentDivider: 18],
+                "Hidden icons come back before the process exits")
         await harness.feature.stop()
     }
 }

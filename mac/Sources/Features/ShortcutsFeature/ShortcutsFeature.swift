@@ -414,8 +414,9 @@ final class RecorderInput: InputService {
     func owner(of combo: KeyCombo) -> ActionID? { base.owner(of: combo) }
     func registeredShortcuts() -> [(combo: KeyCombo, action: ActionID)] { base.registeredShortcuts() }
     func suspendShortcuts() -> InputSubscription { base.suspendShortcuts() }
-    func subscribe(_ gesture: FrogInput.Gesture, handler: @escaping @MainActor (GestureEvent) -> Void) -> InputSubscription {
-        base.subscribe(gesture, handler: handler)
+    func subscribe(_ gesture: FrogInput.Gesture, for action: ActionID?,
+                   handler: @escaping @MainActor (GestureEvent) -> Void) -> InputSubscription {
+        base.subscribe(gesture, for: action, handler: handler)
     }
     func requestPermission() { base.requestPermission() }
 }

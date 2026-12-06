@@ -23,8 +23,8 @@ public struct SensorRequest: Equatable, Sendable {
 ///     task.cancel()   // the last subscriber leaving stops the sampling
 ///
 /// Several subscribers share one sampler: it runs at the shortest interval asked for and reads the union of the
-/// kinds; each subscriber hears at about its own interval. Sampling pauses while the Mac or its displays sleep and
-/// starts again, with fresh baselines, on wake.
+/// kinds; each subscriber hears at about its own interval. Sampling pauses while the Mac sleeps, its displays are dark,
+/// the screen is locked or another user's session is active, and starts again, with fresh baselines, on wake.
 public protocol SensorService: AnyObject, Sendable {
     /// A stream of readings for as long as it is iterated. A subscriber that arrives while a recent reading exists
     /// gets it at once. Ending the iteration (or cancelling its task) ends the subscription.

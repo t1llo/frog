@@ -20,6 +20,7 @@ public final class FakeInputService: InputService {
     public private(set) var permissionRequests = 0
 
     private var handlers: [Int: @MainActor (GestureEvent) -> Void] = [:]
+    private var gestureActions: [Int: ActionID] = [:]
     private var nextID = 0
 
     public init(permission: InputStatus.Permission = .granted) {
@@ -41,10 +42,27 @@ public final class FakeInputService: InputService {
         return ShortcutRules.validate(combo, reserved: [])
     }
 
-    public func owner(of combo: KeyCombo) -> ActionID? { registrations.first { $0.combo == combo }?.action }
+    public func owner(of combo: KeyCombo) -> ActionID? {
+        if let action = registrations.first(where: { $0.combo == combo })?.action { return action }
+        for entry in gestures {
+            guard case .switcher(let keyCode, let modifiers) = entry.gesture else { continue }
+            let base = modifiers.subtracting(.shift)
+            guard !base.isEmpty, keyCode == combo.keyCode else { continue }
+            if combo.modifiers == base || combo.modifiers == base.union(.shift) {
+                return gestureActions[entry.id] ?? GestureHub.defaultSwitcherAction
+            }
+        }
+        return nil
+    }
 
     public func registeredShortcuts() -> [(combo: KeyCombo, action: ActionID)] {
-        registrations.map { ($0.combo, $0.action) }
+        let switchers: [(combo: KeyCombo, action: ActionID)] = gestures.compactMap { entry in
+            guard case .switcher(let keyCode, let modifiers) = entry.gesture else { return nil }
+            let base = modifiers.subtracting(.shift)
+            guard !base.isEmpty else { return nil }
+            return (KeyCombo(keyCode: keyCode, modifiers: base), gestureActions[entry.id] ?? GestureHub.defaultSwitcherAction)
+        }
+        return registrations.map { ($0.combo, $0.action) } + switchers
     }
 
     public func suspendShortcuts() -> InputSubscription {
@@ -52,10 +70,12 @@ public final class FakeInputService: InputService {
         return InputSubscription { [weak self] in onMain { self?.suspensions -= 1 } }
     }
 
-    public func subscribe(_ gesture: Gesture, handler: @escaping @MainActor (GestureEvent) -> Void) -> InputSubscription {
+    public func subscribe(_ gesture: Gesture, for action: ActionID?,
+                          handler: @escaping @MainActor (GestureEvent) -> Void) -> InputSubscription {
         nextID += 1
         let id = nextID
         gestures.append((id, gesture))
+        if let action { gestureActions[id] = action }
         handlers[id] = handler
         status.tap = status.permission == .granted ? .running : .unavailable
         return InputSubscription { [weak self] in onMain { self?.unsubscribe(id) } }
@@ -75,8 +95,9 @@ public final class FakeInputService: InputService {
     }
 
     /// Sends `event` to every live subscription of `gesture`. A `.escape` ends a `.nextEscape` subscription,
-    /// newest first, as the real service does.
+    /// newest first, as the real service does. Switcher gestures are ignored while shortcuts are suspended.
     public func send(_ event: GestureEvent, to gesture: Gesture) {
+        if suspensions > 0, case .switcher = gesture { return }
         let matching = gestures.filter { $0.gesture == gesture }
         if gesture == .nextEscape, let newest = matching.last {
             let handler = handlers[newest.id]
@@ -91,6 +112,7 @@ public final class FakeInputService: InputService {
 
     private func unsubscribe(_ id: Int) {
         gestures.removeAll { $0.id == id }
+        gestureActions[id] = nil
         handlers[id] = nil
         if gestures.isEmpty { status.tap = .off }
     }

@@ -71,11 +71,36 @@ import Testing
         _ = await stale.load()
         #expect(counter.value == 4)
     }
+
+    @Test func invalidatingDuringAnInFlightScanTriggersANewScanNextLoad() async {
+        let counter = Counter()
+        let (entered, enterContinuation) = AsyncStream.makeStream(of: Void.self)
+        let release = DispatchSemaphore(value: 0)
+        let catalog = AppCatalog(freshFor: .seconds(60)) {
+            let n = counter.incrementAndGet()
+            if n == 1 {
+                enterContinuation.yield()
+                enterContinuation.finish()
+                _ = release.wait(timeout: .now() + 2)
+            }
+            return [CatalogApp(path: "/App\(n).app", bundleID: "com.example.app\(n)", name: "App \(n)")]
+        }
+        let first = Task { await catalog.load() }
+        for await _ in entered {}
+        await catalog.invalidate()
+        release.signal()
+        let initial = await first.value
+        #expect(initial.map(\.name) == ["App 1"])
+        let refreshed = await catalog.load()
+        #expect(refreshed.map(\.name) == ["App 2"])
+        #expect(counter.value == 2)
+    }
 }
 
 final class Counter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
     func increment() { lock.withLock { count += 1 } }
+    func incrementAndGet() -> Int { lock.withLock { count += 1; return count } }
     var value: Int { lock.withLock { count } }
 }

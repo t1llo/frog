@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import FrogCore
 import Testing
@@ -289,6 +290,79 @@ struct GestureServiceTests {
         event.setIntegerValueField(.eventSourceUserData, value: TapContext.frogEventMarker)
         #expect(!marked.receive(type: .keyDown, event: event))
     }
+
+    @Test func switcherChordAndShiftCountAsTakenAndAppearInRegisteredShortcuts() throws {
+        let rig = Rig()
+        let cmdTab = KeyCombo(keyCode: KeyCode.tab, modifiers: .command)
+        let shiftCmdTab = KeyCombo(keyCode: KeyCode.tab, modifiers: [.command, .shift])
+        let token = rig.service.subscribe(.switcher(keyCode: KeyCode.tab, modifiers: .command),
+                                          for: "window-switcher.switch") { _ in }
+        #expect(rig.service.owner(of: cmdTab) == "window-switcher.switch")
+        #expect(rig.service.owner(of: shiftCmdTab) == "window-switcher.switch")
+        #expect(rig.service.validate(cmdTab, for: "other.action") == .takenByFrog("window-switcher.switch"))
+        #expect(rig.service.validate(shiftCmdTab, for: "other.action") == .takenByFrog("window-switcher.switch"))
+        #expect(throws: ShortcutError.takenByFrog("window-switcher.switch")) {
+            _ = try rig.service.register(cmdTab, for: "other.action", onPress: {})
+        }
+        #expect(throws: ShortcutError.takenByFrog("window-switcher.switch")) {
+            _ = try rig.service.register(shiftCmdTab, for: "other.action", onPress: {})
+        }
+        let listed = rig.service.registeredShortcuts()
+        #expect(listed.contains { $0.combo == cmdTab && $0.action == "window-switcher.switch" })
+
+        token.cancel()
+        #expect(rig.service.owner(of: cmdTab) == nil)
+        #expect(rig.service.owner(of: shiftCmdTab) == nil)
+        #expect(rig.service.validate(cmdTab, for: "other.action") == nil)
+        #expect(rig.service.validate(shiftCmdTab, for: "other.action") == nil)
+        #expect(!rig.service.registeredShortcuts().contains { $0.action == "window-switcher.switch" })
+    }
+
+    @Test func suspendShortcutsPausesSwitcherGesturesWhileKeepingConflictOwnership() async {
+        let rig = Rig()
+        var events: [GestureEvent] = []
+        let switcher = rig.service.subscribe(.switcher(keyCode: KeyCode.tab, modifiers: .command),
+                                             for: "window-switcher.switch") { events.append($0) }
+        let cmdTabDown = KeyEvent(.keyDown, keyCode: KeyCode.tab, flags: EventFlags(holding: .leftCommand), time: 1)
+        let cmdTab = KeyCombo(keyCode: KeyCode.tab, modifiers: .command)
+
+        // While suspended (recorder recording), ⌘Tab passes through untouched and does not trigger the switcher,
+        // while validate/owner still recognize the switcher's chord for conflict checks.
+        let outer = rig.service.suspendShortcuts()
+        let inner = rig.service.suspendShortcuts()
+        #expect(!rig.feed(cmdTabDown))
+        #expect(rig.service.owner(of: cmdTab) == "window-switcher.switch")
+        #expect(rig.service.validate(cmdTab, for: "other.action") == .takenByFrog("window-switcher.switch"))
+
+        // Still paused until the outer suspension ends.
+        inner.cancel()
+        #expect(!rig.feed(cmdTabDown))
+
+        // Resumed: ⌘Tab triggers the switcher again.
+        outer.cancel()
+        #expect(rig.feed(cmdTabDown))
+        await settle { events == [.switcher(.began(backwards: false))] }
+        #expect(events == [.switcher(.began(backwards: false))])
+        switcher.cancel()
+    }
+
+    @Test func recorderContainerSuspendsSwitcherWhileFocusedAndResumesOnBlur() {
+        let rig = Rig()
+        let switcher = rig.service.subscribe(.switcher(keyCode: KeyCode.tab, modifiers: .command),
+                                             for: "window-switcher.switch") { _ in }
+        let field = NSView()
+        let container = RecorderContainer(field: field, input: rig.service)
+        let cmdTabDown = KeyEvent(.keyDown, keyCode: KeyCode.tab, flags: EventFlags(holding: .leftCommand), time: 1)
+
+        container.focusChanged(field)
+        #expect(container.isSuspended)
+        #expect(!rig.feed(cmdTabDown), "Pressing ⌘Tab while recording must not trigger the switcher")
+
+        container.focusChanged(NSView())
+        #expect(!container.isSuspended)
+        #expect(rig.feed(cmdTabDown), "Switcher works again once recording finishes")
+        switcher.cancel()
+    }
 }
 
 @MainActor
@@ -309,5 +383,27 @@ struct FakeInputServiceTests {
         shortcut.cancel()
         #expect(!fake.press(commandK))
         _ = escape
+    }
+
+    @Test func switcherChordsCountAsTakenAndPauseWhenSuspended() throws {
+        let fake = FakeInputService()
+        let cmdTab = KeyCombo(keyCode: KeyCode.tab, modifiers: .command)
+        let shiftCmdTab = KeyCombo(keyCode: KeyCode.tab, modifiers: [.command, .shift])
+        var received: [GestureEvent] = []
+        let sub = fake.subscribe(.switcher(keyCode: KeyCode.tab, modifiers: .command),
+                                 for: "window-switcher.switch") { received.append($0) }
+        #expect(fake.owner(of: cmdTab) == "window-switcher.switch")
+        #expect(fake.owner(of: shiftCmdTab) == "window-switcher.switch")
+        #expect(fake.validate(cmdTab, for: "other") == .takenByFrog("window-switcher.switch"))
+        #expect(fake.validate(shiftCmdTab, for: "other") == .takenByFrog("window-switcher.switch"))
+        #expect(fake.registeredShortcuts().contains { $0.combo == cmdTab && $0.action == "window-switcher.switch" })
+
+        let pause = fake.suspendShortcuts()
+        fake.send(.switcher(.began(backwards: false)), to: .switcher(keyCode: KeyCode.tab, modifiers: .command))
+        #expect(received.isEmpty)
+        pause.cancel()
+        fake.send(.switcher(.began(backwards: false)), to: .switcher(keyCode: KeyCode.tab, modifiers: .command))
+        #expect(received == [.switcher(.began(backwards: false))])
+        sub.cancel()
     }
 }

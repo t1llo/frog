@@ -46,8 +46,8 @@ enum QuickCalculation {
         if let first = parts.first, let split = splitNumber(first) { parts.replaceSubrange(0...0, with: [split.number, split.unit]) }
         guard parts.count == 4, ["to", "in", "as", "="].contains(parts[2]),
               let value = Double(parts[0].replacingOccurrences(of: ",", with: "")), value.isFinite,
-              let from = unit(parts[1]), let to = unit(parts[3]), type(of: from) == type(of: to) else { return nil }
-        let converted = Measurement(value: value, unit: from).converted(to: to).value
+              let from = unit(parts[1]), let to = unit(parts[3]), from.kind == to.kind else { return nil }
+        let converted = Measurement(value: value, unit: from.unit).converted(to: to.unit).value
         guard converted.isFinite else { return nil }
         return "\(format(converted)) \(parts[3])"
     }
@@ -58,61 +58,69 @@ enum QuickCalculation {
         return (String(token[..<index]), String(token[index...]))
     }
 
-    private static func unit(_ name: String) -> Dimension? {
+    private enum UnitKind { case length, mass, temperature, duration, volume, speed, area, storage }
+    private struct UnitEntry { let kind: UnitKind; let unit: Dimension }
+
+    private static func unit(_ name: String) -> UnitEntry? {
         var name = name
         if name.hasPrefix("°") { name.removeFirst() }
         return units[name]
     }
 
-    private static let units: [String: Dimension] = {
-        var table: [String: Dimension] = [:]
-        func add(_ unit: Dimension, _ names: String...) { for name in names { table[name] = unit } }
-        add(UnitLength.millimeters, "mm", "millimeter", "millimeters", "millimetre", "millimetres")
-        add(UnitLength.centimeters, "cm", "centimeter", "centimeters", "centimetre", "centimetres")
-        add(UnitLength.meters, "m", "meter", "meters", "metre", "metres")
-        add(UnitLength.kilometers, "km", "kilometer", "kilometers", "kilometre", "kilometres")
-        add(UnitLength.inches, "in", "inch", "inches", "\"")
-        add(UnitLength.feet, "ft", "foot", "feet", "'")
-        add(UnitLength.yards, "yd", "yard", "yards")
-        add(UnitLength.miles, "mi", "mile", "miles")
-        add(UnitLength.nauticalMiles, "nmi", "nautical")
-        add(UnitMass.milligrams, "mg", "milligram", "milligrams")
-        add(UnitMass.grams, "g", "gram", "grams")
-        add(UnitMass.kilograms, "kg", "kilogram", "kilograms", "kilo", "kilos")
-        add(UnitMass.metricTons, "t", "tonne", "tonnes")
-        add(UnitMass.ounces, "oz", "ounce", "ounces")
-        add(UnitMass.pounds, "lb", "lbs", "pound", "pounds")
-        add(UnitMass.stones, "st", "stone", "stones")
-        add(UnitTemperature.celsius, "c", "celsius")
-        add(UnitTemperature.fahrenheit, "f", "fahrenheit")
-        add(UnitTemperature.kelvin, "k", "kelvin")
-        add(UnitDuration.milliseconds, "ms", "millisecond", "milliseconds")
-        add(UnitDuration.seconds, "s", "sec", "secs", "second", "seconds")
-        add(UnitDuration.minutes, "min", "mins", "minute", "minutes")
-        add(UnitDuration.hours, "h", "hr", "hrs", "hour", "hours")
-        add(UnitVolume.milliliters, "ml", "milliliter", "milliliters", "millilitre", "millilitres")
-        add(UnitVolume.liters, "l", "liter", "liters", "litre", "litres")
-        add(UnitVolume.gallons, "gal", "gallon", "gallons")
-        add(UnitVolume.fluidOunces, "floz")
-        add(UnitVolume.cups, "cup", "cups")
+    // Explicit kinds rather than `type(of:)` equality: Foundation's built-in units are private `_NSStatic_*`
+    // subclasses, whereas a custom `UnitSpeed(symbol:converter:)` is `NSUnitSpeed`.
+    private static let units: [String: UnitEntry] = {
+        var table: [String: UnitEntry] = [:]
+        func add(_ kind: UnitKind, _ unit: Dimension, _ names: String...) {
+            let entry = UnitEntry(kind: kind, unit: unit)
+            for name in names { table[name] = entry }
+        }
+        add(.length, UnitLength.millimeters, "mm", "millimeter", "millimeters", "millimetre", "millimetres")
+        add(.length, UnitLength.centimeters, "cm", "centimeter", "centimeters", "centimetre", "centimetres")
+        add(.length, UnitLength.meters, "m", "meter", "meters", "metre", "metres")
+        add(.length, UnitLength.kilometers, "km", "kilometer", "kilometers", "kilometre", "kilometres")
+        add(.length, UnitLength.inches, "in", "inch", "inches", "\"")
+        add(.length, UnitLength.feet, "ft", "foot", "feet", "'")
+        add(.length, UnitLength.yards, "yd", "yard", "yards")
+        add(.length, UnitLength.miles, "mi", "mile", "miles")
+        add(.length, UnitLength.nauticalMiles, "nmi", "nautical")
+        add(.mass, UnitMass.milligrams, "mg", "milligram", "milligrams")
+        add(.mass, UnitMass.grams, "g", "gram", "grams")
+        add(.mass, UnitMass.kilograms, "kg", "kilogram", "kilograms", "kilo", "kilos")
+        add(.mass, UnitMass.metricTons, "t", "tonne", "tonnes")
+        add(.mass, UnitMass.ounces, "oz", "ounce", "ounces")
+        add(.mass, UnitMass.pounds, "lb", "lbs", "pound", "pounds")
+        add(.mass, UnitMass.stones, "st", "stone", "stones")
+        add(.temperature, UnitTemperature.celsius, "c", "celsius")
+        add(.temperature, UnitTemperature.fahrenheit, "f", "fahrenheit")
+        add(.temperature, UnitTemperature.kelvin, "k", "kelvin")
+        add(.duration, UnitDuration.milliseconds, "ms", "millisecond", "milliseconds")
+        add(.duration, UnitDuration.seconds, "s", "sec", "secs", "second", "seconds")
+        add(.duration, UnitDuration.minutes, "min", "mins", "minute", "minutes")
+        add(.duration, UnitDuration.hours, "h", "hr", "hrs", "hour", "hours")
+        add(.volume, UnitVolume.milliliters, "ml", "milliliter", "milliliters", "millilitre", "millilitres")
+        add(.volume, UnitVolume.liters, "l", "liter", "liters", "litre", "litres")
+        add(.volume, UnitVolume.gallons, "gal", "gallon", "gallons")
+        add(.volume, UnitVolume.fluidOunces, "floz")
+        add(.volume, UnitVolume.cups, "cup", "cups")
         // Foundation rounds km/h to 0.277778 m/s; the exact factor keeps conversions to mph right.
-        add(UnitSpeed(symbol: "km/h", converter: UnitConverterLinear(coefficient: 1_000.0 / 3_600)), "kmh", "km/h", "kph")
-        add(UnitSpeed.milesPerHour, "mph")
-        add(UnitSpeed.metersPerSecond, "m/s", "mps")
-        add(UnitSpeed.knots, "kn", "knot", "knots")
-        add(UnitArea.squareMeters, "m2", "m²", "sqm")
-        add(UnitArea.squareFeet, "ft2", "ft²", "sqft")
-        add(UnitArea.hectares, "ha", "hectare", "hectares")
-        add(UnitArea.acres, "acre", "acres")
-        add(UnitInformationStorage.bytes, "b", "byte", "bytes")
-        add(UnitInformationStorage.kilobytes, "kb")
-        add(UnitInformationStorage.megabytes, "mb")
-        add(UnitInformationStorage.gigabytes, "gb")
-        add(UnitInformationStorage.terabytes, "tb")
-        add(UnitInformationStorage.kibibytes, "kib")
-        add(UnitInformationStorage.mebibytes, "mib")
-        add(UnitInformationStorage.gibibytes, "gib")
-        add(UnitInformationStorage.tebibytes, "tib")
+        add(.speed, UnitSpeed(symbol: "km/h", converter: UnitConverterLinear(coefficient: 1_000.0 / 3_600)), "kmh", "km/h", "kph")
+        add(.speed, UnitSpeed.milesPerHour, "mph")
+        add(.speed, UnitSpeed.metersPerSecond, "m/s", "mps")
+        add(.speed, UnitSpeed.knots, "kn", "knot", "knots")
+        add(.area, UnitArea.squareMeters, "m2", "m²", "sqm")
+        add(.area, UnitArea.squareFeet, "ft2", "ft²", "sqft")
+        add(.area, UnitArea.hectares, "ha", "hectare", "hectares")
+        add(.area, UnitArea.acres, "acre", "acres")
+        add(.storage, UnitInformationStorage.bytes, "b", "byte", "bytes")
+        add(.storage, UnitInformationStorage.kilobytes, "kb")
+        add(.storage, UnitInformationStorage.megabytes, "mb")
+        add(.storage, UnitInformationStorage.gigabytes, "gb")
+        add(.storage, UnitInformationStorage.terabytes, "tb")
+        add(.storage, UnitInformationStorage.kibibytes, "kib")
+        add(.storage, UnitInformationStorage.mebibytes, "mib")
+        add(.storage, UnitInformationStorage.gibibytes, "gib")
+        add(.storage, UnitInformationStorage.tebibytes, "tib")
         return table
     }()
 

@@ -25,13 +25,15 @@ public protocol InputService: AnyObject {
     /// Every shortcut registered now, with its action, for the shortcut reference.
     func registeredShortcuts() -> [(combo: KeyCombo, action: ActionID)]
 
-    /// Takes every Frog shortcut away until the token goes, so a recorder receives the keys. Nests.
+    /// Takes every Frog shortcut and switcher gesture away until the token goes, so a recorder receives the keys
+    /// without triggering shortcuts or the window switcher. Nests.
     func suspendShortcuts() -> InputSubscription
 
     /// Subscribes to a gesture that needs the event tap (holds, double taps, switcher sessions, Escape).
-    /// `handler` runs on the main actor, after the tap callback has returned. The tap exists only while at
-    /// least one gesture subscription does.
-    func subscribe(_ gesture: Gesture, handler: @escaping @MainActor (GestureEvent) -> Void) -> InputSubscription
+    /// `action`, when given for a `.switcher` gesture, names its owner in `owner(of:)`, `validate(_:for:)` and
+    /// `registeredShortcuts()`. `handler` runs on the main actor, after the tap callback has returned. The tap
+    /// exists only while at least one gesture subscription does.
+    func subscribe(_ gesture: Gesture, for action: ActionID?, handler: @escaping @MainActor (GestureEvent) -> Void) -> InputSubscription
 
     /// Permission, tap and Secure Input state, observable.
     var status: InputStatus { get }
@@ -44,6 +46,10 @@ extension InputService {
     public func register(_ combo: KeyCombo, for action: ActionID,
                          onPress: @escaping @MainActor () -> Void) throws(ShortcutError) -> InputSubscription {
         try register(combo, for: action, onPress: onPress, onRelease: nil)
+    }
+
+    public func subscribe(_ gesture: Gesture, handler: @escaping @MainActor (GestureEvent) -> Void) -> InputSubscription {
+        subscribe(gesture, for: nil, handler: handler)
     }
 }
 

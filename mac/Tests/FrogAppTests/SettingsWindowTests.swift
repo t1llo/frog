@@ -3,6 +3,7 @@ import Foundation
 import SwiftUI
 import Testing
 import FrogCore
+import FrogIntelligence
 import FrogKit
 @testable import FrogApp
 
@@ -24,11 +25,14 @@ final class PageCountingFeature: Feature {
 
 @MainActor
 func makeModel(catalog: [any Feature.Type] = FeatureCatalog.all, enabled: Bool? = nil) -> (AppEnvironment, SettingsModel) {
-    let environment = AppEnvironment(persistence: MemorySettingsPersistence(), catalog: catalog, registerServices: { _ in })
+    let environment = AppEnvironment(persistence: MemorySettingsPersistence(), catalog: catalog, registerServices: { services, settings in
+        Intelligence.register(services, settings: settings)
+    })
     if let enabled {
         for type in catalog { environment.settings.setEnabled(enabled, for: type.info.id) }
     }
-    return (environment, SettingsModel(host: environment.features, settings: environment.settings))
+    let manager = environment.services.resolveIfPresent(ModelManager.self)
+    return (environment, SettingsModel(host: environment.features, settings: environment.settings, modelManager: manager))
 }
 
 /// Lays a view out in a hosting view of `size` without a window, and returns its fitting size.
@@ -97,6 +101,9 @@ struct SettingsModelTests {
         model.query = "appear"
         model.openFirstMatch()
         #expect(model.route == .appearance)
+        model.query = "model"
+        model.openFirstMatch()
+        #expect(model.route == .models)
     }
 
     @Test func switchingAFeatureStartsAndStopsIt() async throws {
@@ -124,7 +131,7 @@ struct SettingsWindowTests {
             let host = layOut(SettingsPage(model: model, route: .feature(info.id)), size: CGSize(width: 780, height: 600))
             #expect(host.fittingSize.width > 0, "\(info.id)")
         }
-        for route in [SettingsRoute.general, .appearance] {
+        for route in [SettingsRoute.general, .appearance, .models] {
             let host = layOut(SettingsPage(model: model, route: route), size: CGSize(width: 780, height: 600))
             #expect(host.fittingSize.width > 0)
         }
@@ -144,7 +151,7 @@ struct SettingsWindowTests {
 
     @Test func wholeWindowLaysOutOnEveryRoute() {
         let (_, model) = makeModel()
-        for route in [SettingsRoute.general, .appearance] + model.features.map({ .feature($0.id) }) {
+        for route in [SettingsRoute.general, .appearance, .models] + model.features.map({ .feature($0.id) }) {
             model.route = route
             let host = layOut(SettingsRootView(model: model))
             #expect(host.fittingSize.height >= SettingsRootView.minimumSize.height)

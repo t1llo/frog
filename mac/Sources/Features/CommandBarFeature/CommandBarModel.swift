@@ -18,6 +18,8 @@ struct CommandBarDependencies {
     var openSetting: @MainActor (SystemSetting) -> Bool
     var reveal: @MainActor ([URL]) -> Void
     var copy: @MainActor (String) -> Void
+    /// The clipboard's current text and whether it carries a secret marker.
+    var readClipboard: @MainActor () -> (text: String?, isSecret: Bool) = { (nil, false) }
     /// A learned file as a hit, or nil when it is gone. Runs off the main actor.
     var existingFile: @Sendable (String) -> FileHit?
     var now: @Sendable () -> Date
@@ -64,6 +66,8 @@ final class CommandBarModel {
     @ObservationIgnored private var macSettings: [SystemSetting] = SystemSettingsCatalog.defaults
     @ObservationIgnored private var settingEntries: [CommandEntry] = []
     @ObservationIgnored private var actionEntries: [CommandEntry] = []
+    /// Pre-trimmed names for text-taking actions (`"translate hello"`), rebuilt only when the registry changes.
+    @ObservationIgnored private var actionTextEntries: [(id: ActionID, title: String, symbol: String, names: [String])] = []
     /// What the action entries were built from, so an unchanged registry costs nothing on open.
     @ObservationIgnored private var actionSignature: [String] = []
     @ObservationIgnored private var systemEntries: [CommandEntry] = []
@@ -97,6 +101,8 @@ final class CommandBarModel {
     @ObservationIgnored private var armed: CommandResult?
     @ObservationIgnored private var disarming: Task<Void, Never>?
     @ObservationIgnored private var frontApp: pid_t?
+    /// Bumped on every `open()`, so a launch still waiting for modifier release never fires behind a freshly opened bar.
+    @ObservationIgnored private var openGeneration = 0
     @ObservationIgnored private var warming: Task<Void, Never>?
     @ObservationIgnored private var refreshing: Task<Void, Never>?
     @ObservationIgnored private(set) var delivery: Task<Void, Never>?
@@ -107,7 +113,7 @@ final class CommandBarModel {
         settingEntries = macSettings.map { settingEntry($0) }
         systemEntries = SystemCommand.allCases.map { systemEntry($0) }
         emojiEntries = EmojiTable.entries.map { emojiEntry($0) }
-        toolEntries = [uuidEntry()]
+        toolEntries = makeToolEntries()
     }
 
     private var sources: CommandBarSettings.Sources { settings.value.sources }
@@ -161,6 +167,7 @@ final class CommandBarModel {
     /// Prepares the rows for a new presentation, before the panel is ordered in, so its first frame lists them.
     func open() {
         isOpen = true
+        openGeneration &+= 1
         frontApp = dependencies.frontmostApp()
         // Strengths fade with time: an index built more than an hour ago is built again.
         if dependencies.now().timeIntervalSince(choiceIndex.builtAt) > 3_600 {
@@ -205,11 +212,7 @@ final class CommandBarModel {
         refreshing = Task { [weak self] in
             let apps = await catalog.load()
             guard let self, !Task.isCancelled, isOpen else { return }
-            if apps != installed {
-                setApps(apps)
-                rebuildCatalogue()
-                updateResults()
-            }
+            setApps(apps)
         }
     }
 
@@ -236,6 +239,12 @@ final class CommandBarModel {
         guard signature != actionSignature else { return }
         actionSignature = signature
         actionEntries = listed.map { actionEntry($0) }
+        actionTextEntries = listed.map { action in
+            let names = ([action.title] + action.keywords)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            return (action.id, action.title, action.symbol, names)
+        }
     }
 
     /// Every source's rows in source order; a row listed twice keeps its first place and its last content.
@@ -311,19 +320,50 @@ final class CommandBarModel {
                             primary: CommandRun("Copy") { copy(emoji.symbol) })
     }
 
-    private func uuidEntry() -> CommandEntry {
-        let copy = dependencies.copy
-        return CommandEntry(record: SearchRecord(id: "quick:uuid", title: "Generate UUID", subtitle: "Copy a new UUID", symbol: "number"),
-                            kind: .tool, icon: .symbol("number", .gray), primary: CommandRun("Copy") { copy(UUID().uuidString) })
+    private func makeToolEntries() -> [CommandEntry] {
+        let copy = dependencies.copy, readClipboard = dependencies.readClipboard
+        func tool(_ id: String, _ title: String, _ subtitle: String, _ symbol: String, keywords: String = "",
+                  run: @escaping @MainActor () throws -> Void) -> CommandEntry {
+            CommandEntry(record: SearchRecord(id: "quick:\(id)", title: title, subtitle: subtitle, keywords: keywords, symbol: symbol),
+                         kind: .tool, icon: .symbol(symbol, .gray), primary: CommandRun("Copy") { try run() })
+        }
+        return [
+            tool("uuid", "Generate UUID", "Copy a new UUID", "number", keywords: "guid id") {
+                copy(UUID().uuidString)
+            },
+            tool("url", "Clean clipboard URL", "Remove tracking parameters and copy", "link", keywords: "utm tracking strip") {
+                let clip = readClipboard()
+                guard !clip.isSecret else { throw SystemCommandError.failed("The clipboard holds text marked as sensitive.") }
+                guard let cleaned = LinkCleaning.clean(clip.text ?? "") else {
+                    throw SystemCommandError.failed("Copy an HTTP or HTTPS URL first.")
+                }
+                copy(cleaned)
+            },
+            tool("base64-encode", "Base64 encode clipboard", "Copy the clipboard text as Base64", "lock.doc") {
+                let clip = readClipboard()
+                guard !clip.isSecret else { throw SystemCommandError.failed("The clipboard holds text marked as sensitive.") }
+                guard let text = clip.text, !text.isEmpty else { throw SystemCommandError.failed("Copy some text first.") }
+                copy(Base64Text.encoded(text))
+            },
+            tool("base64-decode", "Base64 decode clipboard", "Copy the decoded text", "lock.open") {
+                let clip = readClipboard()
+                guard !clip.isSecret else { throw SystemCommandError.failed("The clipboard holds text marked as sensitive.") }
+                guard let decoded = Base64Text.decoded(clip.text ?? ""), !decoded.isEmpty else {
+                    throw SystemCommandError.failed("The clipboard does not hold Base64 text.")
+                }
+                copy(decoded)
+            },
+        ]
     }
 
     private func fileEntry(_ file: FileHit) -> CommandEntry {
         let id = "file:\(file.path)"
         let record = SearchRecord(id: id, title: file.name, subtitle: file.location, symbol: file.isFolder ? "folder" : "doc")
-        let open = dependencies.openURL, reveal = dependencies.reveal
+        let open = dependencies.openURL, reveal = dependencies.reveal, existing = dependencies.existingFile
         return CommandEntry(record: record, kind: .file, icon: .file(key: file.path, fallback: file.isFolder ? "folder" : "doc"),
                             primary: CommandRun("Open") { [weak self] in
-                                guard FileManager.default.fileExists(atPath: file.path) else {
+                                let exists = await Task.detached(priority: .userInitiated) { existing(id) != nil }.value
+                                guard exists else {
                                     // A learned file that has gone is not suggested again.
                                     self?.forget(id)
                                     throw SystemCommandError.failed("\(file.name) is no longer there.")
@@ -336,6 +376,7 @@ final class CommandBarModel {
     // MARK: Ranking
 
     private func queryChanged() {
+        guard isOpen else { return }
         disarm()
         actionsShown = false
         if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -425,10 +466,9 @@ final class CommandBarModel {
                                      primary: CommandRun("Copy result") { copy(answer) })
             rows[entry.id] = entry
         }
-        if sources.commands {
-            for action in dependencies.registry.actions(on: .commandBar)
-            where dependencies.registry.owner(of: action.id) != CommandBarFeature.info.id {
-                guard let argument = ActionText.split(query, names: [action.title] + action.keywords) else { continue }
+        if sources.commands, query.trimmingCharacters(in: .whitespacesAndNewlines).contains(where: \.isWhitespace) {
+            for action in actionTextEntries {
+                guard let argument = ActionText.split(query, names: action.names) else { continue }
                 let record = SearchRecord(id: "action-text:\(action.id.rawValue)", title: action.title,
                                           subtitle: "“\(argument.text)”", symbol: action.symbol)
                 rows[record.id] = CommandEntry(record: record, kind: .command, icon: .symbol(action.symbol, nil),
@@ -537,18 +577,20 @@ final class CommandBarModel {
         let learnable = entry.kind != .calculation
         let file = entry.kind == .file ? fileHit(entry) : nil
         let title = entry.record.title
+        let generation = openGeneration
         requestHide()
         delivery = Task { [weak self, dependencies] in
             await dependencies.waitForRelease()
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self?.openGeneration == generation else { return }
             do {
                 try await run.perform()
                 guard let self, learnable else { return }
                 remember(typed: typed, id: pickedID, file: file)
             } catch is CancellationError {
             } catch {
-                self?.log.error("\(title) failed: \(error)")
-                dependencies.report("\(error)")
+                let message = (error as? any LocalizedError)?.errorDescription ?? error.localizedDescription
+                self?.log.error("\(title) failed: \(message)")
+                dependencies.report(message)
             }
         }
     }
@@ -643,6 +685,7 @@ final class CommandBarModel {
         choices.prune(now: dependencies.now())
         settings.value.choices = choices
         rebuildChoiceIndex()
+        if isOpen { updateResults() }
     }
 
     /// Looks for the strongest learned files off the main actor, after a load or a pick, never per keystroke.
@@ -655,6 +698,10 @@ final class CommandBarModel {
             let files = await Task.detached(priority: .utility) { ids.compactMap(existing) }.value
             guard let self, !Task.isCancelled else { return }
             learnedFiles = files
+            if isOpen, sources.files, !files.isEmpty {
+                for file in files { addFile(file) }
+                updateResults()
+            }
         }
     }
 
@@ -742,4 +789,27 @@ enum EmojiTable {
         ("🤔", "thinking"), ("👀", "eyes look"), ("✨", "sparkles"), ("💡", "idea bulb"), ("📌", "pin"), ("☕️", "coffee"),
         ("💻", "computer laptop"),
     ].map { Emoji(symbol: $0.0, words: $0.1) }
+}
+
+/// Base64 encoding and decoding for the quick clipboard tools.
+enum Base64Text {
+    /// Spaces and line breaks from wrapped text are dropped; any other character outside the alphabet still makes
+    /// the input invalid rather than being skipped into different bytes.
+    static func decoded(_ input: String) -> String? {
+        Data(base64Encoded: String(input.filter { !$0.isWhitespace })).flatMap { String(data: $0, encoding: .utf8) }
+    }
+
+    static func encoded(_ input: String) -> String { Data(input.utf8).base64EncodedString() }
+}
+
+/// Strips common tracking parameters from an HTTP or HTTPS URL.
+enum LinkCleaning {
+    static func clean(_ text: String) -> String? {
+        guard var url = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else { return nil }
+        let trackers: Set<String> = ["fbclid", "gclid", "dclid", "msclkid", "mc_cid", "mc_eid", "igshid", "si"]
+        url.queryItems = url.queryItems?.filter { !$0.name.lowercased().hasPrefix("utm_") && !trackers.contains($0.name.lowercased()) }
+        if url.queryItems?.isEmpty == true { url.queryItems = nil }
+        return url.string
+    }
 }

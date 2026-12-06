@@ -66,7 +66,7 @@ public actor InferenceResponder {
         inFlight += 1
         defer {
             inFlight -= 1
-            if request.command == .unload { Task { await self.reportIfIdle() } }
+            if request.command == .unload || request.command == .poll { Task { await self.reportIfIdle() } }
         }
         do {
             return try await handle(request)

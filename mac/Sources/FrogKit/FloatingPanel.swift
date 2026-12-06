@@ -92,6 +92,22 @@ public final class PanelPresentation {
     public init() {}
 }
 
+@MainActor
+@Observable
+private final class PanelSize {
+    var value: CGSize
+    init(_ value: CGSize) { self.value = value }
+}
+
+private struct SizedPanelRoot<Content: View>: View {
+    let size: PanelSize
+    let content: Content
+
+    var body: some View {
+        content.frame(width: size.value.width, height: size.value.height)
+    }
+}
+
 /// A floating panel built once (rule 4: panels exist before you ask): created at launch with its SwiftUI content
 /// mounted and laid out, hidden until a shortcut asks for it. Showing it only places the window on the active display
 /// and orders it front, which is well under the 50 ms budget; the time is recorded under `perfName`.
@@ -109,18 +125,19 @@ public final class PrebuiltPanel<Content: View> {
     public var onShow: (() -> Void)?
     public var onHide: (() -> Void)?
     private let host: FirstMouseHostingView<AnyView>
+    private let panelSize: PanelSize
     private(set) public var size: CGSize
 
     public init(size: CGSize, placement: PanelPlacement = .upperCenter, allowsKey: Bool = true,
                 perfName: String = "shortcut to panel", @ViewBuilder content: () -> Content) {
         self.size = size
+        self.panelSize = PanelSize(size)
         self.placement = placement
         self.perfName = perfName
         panel = FrogFloatingPanel(size: size, allowsKey: allowsKey)
-        let root = content()
+        let root = SizedPanelRoot(size: panelSize, content: content())
             .environment(presentation)
             .environment(\.frogPopupSurface, true)
-            .frame(width: size.width, height: size.height)
         host = FirstMouseHostingView(rootView: AnyView(root))
         host.sizingOptions = []
         host.safeAreaRegions = []
@@ -169,15 +186,20 @@ public final class PrebuiltPanel<Content: View> {
         if panel.isVisible { hide() } else { show() }
     }
 
-    /// Gives the panel a new size, keeping its top centre where it is.
+    /// Gives the panel a new size, keeping its top centre where it is, and resizes its SwiftUI content to match.
     public func resize(to newSize: CGSize) {
-        guard newSize != size else { return }
-        size = newSize
+        let target = CGSize(width: max(1, newSize.width.rounded()), height: max(1, newSize.height.rounded()))
+        guard target != size else { return }
+        size = target
+        panelSize.value = target
         var frame = panel.frame
-        frame.origin.x += (frame.width - newSize.width) / 2
-        frame.origin.y += frame.height - newSize.height
-        frame.size = newSize
-        panel.setFrame(frame.integral, display: panel.isVisible)
+        frame.origin.x = (frame.origin.x + (frame.width - target.width) / 2).rounded()
+        frame.origin.y = (frame.origin.y + frame.height - target.height).rounded()
+        frame.size = target
+        panel.setFrame(frame, display: panel.isVisible)
+        host.frame = NSRect(origin: .zero, size: target)
+        host.layoutSubtreeIfNeeded()
+        if panel.isVisible { panel.invalidateShadow() }
     }
 
     /// Draws the panel once, invisibly, so even the first show finds its layers rendered. Call after launch.

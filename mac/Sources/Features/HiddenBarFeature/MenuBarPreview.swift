@@ -136,46 +136,83 @@ public enum PreviewLayout {
 struct MenuBarScanner: Sendable {
     let accessibility: any AccessibilityService
 
-    struct App: Sendable {
+    struct App: Sendable, Equatable {
         var pid: pid_t
         var bundleID: String?
         var name: String
     }
+
+    /// System menu-bar owners are scanned first so the clock, Wi-Fi and battery always make the deadline.
+    private static let priorityBundles: Set<String> = [
+        "com.apple.controlcenter",
+        "com.apple.systemuiserver",
+    ]
 
     func scan(_ apps: [App], deadline: Duration = .seconds(2)) async -> [MenuBarEntry] {
         guard accessibility.isTrusted else { return [] }
         let clock = ContinuousClock()
         let end = clock.now.advanced(by: deadline)
         var entries: [MenuBarEntry] = []
-        // Answering apps first; one that timed out lately is skipped by the service anyway.
-        for app in apps.sorted(by: { !accessibility.isUnresponsive($0.pid) && accessibility.isUnresponsive($1.pid) }) {
+        // Responsive system menu-bar owners first, then other responsive apps, then unresponsive apps last.
+        let ordered = apps.enumerated().sorted { left, right in
+            let leftRank = priority(of: left.element)
+            let rightRank = priority(of: right.element)
+            return leftRank != rightRank ? leftRank < rightRank : left.offset < right.offset
+        }.map(\.element)
+        for app in ordered {
             guard !Task.isCancelled, clock.now < end else { break }
-            entries += await items(of: app)
+            do throws(AccessibilityError) {
+                entries += try await items(of: app, clock: clock, end: end)
+            } catch {
+                if error == .notTrusted { break }
+            }
         }
         return entries
     }
 
-    private func items(of app: App) async -> [MenuBarEntry] {
+    private func priority(of app: App) -> Int {
+        if accessibility.isUnresponsive(app.pid) { return 2 }
+        if let bundleID = app.bundleID, Self.priorityBundles.contains(bundleID) { return 0 }
+        return 1
+    }
+
+    private func items(of app: App, clock: ContinuousClock, end: ContinuousClock.Instant) async throws(AccessibilityError) -> [MenuBarEntry] {
         let ax = accessibility
         do throws(AccessibilityError) {
             guard let bar = try await ax.value(.element("AXExtrasMenuBar"), of: ax.application(app.pid)),
                   let children = try await ax.value(.children, of: bar) else { return [] }
             var result: [MenuBarEntry] = []
             for (index, child) in children.enumerated() {
-                guard let position = try await ax.value(.position, of: child),
-                      let size = try await ax.value(.size, of: child), size.width > 0 else { continue }
-                let identifier = try? await ax.value(.identifier, of: child)
-                let description = try? await ax.value(.string(kAXDescriptionAttribute), of: child)
-                let title = try? await ax.value(.title, of: child)
-                let label = [description, title].compactMap { $0 ?? nil }.first { !$0.isEmpty }
+                guard !Task.isCancelled, clock.now < end else { break }
+                let frame: CGRect
+                do throws(AccessibilityError) {
+                    frame = try await ax.frame(of: child)
+                } catch {
+                    if error.isAbsent { continue }
+                    throw error
+                }
+                guard frame.width > 0, frame.height > 0 else { continue }
+                let identifier = try await optionalString(.identifier, of: child)
+                let description = try await optionalString(.string(kAXDescriptionAttribute), of: child)
+                let title = try await optionalString(.title, of: child)
+                let label = [description, title].compactMap { $0 }.first { !$0.isEmpty }
                 result.append(MenuBarEntry(id: "\(app.pid).\(index)", pid: app.pid,
                                            bundleID: app.bundleID, appName: app.name, label: label,
-                                           identifier: identifier ?? nil,
-                                           frame: CGRect(origin: position, size: size)))
+                                           identifier: identifier, frame: frame))
             }
             return result
         } catch {
+            if error == .notTrusted { throw error }
             return []
+        }
+    }
+
+    private func optionalString(_ attribute: AXAttribute<String>, of element: AXElement) async throws(AccessibilityError) -> String? {
+        do throws(AccessibilityError) {
+            return try await accessibility.value(attribute, of: element)
+        } catch {
+            if error.isUnresponsive || error == .notTrusted { throw error }
+            return nil
         }
     }
 }

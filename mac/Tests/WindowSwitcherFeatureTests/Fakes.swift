@@ -67,8 +67,11 @@ final class FakeWindowService: WindowService, @unchecked Sendable {
     }
 
     func targetWindow() async -> WindowInfo? { nil }
-    func perform(_ action: WindowAction, on id: WindowID?, options: WindowLayoutOptions) async throws(WindowError) {}
+    func perform(_ action: WindowAction, on id: WindowID?, displays: [DisplayInfo]?, options: WindowLayoutOptions,
+                 from start: CGRect?) async throws(WindowError) {}
     func place(_ id: WindowID?, frame change: @escaping @Sendable (CGRect) -> CGRect) async throws(WindowError) -> CGRect { .zero }
+    func setFrame(_ frame: CGRect, on id: WindowID?) async throws(WindowError) {}
+    func forget(_ id: WindowID) async {}
     func preview(_ action: WindowAction, on id: WindowID?, options: WindowLayoutOptions) async -> CGRect? { nil }
     func lastMove(of id: WindowID) async -> WindowFrameHistory.Entry? { nil }
     func displays() async -> [DisplayInfo] { [] }
@@ -81,9 +84,11 @@ final class FakePresenter: SwitcherPresenter {
     private(set) var isShown = false
     private(set) var shows: [Bool] = []
     private(set) var hides = 0
+    private(set) var sizes: [CGSize] = []
 
     func show(takingKeyboard: Bool) { isShown = true; shows.append(takingKeyboard) }
     func hide() { if isShown { hides += 1 }; isShown = false }
+    func resize(to size: CGSize) { sizes.append(size) }
 
     /// The panel closing on its own (Escape, losing the keyboard).
     func closeByItself() { isShown = false; onHide?() }

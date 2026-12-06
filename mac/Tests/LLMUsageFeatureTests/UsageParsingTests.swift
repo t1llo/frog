@@ -381,4 +381,196 @@ import Testing
         #expect(result.filter { $0.source == .codex }.map(\.input) == [5],
                 "A zero up to the report's date is reported; one after it has not been aggregated yet")
     }
+
+    @Test func piScannerDeduplicatesForksFiltersProvidersAndSkipsIncompleteTail() async throws {
+        let root = try fixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let now = Date()
+        let stampMs = Int64((now.timeIntervalSince1970 - 120) * 1000)
+        func piMessage(provider: String, model: String, input: Int, output: Int, read: Int = 0, write: Int = 0, write1h: Int = 0, ts: Int64? = nil) throws -> Data {
+            var usage: [String: Any] = ["input": input, "output": output, "cacheRead": read, "cacheWrite": write, "cacheWrite1h": write1h]
+            if write1h == 0 { usage.removeValue(forKey: "cacheWrite1h") }
+            var msg: [String: Any] = ["role": "assistant", "provider": provider, "model": model, "usage": usage]
+            if let ts { msg["timestamp"] = ts }
+            return try jsonLine(["type": "message", "timestamp": iso(now.addingTimeInterval(-120)), "message": msg])
+        }
+        let shared = try piMessage(provider: "anthropic", model: "claude-sonnet-4-6", input: 100, output: 20, read: 50, write: 10, write1h: 4, ts: stampMs)
+        let codexLine = try piMessage(provider: "openai-codex", model: "gpt-5.1", input: 40, output: 10, ts: stampMs + 1000)
+        let ignoredBedrock = try piMessage(provider: "bedrock", model: "claude-sonnet-4-6", input: 999, output: 999, ts: stampMs + 2000)
+        let compaction = try jsonLine(["type": "compaction", "tokensBefore": 50000, "timestamp": iso(now)])
+        let noStamp = try piMessage(provider: "openai", model: "gpt-5.2", input: 5, output: 2, ts: nil)
+        let incomplete = try piMessage(provider: "anthropic", model: "claude-sonnet-4-6", input: 77, output: 77, ts: stampMs + 5000).dropLast()
+
+        try (shared + codexLine + ignoredBedrock + compaction + noStamp + incomplete).write(to: root.appendingPathComponent("session-1.jsonl"))
+        // Forked copy with the same shared message must count once.
+        try (shared + noStamp).write(to: root.appendingPathComponent("session-2-fork.jsonl"))
+
+        let sink = UsageRecordCollector()
+        let scanner = PiScanner(root: root, sink: sink, persistence: ScanStateMemory())
+        let first = await scanner.scan()
+        #expect(first.count == 3)
+        let all = Array(await sink.tokenRecords.values)
+        #expect(all.filter { $0.provider == .claude }.map(\.input) == [100])
+        #expect(all.filter { $0.provider == .claude }.map(\.cacheWrite1h) == [4])
+        #expect(all.filter { $0.provider == .openai }.map(\.input).sorted() == [5, 40])
+        #expect(all.allSatisfy { $0.source == .pi })
+        let repeated = await scanner.scan()
+        #expect(repeated.isEmpty, "Unchanged Pi files are not parsed again")
+    }
+
+    @Test func openCodeV2SessionMessageWALUpdatesAndReadOnlyFallback() async throws {
+        let root = try fixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("opencode.db")
+        var db: OpaquePointer?
+        #expect(sqlite3_open(url.path, &db) == SQLITE_OK)
+        func sql(_ statement: String) { #expect(sqlite3_exec(db, statement, nil, nil, nil) == SQLITE_OK) }
+        sql("PRAGMA journal_mode=WAL;")
+        sql("CREATE TABLE message (time_created INTEGER, data TEXT);")
+        sql("CREATE TABLE session_message (id TEXT, type TEXT, time_created INTEGER, data TEXT);")
+        let time = Int64(Date().timeIntervalSince1970 * 1000)
+        sql("INSERT INTO message VALUES (\(time - 1000), '{\"role\":\"assistant\",\"providerID\":\"openai\",\"modelID\":\"gpt-5.1\",\"tokens\":{\"input\":10}}');")
+        let v2Data = "{\"model\":{\"providerID\":\"openai\",\"id\":\"gpt-5.1\"},\"time\":{\"created\":\(time),\"completed\":\(time+1)},\"tokens\":{\"input\":100,\"output\":20,\"reasoning\":30,\"cache\":{\"read\":40,\"write\":5}}}"
+        sql("INSERT INTO session_message VALUES ('original', 'assistant', \(time), '\(v2Data)'), ('fork-copy', 'assistant', \(time), '\(v2Data)'), ('user', 'user', \(time), '\(v2Data)');")
+
+        let reader = OpenCodeReader(root: root, sink: UsageRecordCollector(), persistence: ScanStateMemory())
+        let first = await reader.scan()
+        #expect(first.warning == nil)
+        #expect(first.records.count == 2)
+        #expect(first.records.values.reduce(0) { $0 + $1.input } == 110)
+        #expect(first.records.values.reduce(0) { $0 + $1.output } == 50, "Reasoning bills as output")
+
+        sql("UPDATE session_message SET data=json_set(data,'$.tokens.input',120) WHERE id IN ('original','fork-copy');")
+        let updated = await reader.scan()
+        #expect(updated.records.values.reduce(0) { $0 + $1.input } == 130)
+
+        // Closing and removing WAL/SHM simulates OpenCode quitting cleanly.
+        sqlite3_close(db); db = nil
+        for suffix in ["-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) }
+        let afterQuit = await OpenCodeReader(root: root, sink: UsageRecordCollector(), persistence: ScanStateMemory()).scan()
+        #expect(afterQuit.warning == nil)
+        #expect(afterQuit.records.values.reduce(0) { $0 + $1.input } == 130)
+
+        #expect(OpenCodeReader.Outcome.failed(SQLITE_CANTOPEN).needsReadWrite)
+        #expect(OpenCodeReader.Outcome.failed(SQLITE_READONLY).needsReadWrite)
+        #expect(OpenCodeReader.Outcome.failed(SQLITE_READONLY | 1 << 8).needsReadWrite)
+        #expect(!OpenCodeReader.Outcome.failed(SQLITE_BUSY).needsReadWrite)
+        #expect(!OpenCodeReader.Outcome.noUsageTables.needsReadWrite)
+    }
+
+    @Test func pricingTablesHandleDateSuffixesFastModeCacheWriteTTLsAndUnknownModels() throws {
+        // claude-sonnet-4-6: $3 input, $15 output, $0.30 cache read; 5m write 1.25x ($3.75), 1h write 2x ($6)
+        let sonnet = try #require(apiCost(model: "claude-sonnet-4-6-20260925", input: 1_000_000, output: 1_000_000,
+                                          cacheWrite5m: 1_000_000, cacheWrite1h: 1_000_000, cacheRead: 1_000_000, fast: false))
+        #expect(abs(sonnet - (3 + 15 + 3.75 + 6 + 0.30)) < 1e-9)
+        let fastOpus = try #require(apiCost(model: "claude-opus-4-6", input: 1_000_000, output: 0,
+                                            cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, fast: true))
+        #expect(abs(fastOpus - 10.0) < 1e-9)
+        #expect(apiCost(model: "claude-unknown-9", input: 100, output: 100, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, fast: false) == nil)
+
+        // gpt-6-sol has explicit cacheWrite price ($2.5); gpt-5.1 falls back to input price ($1.25)
+        let sol = try #require(openAICost(model: "gpt-6-sol", input: 1_000_000, output: 1_000_000, cacheWrite: 1_000_000, cacheRead: 1_000_000))
+        #expect(abs(sol - (2 + 10 + 2.5 + 0.2)) < 1e-9)
+        let gpt51 = try #require(openAICost(model: "gpt-5.1", input: 1_000_000, output: 0, cacheWrite: 1_000_000, cacheRead: 1_000_000))
+        #expect(abs(gpt51 - (1.25 + 1.25 + 0.125)) < 1e-9)
+        #expect(openAICost(model: "gpt-future-99", input: 10, output: 10, cacheWrite: 0, cacheRead: 0) == nil)
+    }
+
+    @Test func formattingModelNamesCompactValuesAndUsageClock() throws {
+        #expect(modelName("claude-opus-5-5") == "Opus 5.5")
+        #expect(modelName("claude-haiku-4-5-20251001") == "Haiku 4.5")
+        #expect(modelName("gpt-6-sol") == "GPT-6 Sol")
+        #expect(modelName("gpt-5.3-codex") == "GPT-5.3 Codex")
+        #expect(compact(950) == "950")
+        #expect(compact(12_340) == "12.3K")
+        #expect(compact(150_000) == "150K")
+        #expect(compact(4_560_000) == "4.56M")
+        #expect(compact(1_200_000_000) == "1.2B")
+        #expect(compact(.nan) == "0")
+        #expect(TokenMetric.cost.format(12.345) == "$12.35")
+        #expect(TokenMetric.cost.format(1234.6) == "$1,235")
+        #expect(UsageClock.parse("1800000000") == Date(timeIntervalSince1970: 1_800_000_000))
+        #expect(UsageClock.parse("2026-11-07T13:40") != nil)
+        #expect(UsageClock.parse("not a date") == nil)
+    }
+
+    @Test func claudeUsageParsingAndEndpointDecoding() throws {
+        let json: [String: Any] = [
+            "five_hour": ["utilization": 25.5, "resets_at": "2026-11-07T18:00:00Z"],
+            "seven_day": ["utilization": 60, "resets_at": "2026-11-12T00:00:00Z"],
+            "seven_day_haiku": ["utilization": 5, "resets_at": "2026-11-12T00:00:00Z"],
+            "extra_usage": ["is_enabled": true, "used_credits": 1234.0, "monthly_limit": 5000.0, "currency": "usd"],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: json)
+        let usage = try ClaudeUsageEndpoint.decode(data, status: 200, retryAfter: nil)
+        #expect(usage.limits.map(\.id) == ["five_hour", "seven_day", "seven_day_haiku"])
+        #expect(usage.limits[2].label == "Week · Haiku")
+        #expect(usage.credits == Credits(usedCents: 1234, limitCents: 5000, currency: "USD"))
+
+        do {
+            _ = try ClaudeUsageEndpoint.decode(Data(#"{"error":{"message":"slow down"}}"#.utf8), status: 429, retryAfter: "180")
+            Issue.record("Expected HTTP 429 error")
+        } catch let error as FetchError {
+            #expect(error == .http(429, retryAfter: 180, message: "slow down"))
+            #expect(error.isTransient)
+        }
+        #expect(throws: FetchError.badJSON) {
+            try ClaudeUsageEndpoint.decode(Data("{}".utf8), status: 200, retryAfter: nil)
+        }
+    }
+
+    @MainActor @Test func codexLiveParsingPlanHistoryCreditsAndJWTExpiry() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let payload: [String: Any] = [
+            "plan_type": "promax",
+            "rate_limit": [
+                "primary_window": ["used_percent": 22, "limit_window_seconds": 18000, "reset_at": now.addingTimeInterval(3600).timeIntervalSince1970],
+                "secondary_window": ["used_percent": 44, "limit_window_seconds": 604800, "reset_after_seconds": 86400],
+            ],
+            "additional_rate_limits": [
+                ["limit_name": "Spark", "metered_feature": "spark", "rate_limit": [
+                    "primary_window": ["used_percent": 10, "limit_window_seconds": 18000, "reset_after_seconds": 1800],
+                ]],
+            ],
+            "credits": ["has_credits": true, "unlimited": false, "balance": "42.5"],
+        ]
+        let parsed = parseCodexUsage(payload, now: now)
+        #expect(parsed.live)
+        #expect(parsed.plan == "promax")
+        #expect(parsed.usage.limits.map(\.label) == ["Session", "Week", "Spark · Session"])
+        #expect(parsed.credits?.displayBalance == "42.5")
+        #expect(LLMUsageModel.chatGPTPlanName("promax") == "Pro Max")
+        #expect(LLMUsageModel.chatGPTPlanName("enterprise_seat") == "Enterprise")
+
+        let history = parsePlanHistory(["data_as_of": "2026-10-08T00:00:00Z", "periods": [[
+            "id": "p1", "starts_at": "2026-10-01T00:00:00Z", "ends_at": "2026-10-08T00:00:00Z",
+            "used_basis_points": 2345.0,
+            "breakdowns": [["dimension": "model", "rows": [["key": "gpt-5.3-codex", "basis_points": 2345.0]]]],
+        ]]])
+        #expect(history.periods.count == 1)
+        #expect(abs(history.periods[0].used - 23.45) < 1e-6)
+        #expect(history.periods[0].byModel.first?.name == "GPT-5.3 Codex")
+
+        let claims = try JSONSerialization.data(withJSONObject: ["exp": 1_900_000_000.0])
+        let b64 = claims.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        #expect(jwtExpiry("hdr.\(b64).sig") == Date(timeIntervalSince1970: 1_900_000_000))
+        #expect(jwtExpiry("not-a-jwt") == nil)
+    }
+
+    @Test func claudeActivityStatsCacheParsing() throws {
+        let activity = try #require(parseClaudeActivity([
+            "modelUsage": ["claude-sonnet-4-6": ["inputTokens": 20, "outputTokens": 30, "cacheReadInputTokens": 40, "cacheCreationInputTokens": 10]],
+            "totalSessions": 7,
+            "lastComputedDate": "2026-10-09",
+            "dailyActivity": [["date": "2026-10-09", "messageCount": 3], ["date": "2026-10-08", "messageCount": 0, "sessionCount": 0]],
+        ], profile: ".claude"))
+        #expect(activity.totalTokens == 100)
+        #expect(activity.cacheRead == 40)
+        #expect(activity.sessions == 7)
+        #expect(activity.activeDays == 1)
+        #expect(activity.lastActive == "2026-10-09")
+        let lifetime = UsageLifetime(activity)
+        #expect(lifetime.statistics.first { $0.name == "Total tokens" }?.value == "100")
+        #expect(parseClaudeActivity(["modelUsage": [:]], profile: ".claude") == nil)
+    }
 }

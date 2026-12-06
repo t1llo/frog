@@ -39,9 +39,14 @@ struct SettingsTests {
         let garbage = try decode(#"{"menuBarItem": "yes", "menuBarStyle": "sparkles", "menuBarPalette": 4, "interval": "fast", "extra": [1]}"#)
         #expect(garbage == SystemMonitorSettings())
         #expect(try decode(#"{"interval": 3.4}"#).interval == 2)
+        #expect(try decode(#"{"interval": 3.6}"#).interval == 5)
+        #expect(try decode(#"{"interval": 1.4}"#).interval == 1)
         #expect(try decode(#"{"interval": 60}"#).interval == 5)
         #expect(try decode(#"{"interval": -1}"#).interval == 2)
+        #expect(try decode(#"{"interval": 0}"#).interval == 2)
         #expect(try decode(#"{"interval": 1}"#).interval == 1)
+        #expect(SystemMonitorSettings.nearestInterval(.nan) == 2)
+        #expect(SystemMonitorSettings.nearestInterval(.infinity) == 2)
     }
 
     @Test func readingsNames() {
@@ -53,10 +58,16 @@ struct SettingsTests {
 
 @MainActor
 struct FeatureLifecycleTests {
+    private final class FakeNavigation: AppNavigation {
+        private(set) var opened: [FeatureID?] = []
+        func showSettings(_ feature: FeatureID?) { opened.append(feature) }
+    }
+
     /// The menu bar item is off here, so no test puts a status item on screen.
-    private func make(_ sensors: FakeSensors) -> (SystemMonitorFeature, ActionRegistry, SettingsStore) {
+    private func make(_ sensors: FakeSensors, navigation: FakeNavigation? = nil) -> (SystemMonitorFeature, ActionRegistry, SettingsStore) {
         let services = Services()
         services.register((any SensorService).self, sensors)
+        if let navigation { services.register((any AppNavigation).self, navigation) }
         let actions = ActionRegistry()
         let file = #"{"version":1,"enabled":{},"features":{"system-monitor":{"menuBarItem":false}}}"#
         let store = SettingsStore(persistence: MemorySettingsPersistence(Data(file.utf8)))
@@ -123,9 +134,42 @@ struct FeatureLifecycleTests {
     @Test func theSettingsPageIsBuiltFromTheRunningModel() async {
         let sensors = FakeSensors()
         let (feature, _, _) = make(sensors)
+        _ = feature.settingsView()
+        #expect(sensors.subscribed.isEmpty, "Before start, placeholder view samples nothing")
         await feature.start()
         _ = feature.settingsView()
         #expect(sensors.subscribed.isEmpty, "Building the page samples nothing until it is on screen")
         await feature.stop()
+        _ = feature.settingsView()
+        #expect(sensors.subscribed.isEmpty)
+    }
+
+    @Test func openActionOpensSettingsPageWhenMenuBarItemIsOff() async throws {
+        let sensors = FakeSensors()
+        let navigation = FakeNavigation()
+        let (feature, actions, _) = make(sensors, navigation: navigation)
+        await feature.start()
+        try await actions.run(SystemMonitorFeature.openAction, ActionInput(source: .commandBar))
+        #expect(navigation.opened == [SystemMonitorFeature.info.id])
+        await feature.stop()
+    }
+
+    @Test func repeatedStartAndStopAreIdempotent() async throws {
+        let sensors = FakeSensors()
+        let (feature, actions, store) = make(sensors)
+        store.box(for: SystemMonitorFeature.info.id, SystemMonitorSettings.self).value.menuBarItem = true
+        await feature.start()
+        await feature.start()
+        #expect(sensors.requests.count == 1)
+        #expect(actions.actions.count == 2)
+        await feature.stop()
+        await feature.stop()
+        try await waitUntil { sensors.requests.isEmpty }
+        #expect(actions.actions.isEmpty)
+        await feature.start()
+        #expect(feature.meterShown)
+        #expect(sensors.requests.count == 1)
+        await feature.stop()
+        try await waitUntil { sensors.requests.isEmpty }
     }
 }

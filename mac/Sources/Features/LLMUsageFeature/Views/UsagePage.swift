@@ -31,10 +31,32 @@ struct UsagePage: View {
                                                                  set: { on in model.update { $0.menuBarItem = on } }))
                         .labelsHidden()
                 }
+                if model.preferences.menuBarItem {
+                    UsageMenuBarStyleGallery(
+                        style: UsageMenuBarStyle(choice: model.preferences.menuBarStyle),
+                        palette: UsageMenuBarPalette(choice: model.preferences.menuBarPalette),
+                        render: { Self.menuBarPreview($0, $1, dark: $2) },
+                        chooseStyle: { style in model.update { $0.menuBarStyle = style.rawValue } },
+                        choosePalette: { palette in model.update { $0.menuBarPalette = palette.rawValue } })
+                }
             }
         }
         // The settings window keeps this page after it is closed or minimised, so its window says whether anyone sees it.
         .background(UsageWindowVisibility { model.setPresented($0, for: .page) })
+    }
+
+    /// Sample readings for comparing styles in the gallery.
+    static let menuBarSample = UsageReadoutFace(provider: Provider.claude.rawValue, windows: [
+        UsageWindow(id: "five_hour", title: "Session", percentage: 37, resetsAt: nil, duration: 5 * 3600),
+        UsageWindow(id: "seven_day", title: "Week", percentage: 81, resetsAt: nil, duration: 7 * 86_400),
+    ])
+
+    static func menuBarPreview(_ style: UsageMenuBarStyle, _ palette: UsageMenuBarPalette, dark: Bool) -> NSImage {
+        var face = menuBarSample
+        face.style = style
+        face.palette = palette
+        face.dark = palette != .clean && dark
+        return UsageReadout.image(face)
     }
 }
 
@@ -114,7 +136,7 @@ private struct UsageActivitySection: View {
         if model.loaded, chart.hasActivity, !chart.models.isEmpty {
             FrogSection("Models") {
                 ForEach(chart.models) { row in
-                    FrogRow(modelName(row.name)) { Text(model.format(row.value, metric: settings.metric)).monospacedDigit() }.help(row.name)
+                    FrogRow(row.name) { Text(model.format(row.value, metric: settings.metric)).monospacedDigit() }.help(row.name)
                 }
             }
         }
@@ -208,7 +230,7 @@ private struct UsageHistorySections: View {
                         FrogMeter(period.used / 100, tint: FrogStyle.accent)
                         ForEach(Array(period.byModel.prefix(4).enumerated()), id: \.offset) { _, row in
                             HStack {
-                                Text(modelName(row.name))
+                                Text(row.name)
                                 Spacer()
                                 Text(String(format: "%.1f%%", row.value)).monospacedDigit()
                             }.font(FrogType.caption).foregroundStyle(FrogStyle.muted)

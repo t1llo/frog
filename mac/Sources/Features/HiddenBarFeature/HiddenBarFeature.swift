@@ -26,10 +26,6 @@ public final class HiddenBarFeature: Feature {
     public static let info = FeatureInfo(id: "hidden-bar", name: "Hidden bar", symbol: "menubar.arrow.up.rectangle", group: .status,
                                          summary: "Tuck menu-bar icons out of sight", enabledByDefault: false)
 
-    /// Posted with the feature's id as `object` when the arrow's menu, or a click that can't hide, asks for this page.
-    /// The composition root opens Settings on the page.
-    public static let openSettingsNotification = Notification.Name("xyz.beffa.frog.openFeatureSettings")
-
     public enum ActionIDs {
         public static let toggle: ActionID = "hidden-bar.toggle"
         public static let show: ActionID = "hidden-bar.show"
@@ -53,15 +49,17 @@ public final class HiddenBarFeature: Feature {
         model = HiddenBarModel(accessibility: context.services.resolveIfPresent((any AccessibilityService).self))
     }
 
+    isolated deinit {
+        if let termination { NotificationCenter.default.removeObserver(termination) }
+    }
+
     public func start() async {
         guard !running else { return }
         running = true
         let system = context.services.resolveIfPresent(HiddenBarSystem.self) ?? .live
         let organizer = system.makeOrganizer()
         let id = Self.info.id
-        organizer.onShowSettings = {
-            NotificationCenter.default.post(name: HiddenBarFeature.openSettingsNotification, object: id.rawValue)
-        }
+        organizer.onShowSettings = { [context] in context.showOwnPage() }
         organizer.onSettingsChange = { [weak self] value in self?.settings.value = value }
         model.attach(organizer)
         // Quitting doesn't stop features; the helpers give back their room before Frog exits, so no inflated spacer
@@ -120,14 +118,16 @@ public final class HiddenBarFeature: Feature {
     }
 
     private func registerShortcut(_ combo: KeyCombo?) {
-        guard combo != registeredShortcut else { return }
+        guard let input else { return }
+        if combo == registeredShortcut, model.shortcutError == nil, combo == nil || shortcutToken != nil { return }
         shortcutToken?.cancel()
         shortcutToken = nil
-        registeredShortcut = combo
+        registeredShortcut = nil
         model.shortcutError = nil
-        guard let combo, let input else { return }
+        guard let combo else { return }
         do {
             shortcutToken = try input.register(combo, for: ActionIDs.toggle) { [weak self] in self?.model.organizer?.toggle() }
+            registeredShortcut = combo
         } catch {
             model.shortcutError = error.description
         }

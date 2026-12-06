@@ -27,6 +27,9 @@ final class SystemMonitorModel {
     @ObservationIgnored private var recorded = HistoryBuffer()
     @ObservationIgnored private var presenters: Set<MonitorPresenter> = []
     @ObservationIgnored private var liveReadout = false
+    @ObservationIgnored private var stopped = false
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var rawMenuReading: MenuReading?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private(set) var request: SensorRequest?
     /// Told when the meter's reading changes, for the status item's tooltip.
@@ -46,6 +49,7 @@ final class SystemMonitorModel {
     var isSampling: Bool { task != nil }
 
     func setPresented(_ shown: Bool, for presenter: MonitorPresenter) {
+        guard !stopped else { return }
         let was = isPresented
         if shown { presenters.insert(presenter) } else { presenters.remove(presenter) }
         guard isPresented != was else { return }
@@ -56,28 +60,32 @@ final class SystemMonitorModel {
 
     /// While the menu bar meter is on screen, its readings are taken with every overview closed too.
     func setLiveReadout(_ live: Bool) {
-        guard liveReadout != live else { return }
+        guard !stopped, liveReadout != live else { return }
         liveReadout = live
-        if !live, menuReading != nil { setMenuReading(nil) }
+        if !live {
+            rawMenuReading = nil
+            if menuReading != nil { setMenuReading(nil) }
+        }
         resubscribe()
     }
 
     /// The interval or the meter's style changed.
     func settingsChanged() {
+        guard !stopped else { return }
         resubscribe()
-        if let reading = menuReading {
-            let style = settings.value.menuBarStyle
-            let next = MenuReading(cpu: MenuReading.quantised(reading.cpu, style: style),
-                                   gpu: MenuReading.quantised(reading.gpu, style: style),
-                                   memory: MenuReading.quantised(reading.memory, style: style))
-            if next != reading { setMenuReading(next) }
+        if let raw = rawMenuReading {
+            let next = raw.quantised(style: settings.value.menuBarStyle)
+            if next != menuReading { setMenuReading(next) }
         }
     }
 
-    /// Ends sampling and forgets everything shown.
+    /// Ends sampling and forgets everything shown. Once stopped, late callbacks cannot restart it.
     func stop() {
+        stopped = true
         presenters = []
         liveReadout = false
+        rawMenuReading = nil
+        onMenuReadingChange = nil
         cancel()
         recorded.removeAll()
         if !history.isEmpty { history = [] }
@@ -87,6 +95,7 @@ final class SystemMonitorModel {
 
     /// What should be read now, or nil for nothing.
     var wantedRequest: SensorRequest? {
+        guard !stopped else { return nil }
         let interval = settings.value.duration
         if isPresented { return SensorRequest(kinds: Self.overviewKinds, interval: interval) }
         if liveReadout { return SensorRequest(kinds: .load, interval: interval) }
@@ -97,6 +106,8 @@ final class SystemMonitorModel {
         let wanted = wantedRequest
         guard wanted != request else { return }
         let old = task
+        generation += 1
+        let token = generation
         request = wanted
         task = nil
         if let wanted {
@@ -104,8 +115,8 @@ final class SystemMonitorModel {
             let stream = sensors.readings(wanted)
             task = Task { [weak self] in
                 for await reading in stream {
-                    guard !Task.isCancelled else { return }
-                    self?.receive(reading)
+                    guard !Task.isCancelled, let self, self.generation == token else { return }
+                    self.receive(reading)
                 }
             }
         }
@@ -113,18 +124,22 @@ final class SystemMonitorModel {
     }
 
     private func cancel() {
+        generation += 1
         task?.cancel()
         task = nil
         request = nil
     }
 
     func receive(_ reading: SensorSnapshot) {
+        guard !stopped else { return }
         if reading.kinds.contains(.cpu) {
             recorded.append(HistorySample(time: now(), cpu: reading.cpu.value, gpu: reading.gpu.value,
                                           memory: reading.memory?.fraction))
         }
         if liveReadout {
-            let next = MenuReading(reading, style: settings.value.menuBarStyle)
+            let raw = MenuReading(raw: reading)
+            rawMenuReading = raw
+            let next = raw.quantised(style: settings.value.menuBarStyle)
             if next != menuReading { setMenuReading(next) }
         }
         guard isPresented else { return }

@@ -31,6 +31,7 @@ final class LiveRecordingSession: RecordingSession, @unchecked Sendable {
     private let transcriber: any StreamingTranscriber
     private let lock = NSLock()
     private var samples: [Float] = []
+    private var recordedSamples = 0
     private var stateValue = State.recording
     private var lastLevel: TimeInterval = 0
     private var partialsTask: Task<Void, Never>?
@@ -94,10 +95,15 @@ final class LiveRecordingSession: RecordingSession, @unchecked Sendable {
             // The last buffers arrive while the engine drains; the state changes only after them.
             await engine.stop()
             muting?.restore()
-            lock.withLock { if stateValue == .recording { stateValue = .stopped } }
+            lock.withLock {
+                if stateValue == .recording {
+                    recordedSamples = samples.count
+                    stateValue = .stopped
+                }
+            }
             continuation.finish()
         }
-        return Double(lock.withLock { samples.count }) / 16_000
+        return Double(lock.withLock { max(samples.count, recordedSamples) }) / 16_000
     }
 
     func transcribe() async throws -> String {
@@ -120,6 +126,7 @@ final class LiveRecordingSession: RecordingSession, @unchecked Sendable {
             let text = try await Perf.measure("dictation.transcribe") {
                 try await transcriber.transcript(of: audio)
             }
+            guard state != .cancelled else { throw CancellationError() }
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
                 finish(.done)
@@ -199,6 +206,8 @@ final class WindowedTranscriber: StreamingTranscriber, @unchecked Sendable {
     let partials: AsyncStream<String>
     private let partialsContinuation: AsyncStream<String>.Continuation
     private let transcribe: Transcribe
+    private let windowSize: Int
+    private let samplesToComplete: Int
     private let lock = NSLock()
     /// Transcripts of finished windows, in order, and how many samples they cover.
     private var completed: [String] = []
@@ -209,45 +218,45 @@ final class WindowedTranscriber: StreamingTranscriber, @unchecked Sendable {
     /// The samples after the committed windows.
     private var buffer: [Float] = []
 
-    init(transcribe: @escaping Transcribe) {
+    init(windowSize: Int = WindowedTranscriber.window, tailMargin: Int = 16_000, transcribe: @escaping Transcribe) {
+        self.windowSize = windowSize
+        samplesToComplete = windowSize + tailMargin
         self.transcribe = transcribe
         (partials, partialsContinuation) = AsyncStream.makeStream(of: String.self, bufferingPolicy: .bufferingNewest(1))
     }
 
     func append(_ samples: [Float]) {
-        let window = lock.withLock { () -> [Float]? in
+        lock.withLock {
             buffer.append(contentsOf: samples)
             // One window at a time; the next starts when it is done.
-            guard windowTask == nil, !cancelled, !windowFailed, buffer.count >= Self.samplesCompletingWindow else { return nil }
-            return Array(buffer[0..<Self.window])
+            guard windowTask == nil, !cancelled, !windowFailed, buffer.count >= samplesToComplete else { return }
+            startWindowLocked(Array(buffer[0..<windowSize]))
         }
-        guard let window else { return }
-        startWindow(window)
     }
 
-    private func startWindow(_ window: [Float]) {
-        let task = Task { [weak self, transcribe] in
+    private func startWindowLocked(_ window: [Float]) {
+        windowTask = Task { [weak self, transcribe] in
             let text = try? await transcribe(window)
             self?.windowDone(text, count: window.count)
         }
-        lock.withLock { windowTask = task }
     }
 
     private func windowDone(_ text: String?, count: Int) {
-        let (next, partial): ([Float]?, String?) = lock.withLock {
+        let partial: String? = lock.withLock {
             windowTask = nil
             // A window that failed is read again with the ending, once the recording stops.
-            guard let text, !cancelled else { windowFailed = true; return (nil, nil) }
+            guard let text, !cancelled else { windowFailed = true; return nil }
             completed.append(text)
             committed += count
             // The buffer holds only what no window covers yet, so long dictations stay small.
             buffer.removeFirst(min(count, buffer.count))
             let partial = TranscriptJoin.join(completed)
-            guard buffer.count >= Self.samplesCompletingWindow else { return (nil, partial) }
-            return (Array(buffer[0..<Self.window]), partial)
+            if buffer.count >= samplesToComplete {
+                startWindowLocked(Array(buffer[0..<windowSize]))
+            }
+            return partial
         }
         if let partial { partialsContinuation.yield(partial) }
-        if let next { startWindow(next) }
     }
 
     func transcript(of audio: [Float]) async throws -> String {

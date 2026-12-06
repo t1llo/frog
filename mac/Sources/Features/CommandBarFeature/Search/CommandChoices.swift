@@ -86,7 +86,7 @@ struct CommandChoices: Codable, Equatable, Sendable {
         prune(now: now)
     }
 
-    /// Drops what has faded below 0.1 and keeps the strongest 500 pairs and 300 items. Values a file should
+    /// Drops what has faded below 0.1 and keeps the strongest 300 pairs and 200 items. Values a file should
     /// never hold (no finite strength, a date ahead of `now`, a row that is never remembered) are mended or dropped.
     mutating func prune(now: Date) {
         pairs = Self.strongest(pairs.compactMap { pair in

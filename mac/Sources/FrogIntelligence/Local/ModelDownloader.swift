@@ -114,7 +114,9 @@ public struct ModelFolder: Sendable {
     }
 
     func size(_ url: URL) -> Int64? {
-        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]), values.isRegularFile == true else { return nil }
+        var fresh = url
+        fresh.removeAllCachedResourceValues()
+        guard let values = try? fresh.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]), values.isRegularFile == true else { return nil }
         return Int64(values.fileSize ?? 0)
     }
 
@@ -263,7 +265,10 @@ struct ModelDownloader: Sendable {
             for try await chunk in response.chunks {
                 try Task.checkCancellation()
                 length += Int64(chunk.count)
-                guard length <= file.size else { break }
+                guard length <= file.size else {
+                    try? FileManager.default.removeItem(at: part)
+                    throw ChecksumMismatch(path: file.path)
+                }
                 try handle.write(contentsOf: chunk)
                 if file.sha256 != nil { hasher.update(data: chunk) }
                 received(Int64(chunk.count))
@@ -328,9 +333,10 @@ struct ModelDownloader: Sendable {
         fnmatch(pattern, path, 0) == 0
     }
 
-    /// A relative path inside the model folder: no `..`, no absolute path, no hidden folder.
+    /// A relative path inside the model folder: no `..`, no absolute path, no empty segment.
     static func isSafe(_ path: String) -> Bool {
-        !path.hasPrefix("/") && !path.split(separator: "/").contains { $0 == ".." || $0 == "." || $0.isEmpty }
+        guard !path.isEmpty, !path.hasPrefix("/"), !path.hasSuffix("/") else { return false }
+        return !path.split(separator: "/", omittingEmptySubsequences: false).contains { $0 == ".." || $0 == "." || $0.isEmpty }
     }
 
     /// The bytes macOS would free for a download the person asked for.

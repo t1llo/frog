@@ -96,6 +96,15 @@ public final class SettingsStore {
         if let stored = raw[id.rawValue] {
             do {
                 value = try stored.decode(S.self)
+            } catch DecodingError.keyNotFound {
+                do {
+                    if case .object(let defaults) = try JSONValue(encoding: S()),
+                       case .object(let existing) = stored {
+                        value = try JSONValue.object(defaults.merging(existing) { _, stored in stored }).decode(S.self)
+                    }
+                } catch {
+                    log.error("Settings for \(id) unreadable, using defaults: \(error)")
+                }
             } catch {
                 log.error("Settings for \(id) unreadable, using defaults: \(error)")
             }

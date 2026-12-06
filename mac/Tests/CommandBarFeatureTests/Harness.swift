@@ -58,6 +58,26 @@ let sampleApps: [CatalogApp] = [
     CatalogApp(path: "/System/Applications/Utilities/Terminal.app", bundleID: "com.apple.Terminal", name: "Terminal"),
 ]
 
+/// Thread-safe clock for tests that advance time across confirmation windows or frecency decay.
+final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: Date
+    init(_ start: Date = Date(timeIntervalSinceReferenceDate: 800_000_000)) { current = start }
+    var now: Date {
+        get { lock.withLock { current } }
+        set { lock.withLock { current = newValue } }
+    }
+    func advance(by interval: TimeInterval) { lock.withLock { current = current.addingTimeInterval(interval) } }
+}
+
+/// Thread-safe set of file paths treated as missing by `Harness`'s `existingFile` hook.
+final class MissingPaths: @unchecked Sendable {
+    private let lock = NSLock()
+    private var paths: Set<String> = []
+    func insert(_ path: String) { _ = lock.withLock { paths.insert(path) } }
+    func contains(_ path: String) -> Bool { lock.withLock { paths.contains(path) } }
+}
+
 /// A command bar wired to fakes.
 @MainActor
 final class Harness {
@@ -66,11 +86,15 @@ final class Harness {
     let settings: SettingsBox<CommandBarSettings>
     let files = FakeFiles()
     let system = FakeSystem()
+    let clock = TestClock()
+    let missingFiles = MissingPaths()
     var opened: [String] = []
     var copied: [String] = []
+    var clipboardText: String? = nil
+    var clipboardSecret = false
     var revealed: [URL] = []
     var reports: [String] = []
-    var now = Date(timeIntervalSinceReferenceDate: 800_000_000)
+    var waitForReleaseHook: (@MainActor () async -> Void)?
     var hides = 0
     private(set) var model: CommandBarModel!
 
@@ -79,6 +103,8 @@ final class Harness {
         let data = settingsJSON.map { Data("{\"features\": {\"command-bar\": \($0)}}".utf8) }
         store = SettingsStore(persistence: MemorySettingsPersistence(data), debounce: .seconds(3_600))
         settings = store.box(for: CommandBarFeature.info.id, CommandBarSettings.self)
+        let clock = self.clock
+        let missing = self.missingFiles
         let dependencies = CommandBarDependencies(
             registry: registry,
             apps: AppCatalog { apps },
@@ -90,9 +116,16 @@ final class Harness {
             openSetting: { [unowned self] setting in opened.append(setting.id); return true },
             reveal: { [unowned self] urls in revealed += urls },
             copy: { [unowned self] text in copied.append(text) },
-            existingFile: { id in id.hasPrefix("file:") ? FileHit(path: String(id.dropFirst(5)), isFolder: false) : nil },
-            now: { Date(timeIntervalSinceReferenceDate: 800_000_000) },
-            waitForRelease: {},
+            readClipboard: { [unowned self] in (clipboardText, clipboardSecret) },
+            existingFile: { id in
+                guard id.hasPrefix("file:") else { return nil }
+                let path = String(id.dropFirst(5))
+                return missing.contains(path) ? nil : FileHit(path: path, isFolder: false)
+            },
+            now: { clock.now },
+            waitForRelease: { [unowned self] in
+                if let hook = waitForReleaseHook { await hook() }
+            },
             frontmostApp: { 42 },
             legacyChoices: { legacy },
             report: { [unowned self] message in reports.append(message) },

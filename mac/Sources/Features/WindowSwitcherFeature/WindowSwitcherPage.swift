@@ -71,8 +71,10 @@ struct WindowSwitcherPage: View {
                 notes.append("Use Command, Option or Control with this key, so the switcher knows when you let go.")
             } else {
                 let backwards = KeyCombo(keyCode: chord.keyCode, modifiers: chord.modifiers.union(.shift))
-                if let owner = input.owner(of: chord) ?? input.owner(of: backwards) {
-                    notes.append("Another Frog shortcut (\(owner)) uses \(KeyNames.text(chord)). The switcher takes it while it is on.")
+                let otherOwner = [chord, backwards].compactMap { input.owner(of: $0) }
+                    .first { $0 != WindowSwitcherFeature.switchAction }
+                if let otherOwner {
+                    notes.append("Another Frog shortcut (\(otherOwner)) uses \(KeyNames.text(chord)). The switcher takes it while it is on.")
                 }
             }
         } else {
@@ -122,7 +124,7 @@ private struct SwitcherPreview: View {
 
     var body: some View {
         SwitcherPanelView(model: model, interactive: false, width: 560)
-            .frame(height: 94 + 4 * SwitcherLayout.rowHeight)
+            .frame(height: SwitcherLayout.size(rowCount: model.rows.count).height)
             .allowsHitTesting(false)
             .padding(.vertical, FrogStyle.space16 + FrogStyle.space8)
             .frame(maxWidth: .infinity)

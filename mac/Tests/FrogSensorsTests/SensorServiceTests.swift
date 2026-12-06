@@ -159,10 +159,65 @@ struct SensorServiceTests {
     }
 
     @Test func sleepFlagsCombine() {
-        var system = false, screens = false
-        #expect(SleepWake.asleep(after: .screens(true), system: &system, screens: &screens))
-        #expect(SleepWake.asleep(after: .system(true), system: &system, screens: &screens))
-        #expect(SleepWake.asleep(after: .system(false), system: &system, screens: &screens), "Displays still asleep")
-        #expect(!SleepWake.asleep(after: .screens(false), system: &system, screens: &screens))
+        var state = SleepWake.State()
+        func apply(_ change: SleepWake.Change) -> Bool { state.apply(change) }
+        #expect(!state.isAsleep)
+        #expect(apply(.screens(true)))
+        #expect(apply(.system(true)))
+        #expect(apply(.system(false)), "Displays still asleep")
+        #expect(!apply(.screens(false)))
+
+        #expect(apply(.locked(true)), "Screen lock pauses sampling")
+        #expect(apply(.screens(true)))
+        #expect(apply(.screens(false)), "Display waking on lock screen stays paused")
+        #expect(!apply(.locked(false)), "Unlock resumes sampling")
+
+        #expect(apply(.sessionInactive(true)), "Fast user switching pauses sampling")
+        #expect(!apply(.sessionInactive(false)))
+    }
+
+    @Test func leavingWhileAsleepResetsBaselineForNextSubscriber() async throws {
+        let reader = FakeReader()
+        let sleep = FakeSleep()
+        let sensors = service(reader, sleep: sleep)
+        let first = Listener(sensors, SensorRequest(kinds: .load, interval: .milliseconds(500)))
+        try await waitUntil { first.readings.count >= 2 }
+        sleep.continuation.yield(true)
+        try await waitUntil { await sensors.isSampling() == false }
+        let beforeLeave = reader.calls.count
+        first.cancel()
+        try await Task.sleep(for: .milliseconds(40))
+
+        // Next subscriber arrives after wake: must not receive a stale pre-sleep reading and must reset baselines.
+        let second = Listener(sensors, SensorRequest(kinds: .load, interval: .milliseconds(500)))
+        try await waitUntil { second.readings.count >= 2 }
+        #expect(reader.calls[beforeLeave].reset, "Fresh baseline after a sleep")
+        #expect(second.readings[0].cpu == .measuring)
+        #expect(second.readings[1].cpu == .value(0.25))
+        second.cancel()
+        try await waitUntil { await sensors.isSampling() == false }
+    }
+
+    @Test func newSubscriberWhileAsleepWaitsForWakeAndGetsFreshBaseline() async throws {
+        let reader = FakeReader()
+        let sleep = FakeSleep()
+        let sensors = service(reader, sleep: sleep)
+        let first = Listener(sensors, SensorRequest(kinds: .load, interval: .milliseconds(500)))
+        try await waitUntil { first.readings.count >= 2 }
+        sleep.continuation.yield(true)
+        try await waitUntil { await sensors.isSampling() == false }
+        let asleepCount = reader.calls.count
+
+        let second = Listener(sensors, SensorRequest(kinds: .load, interval: .milliseconds(500)))
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(second.readings.isEmpty, "No stale reading delivered while asleep")
+        #expect(reader.calls.count == asleepCount)
+
+        sleep.continuation.yield(false)
+        try await waitUntil { second.readings.count >= 2 }
+        #expect(reader.calls[asleepCount].reset)
+        #expect(await sensors.sampleCount() == reader.calls.count)
+        first.cancel(); second.cancel()
+        try await waitUntil { await sensors.isSampling() == false }
     }
 }

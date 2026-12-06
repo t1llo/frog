@@ -9,6 +9,8 @@ struct LLMUsageSettings: FeatureSettings {
     static let loginSources = ClaudeLoginSource.allCases.map(\.rawValue)
     static let accountsViews = ["each", "combined"]
     static let accountsMenuBarWindows = ["session", "week"]
+    static let menuBarStyles = UsageMenuBarStyle.allCases.map(\.rawValue)
+    static let menuBarPalettes = UsageMenuBarPalette.allCases.map(\.rawValue)
 
     /// The provider the menu bar, popup and page show: "Claude" or "OpenAI".
     var provider = "Claude"
@@ -26,11 +28,16 @@ struct LLMUsageSettings: FeatureSettings {
     var claudeAccountsMenuBar = "session"
     /// An item of its own in the menu bar.
     var menuBarItem = true
+    /// How the menu bar item draws its limits: "numbers", "segments", "bars" or "columns".
+    var menuBarStyle = "numbers"
+    /// Its colours: "clean", "level" or "spectrum".
+    var menuBarPalette = "clean"
 
     init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case provider, range, metric, loginSource, claudeAccounts, claudeAccountsView, claudeAccountsMenuBar, menuBarItem
+        case provider, range, metric, loginSource, claudeAccounts, claudeAccountsView, claudeAccountsMenuBar
+        case menuBarItem, menuBarStyle, menuBarPalette
     }
 
     /// Choices saved before a field existed, or of the wrong type, load with that field's default.
@@ -46,6 +53,8 @@ struct LLMUsageSettings: FeatureSettings {
         claudeAccountsView = read(.claudeAccountsView, defaults.claudeAccountsView)
         claudeAccountsMenuBar = read(.claudeAccountsMenuBar, defaults.claudeAccountsMenuBar)
         menuBarItem = read(.menuBarItem, defaults.menuBarItem)
+        menuBarStyle = read(.menuBarStyle, defaults.menuBarStyle)
+        menuBarPalette = read(.menuBarPalette, defaults.menuBarPalette)
         self = validated
     }
 
@@ -58,6 +67,8 @@ struct LLMUsageSettings: FeatureSettings {
         if !Self.loginSources.contains(next.loginSource) { next.loginSource = "Automatic" }
         if !Self.accountsViews.contains(next.claudeAccountsView) { next.claudeAccountsView = "each" }
         if !Self.accountsMenuBarWindows.contains(next.claudeAccountsMenuBar) { next.claudeAccountsMenuBar = "session" }
+        if !Self.menuBarStyles.contains(next.menuBarStyle) { next.menuBarStyle = "numbers" }
+        if !Self.menuBarPalettes.contains(next.menuBarPalette) { next.menuBarPalette = "clean" }
         return next
     }
 }

@@ -29,7 +29,7 @@ public final class WindowManagementFeature: Feature {
     private var actionsOffered: Set<ActionID> = []
     private(set) var dragMonitor: WindowDragMonitor?
     private var moveTask: Task<Void, Never>?
-    private var serviceStart: Task<Void, Never>?
+    private var leaseTask: Task<WindowLease, Never>?
 
     private var picker: PrebuiltPanel<LayoutPickerView>?
     private let pickerState = LayoutPickerState()
@@ -60,8 +60,8 @@ public final class WindowManagementFeature: Feature {
         let windows = context.service((any WindowService).self)
         self.windows = windows
         input = context.service((any InputService).self)
-        // The window list is shared with the switcher; starting it again does nothing.
-        serviceStart = Task { await windows.start() }
+        // The window list is shared with the switcher; leases keep it running until the last feature stops.
+        leaseTask = Task { await windows.lease() }
         model.macOS = environment.macOS()
         apply()
         observeSettings()
@@ -84,7 +84,11 @@ public final class WindowManagementFeature: Feature {
         previewOverlay?.close(); previewOverlay = nil
         zoneOverlays?.close(); zoneOverlays = nil
         pickerTarget = nil
-        serviceStart = nil
+        if let leaseTask {
+            self.leaseTask = nil
+            let lease = await leaseTask.value
+            await lease.release()
+        }
         // A move under way finishes; nothing new starts.
         moveTask = nil
         windows = nil
@@ -351,7 +355,7 @@ public final class WindowManagementFeature: Feature {
             frame: { await environment.frame($0) },
             apply: { [weak self] action, window, display, start in await self?.snap(action, window: window, display: display, from: start) },
             setFrame: { [weak self] frame, window in await self?.setFrame(frame, of: window) },
-            forget: { _ in },
+            forget: { [weak self] window in await self?.forget(window) },
             preview: { [weak self] frame in self?.showDragPreview(frame) },
             displays: { [weak self] in
                 let displays = environment.displays()
@@ -392,17 +396,15 @@ public final class WindowManagementFeature: Feature {
         return (entry.move.applied, entry.frame.size)
     }
 
-    /// Moves the dragged window to the layout on the display under the pointer.
+    /// Moves the dragged window to the layout on the display under the pointer, recording `start` so Restore returns
+    /// to where the drag began rather than where the window was dropped.
     private func snap(_ action: WindowAction, window: DragWindow, display: DisplayInfo, from start: CGRect) async {
         let target = target(of: window)
         guard let windows, target != .unknown else { return }
         let options = settings.value.layoutOptions(environment.macOS(), cycling: false)
-        let visible = display.visibleFrame
         let id: WindowID? = if case .window(let id) = target { id } else { nil }
         do throws(WindowError) {
-            _ = try await windows.place(id) { current in
-                WindowGeometry.target(action, window: current, displays: [visible], options: options) ?? current
-            }
+            try await windows.perform(action, on: id, displays: [display], options: options, from: start)
             model.lastProblem = nil
         } catch {
             model.lastProblem = error.description
@@ -414,7 +416,12 @@ public final class WindowManagementFeature: Feature {
         let target = target(of: window)
         guard let windows, target != .unknown else { return }
         let id: WindowID? = if case .window(let id) = target { id } else { nil }
-        _ = try? await windows.place(id) { _ in frame }
+        try? await windows.setFrame(frame, on: id)
+    }
+
+    private func forget(_ window: DragWindow) async {
+        guard let windows, case .window(let id) = target(of: window) else { return }
+        await windows.forget(id)
     }
 
     private func showDragPreview(_ frame: CGRect?) {

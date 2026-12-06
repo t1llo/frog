@@ -108,7 +108,8 @@ final class WindowSwitcherController {
         guard let chord = settings.shortcut, WindowSwitcherSettings.isUsableChord(chord) else { return }
         // A session closes before its chord changes; its events would otherwise go nowhere.
         if session.mode == .held { run(session.cancel()) }
-        gesture = input.subscribe(.switcher(keyCode: chord.keyCode, modifiers: chord.modifiers)) { [weak self] event in
+        gesture = input.subscribe(.switcher(keyCode: chord.keyCode, modifiers: chord.modifiers),
+                                  for: WindowSwitcherFeature.switchAction) { [weak self] event in
             self?.handle(event)
         }
         subscribedChord = chord
@@ -244,6 +245,7 @@ final class WindowSwitcherController {
         model.set(\.isLoading, session.isLoading)
         model.set(\.isComplete, session.isComplete)
         model.set(\.needsAccessibility, input.status.permission == .missing)
+        presenter?.resize(to: SwitcherLayout.size(rowCount: session.rows.count))
     }
 
     // MARK: The window list
@@ -272,6 +274,7 @@ final class WindowSwitcherController {
         guard snapshot.isReady, presenter?.isShown != true, let list = currentList() else { return }
         requestIcons(list.windows)
         model.set(\.rows, list.windows.map(SwitcherRow.init))
+        presenter?.resize(to: SwitcherLayout.size(rowCount: list.windows.count))
     }
 
     /// Icons of the listed apps, in list order so the top rows get theirs first and keep them longest.

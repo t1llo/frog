@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import SystemMonitorFeature
 
@@ -58,5 +59,11 @@ struct HistoryTests {
         #expect(thinned.last?.points.last == runs.last?.points.last)
         #expect(thinned[0].points.map(\.offset) == thinned[0].points.map(\.offset).sorted())
         #expect(HistoryRun.thinned(runs, maxPoints: 1000) == runs)
+    }
+
+    @Test func chipAlignmentKeepsAwayFromPointer() {
+        #expect(MonitorChart.chipAlignment(pointerAt: 0.2) == .topTrailing)
+        #expect(MonitorChart.chipAlignment(pointerAt: 0.5) == .topTrailing)
+        #expect(MonitorChart.chipAlignment(pointerAt: 0.8) == .topLeading)
     }
 }

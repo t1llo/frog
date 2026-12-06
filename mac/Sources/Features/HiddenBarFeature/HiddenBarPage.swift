@@ -205,7 +205,8 @@ private struct EntryIcon: View {
         let name = identifier.dropFirst("com.apple.menuextra.".count)
         return [
             "wifi": "wifi", "battery": "battery.100percent", "bluetooth": "bluetooth", "sound": "speaker.wave.2.fill",
-            "controlcenter": "switch.2", "focusmode": "moon.fill", "siri": "siri", "spotlight": "magnifyingglass",
+            "controlcenter": "switch.2", "bentobox": "switch.2", "focusmode": "moon.fill", "focus": "moon.fill",
+            "siri": "siri", "spotlight": "magnifyingglass",
             "display": "sun.max.fill", "airdrop": "airplayaudio", "screenmirroring": "rectangle.on.rectangle",
             "nowplaying": "play.fill", "now-playing": "play.fill", "keyboardbrightness": "light.max",
             "textinput": "keyboard", "timemachine": "clock.arrow.circlepath", "vpn": "network.badge.shield.half.filled",

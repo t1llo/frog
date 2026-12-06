@@ -39,12 +39,32 @@ struct FormatTests {
         #expect(MonitorFormat.batteryState(PowerReading(source: .battery, batteryPercent: 50)) == "On battery")
         #expect(MonitorFormat.batteryState(PowerReading(source: .adapter, batteryPercent: 100, fullyCharged: true)) == "Fully charged")
         #expect(MonitorFormat.batteryState(PowerReading(source: .adapter, batteryPercent: 80)) == "Not charging")
+        #expect(MonitorFormat.batteryState(PowerReading(source: nil, batteryPercent: 80)) == nil)
+        #expect(MonitorFormat.powerNotes(PowerReading(thermal: .fair)) == ["Warm"])
         #expect(MonitorFormat.powerNotes(PowerReading(thermal: .serious, lowPowerMode: true)) == ["Serious", "Low Power Mode"])
+        #expect(MonitorFormat.powerNotes(PowerReading(thermal: .critical)) == ["Critical"])
         #expect(MonitorFormat.powerNotes(PowerReading()).isEmpty)
         #expect([5, 18, 30.7, 38, 45].map(MonitorFormat.temperatureState) == ["Cold", "Cool", "Normal", "Warm", "Hot"])
         #expect(MonitorFormat.batteryDetail(PowerReading(health: "Good", maximumCapacity: 0.9, cycleCount: 212))
                 == "Condition Good · Maximum capacity 90% · 212 cycles")
         #expect(MonitorFormat.batteryDetail(PowerReading()) == nil)
+    }
+
+    @Test func memoryDetailIncludesSwapAndPressureOnlyWhenRelevant() {
+        let base = MemoryReading(used: 10_000_000_000, total: 16_000_000_000, app: 6_000_000_000, wired: 2_000_000_000,
+                                 compressed: 2_000_000_000, swapUsed: 0, pressure: .normal)
+        let normal = MonitorFormat.memoryDetail(base)
+        #expect(normal.contains("App memory") && normal.contains("Wired") && normal.contains("Compressed"))
+        #expect(!normal.contains("Swap used") && !normal.contains("pressure"))
+
+        var high = base
+        high.swapUsed = 1_073_741_824
+        high.pressure = .warning
+        let warned = MonitorFormat.memoryDetail(high)
+        #expect(warned.contains("Swap used") && warned.contains("Memory pressure is high"))
+
+        high.pressure = .critical
+        #expect(MonitorFormat.memoryDetail(high).contains("Memory pressure is critical"))
     }
 
     @Test func faceRowsFollowTheChosenReadings() {
@@ -61,7 +81,11 @@ struct FormatTests {
         settings.menuBarPalette = .clean
         #expect(!MonitorFormat.face(reading, settings: settings, dark: true).dark, "A clean meter is a template")
         #expect(MonitorFormat.description(reading) == "System monitor\nCPU 30% · GPU 60% · Memory 50%")
+        #expect(MonitorFormat.description(MenuReading(cpu: .value(0.1), gpu: .unavailable, memory: .measuring))
+                == "System monitor\nCPU 10% · GPU unavailable · Memory measuring…")
         #expect(MonitorFormat.description(nil) == "System monitor\nCPU measuring… · GPU measuring… · Memory measuring…")
+        #expect(MenuBarMeterStyle(choice: "unknown") == .numbers)
+        #expect(MenuBarMeterPalette(choice: "unknown") == .clean)
     }
 }
 

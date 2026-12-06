@@ -1,5 +1,6 @@
 import AppKit
 import FrogCore
+import FrogIntelligence
 import FrogKit
 import SwiftUI
 
@@ -113,6 +114,14 @@ struct SettingsPage: View {
         switch route {
         case .general: GeneralPage(model: model)
         case .appearance: AppearancePage()
+        case .models:
+            if let manager = model.modelManager {
+                ModelsPage(manager: manager)
+            } else {
+                FrogEmptyState(symbol: "cpu", title: "Models unavailable",
+                               message: "Model management is not configured in this build.", tint: .purple)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         case .feature(let id): FeaturePage(model: model, id: id)
         }
     }
@@ -175,6 +184,7 @@ struct SettingsSidebar: View {
         let pages: [(SettingsRoute, String, String, FrogTint)] = [
             (.general, "General", "gearshape.fill", .gray),
             (.appearance, "Appearance", "paintpalette.fill", .blue),
+            (.models, "Models", "cpu", .purple),
         ].filter { SettingsModel.matches($0.1, query) }
         return VStack(alignment: .leading, spacing: FrogStyle.sidebarGroupGap) {
             if !pages.isEmpty {

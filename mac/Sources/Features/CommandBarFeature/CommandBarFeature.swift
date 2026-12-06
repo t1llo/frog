@@ -37,7 +37,11 @@ public final class CommandBarFeature: Feature {
         let panel = PrebuiltPanel(size: CommandBarView.size, perfName: "command bar panel") {
             CommandBarView(model: model, icons: icons, field: field)
         }
-        panel.onHide = { [weak model] in model?.close() }
+        panel.onHide = { [weak model, weak field] in
+            model?.close()
+            field?.clear()
+        }
+        panel.panel.onCancel = { [weak model] in model?.cancel() }
         model.requestHide = { [weak panel] in panel?.hide() }
         self.panel = panel
         context.actions.register([
@@ -61,14 +65,19 @@ public final class CommandBarFeature: Feature {
     public func stop() async {
         shortcut?.cancel(); shortcut = nil
         preloading?.cancel(); preloading = nil
+        pageState.shortcutProblem = nil
         panel?.hide()
         model?.stop()
         model?.requestHide = {}
         panel?.onHide = nil
+        panel?.panel.onCancel = nil
+        panel?.panel.onResignKey = nil
         panel?.panel.contentView = nil
         panel?.panel.close()
         panel = nil
         model = nil
+        field.clear()
+        field.field = nil
         icons.clear()
         context.actions.removeAll(owner: Self.info.id)
     }
@@ -88,8 +97,10 @@ public final class CommandBarFeature: Feature {
         if panel.isShown { panel.hide(); return }
         Perf.measureSync("shortcut to command bar") {
             model.open()
+            // Lay out the fresh rows before ordering front, so the first frame already lists them.
+            panel.panel.contentView?.layoutSubtreeIfNeeded()
             panel.show()
-            field.focus()
+            field.focus(text: model.query)
         }
     }
 
@@ -107,9 +118,18 @@ public final class CommandBarFeature: Feature {
         do {
             shortcut = try input.register(combo, for: Self.openAction) { [weak self] in self?.toggle() }
         } catch {
-            pageState.shortcutProblem = error.description
-            context.log.error("Command bar shortcut not registered: \(error.description)")
+            let message = describe(error)
+            pageState.shortcutProblem = message
+            context.log.error("Command bar shortcut not registered: \(message)")
         }
+    }
+
+    /// Names the conflicting Frog action by its title rather than its raw id when known.
+    private func describe(_ error: ShortcutError) -> String {
+        if case .takenByFrog(let holder) = error, let title = context.actions.action(holder)?.title {
+            return "Frog already uses this shortcut for \(title)."
+        }
+        return error.description
     }
 
     func setShortcut(_ combo: KeyCombo?) {
@@ -144,7 +164,7 @@ public final class CommandBarFeature: Feature {
             openApp: { app in
                 // The copy that was listed opens while it is there; its identifier finds one that moved.
                 if FileManager.default.fileExists(atPath: app.path) {
-                    try await apps.open(url: app.url)
+                    try await apps.open(AppInfo(bundleID: app.bundleID, name: app.name, url: app.url))
                 } else {
                     try await apps.open(bundleID: app.bundleID)
                 }
@@ -156,6 +176,12 @@ public final class CommandBarFeature: Feature {
                 let pasteboard = NSPasteboard.general
                 pasteboard.clearContents()
                 pasteboard.setString(text, forType: .string)
+            },
+            readClipboard: {
+                let pasteboard = NSPasteboard.general
+                let types = pasteboard.types?.map(\.rawValue) ?? []
+                if SecretMarkers.isMarkedSecret(types) { return (nil, true) }
+                return (pasteboard.string(forType: .string), false)
             },
             existingFile: LiveFiles.existing,
             now: { Date() },

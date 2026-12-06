@@ -95,6 +95,51 @@ import Testing
         #expect(!found.contains { $0.paneID == "com.apple.Hidden-Settings.extension" || $0.paneID == "org.example.Settings" })
     }
 
+    @Test func discoveryPropagatesPrivacyIconToPermissionRowsAndMergesLegacyTerms() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("frog-panes-legacy-\(UUID().uuidString)", isDirectory: true)
+        let legacyRoot = root.appendingPathComponent("Legacy", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        // Privacy & Security extension with a legacy prefPane searchTerms bundle.
+        let extContents = root.appendingPathComponent("Privacy.appex/Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: extContents, withIntermediateDirectories: true)
+        let extInfo: [String: Any] = [
+            "CFBundleIdentifier": "com.apple.settings.PrivacySecurity.extension",
+            "CFBundleDisplayName": "Privacy & Security",
+            "CFBundleIconName": "PrivacyIcon",
+            "EXAppExtensionAttributes": ["SettingsExtensionAttributes": [
+                "allowsXAppleSystemPreferencesURLScheme": true,
+                "legacyPrefPaneBundleName": "Security.prefPane",
+            ]],
+        ]
+        try PropertyListSerialization.data(fromPropertyList: extInfo, format: .xml, options: 0)
+            .write(to: extContents.appendingPathComponent("Info.plist"))
+        let legacyResources = legacyRoot.appendingPathComponent("Security.prefPane/Contents/Resources/en.lproj", isDirectory: true)
+        try FileManager.default.createDirectory(at: legacyResources, withIntermediateDirectories: true)
+        try PropertyListSerialization.data(fromPropertyList: ["group": ["title": "FileVaultKey"]], format: .xml, options: 0)
+            .write(to: legacyResources.appendingPathComponent("Security.searchTerms"))
+
+        let found = MacSettingsDiscovery.scan(root: root, legacyRoot: legacyRoot, languages: ["en"], facts: [:])
+        let privacy = try #require(found.first { $0.paneID == "com.apple.settings.PrivacySecurity.extension" && $0.anchor == nil })
+        #expect(privacy.keywords.contains("FileVaultKey"))
+        let camera = try #require(found.first { $0.anchor == "Privacy_Camera" })
+        #expect(camera.icon == privacy.icon)
+        #expect(camera.icon != nil)
+    }
+
+    @Test func macSettingsIndexCoalescesConcurrentLoadsAndCaches() async {
+        let counter = Counter()
+        let index = MacSettingsIndex {
+            counter.increment()
+            return SystemSettingsCatalog.defaults
+        }
+        async let first = index.load()
+        async let second = index.load()
+        let (a, b) = await (first, second)
+        #expect(a == b)
+        _ = await index.load()
+        #expect(counter.value == 1)
+    }
+
     @Test func searchWordsAreBoundedAndDeduplicated() {
         let deep: Any = (0..<20).reduce(["title": "bottom"] as Any) { inner, _ in ["child": inner] }
         #expect(MacSettingsDiscovery.searchWords(deep).isEmpty)
@@ -131,6 +176,35 @@ import Testing
         let a = FileHit(path: "/a", isFolder: false), b = FileHit(path: "/b", isFolder: true), c = FileHit(path: "/c", isFolder: false)
         #expect(SpotlightFileSearch.merged([[b, a], [a, c]]) == [b, a, c])
         #expect(FileHit(path: "/Users/x/Doc.pdf", isFolder: false).name == "Doc.pdf")
+    }
+
+    @Test func predicateMatchesSyntheticDocumentsAndFoldersOnlyAndAcceptsTrickyText() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func item(_ name: String, _ types: [String], daysAgo: Double = 0) -> [String: Any] {
+            ["kMDItemFSName": name, "kMDItemContentTypeTree": types, "kMDItemLastUsedDate": now.addingTimeInterval(-daysAgo * 86_400)]
+        }
+        let doc = item("Café project.txt", ["public.content", "public.plain-text"])
+        let folder = item("Café project", ["public.folder"])
+        let app = item("Café project.app", ["public.folder", "com.apple.application-bundle"])
+        let old = item("Old.txt", ["public.content"], daysAgo: 8)
+        let recent = SpotlightFileSearch.predicate(text: "", now: now)
+        #expect(recent.evaluate(with: doc))
+        #expect(recent.evaluate(with: folder))
+        #expect(!recent.evaluate(with: app))
+        #expect(!recent.evaluate(with: old))
+        let named = SpotlightFileSearch.predicate(text: "project CAFE", now: now)
+        #expect(named.evaluate(with: doc))
+        #expect(named.evaluate(with: folder))
+        #expect(!named.evaluate(with: app))
+        #expect(!named.evaluate(with: item("Other project.txt", ["public.content"])))
+        // Tricky characters must build valid NSMetadataQuery predicates without throwing.
+        for text in ["", "ac", "project CAFE", "it's", "a\"b", "100%", "*", "\\", "a(b)", "🐸", String(repeating: "long ", count: 40)] {
+            for predicate in SpotlightFileSearch.predicates(text: text, now: now) {
+                let query = NSMetadataQuery()
+                query.predicate = predicate
+                #expect(query.predicate != nil)
+            }
+        }
     }
 }
 

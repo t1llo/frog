@@ -1,4 +1,5 @@
 public import FrogCore
+public import FrogInput
 import Foundation
 
 /// A global shortcut Frog has registered, and the action it belongs to.
@@ -18,6 +19,27 @@ public protocol ShortcutDirectory: AnyObject {
     func registeredShortcuts() -> [RegisteredShortcut]
     /// A feature's name, symbol and group, for its caption in the reference and the action picker.
     func featureInfo(_ id: FeatureID) -> FeatureInfo?
+}
+
+/// A `ShortcutDirectory` backed by `InputService.registeredShortcuts()` and a mutable `infoLookup` closure that the
+/// composition root / `AppDelegate` connects to the feature catalog.
+@MainActor
+public final class InputShortcutDirectory: ShortcutDirectory {
+    private let input: any InputService
+    public var infoLookup: @MainActor (FeatureID) -> FeatureInfo?
+
+    public init(input: any InputService, infoLookup: @escaping @MainActor (FeatureID) -> FeatureInfo? = { _ in nil }) {
+        self.input = input
+        self.infoLookup = infoLookup
+    }
+
+    public func registeredShortcuts() -> [RegisteredShortcut] {
+        input.registeredShortcuts().map { RegisteredShortcut(combo: $0.combo, action: $0.action) }
+    }
+
+    public func featureInfo(_ id: FeatureID) -> FeatureInfo? {
+        infoLookup(id)
+    }
 }
 
 /// One row of the shortcut reference.

@@ -71,6 +71,19 @@ import Testing
         await setup.feature.stop()
     }
 
+    @Test func aShortcutTakenByAnotherFrogActionNamesItsTitleAndStopClearsTheProblem() async {
+        let setup = make()
+        let clipboardAction: ActionID = "clipboard.open"
+        setup.actions.register([
+            Action(id: clipboardAction, title: "Clipboard history", symbol: "doc.on.clipboard") { _ in },
+        ], owner: "clipboard")
+        setup.input.refusals[CommandBarSettings.defaultShortcut] = .takenByFrog(clipboardAction)
+        await setup.feature.start()
+        #expect(setup.feature.shortcutProblem == "Frog already uses this shortcut for Clipboard history.")
+        await setup.feature.stop()
+        #expect(setup.feature.shortcutProblem == nil)
+    }
+
     @Test func theSettingsPageBuilds() async {
         let setup = make()
         await setup.feature.start()

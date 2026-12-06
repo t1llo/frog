@@ -82,6 +82,9 @@ public final class LLMUsageFeature: Feature {
         }
     }
 
+    /// Waits for initial local state loading and model attachment. Tests.
+    func waitUntilReady() async { await startup?.value }
+
     public func stop() async {
         guard running else { return }
         running = false
@@ -110,7 +113,9 @@ public final class LLMUsageFeature: Feature {
         [
             Action(id: Self.refreshAction, title: "Refresh LLM usage", keywords: ["claude", "codex", "limits", "reload"],
                    symbol: "arrow.clockwise") { [weak self] _ in
-                guard let self, let model = self.model else { return }
+                guard let self else { return }
+                if self.model == nil { await self.startup?.value }
+                guard let model = self.model else { return }
                 // Reading starts now and lingers, so the refresh it asks for can finish.
                 self.holds += 1
                 self.updateDemand()

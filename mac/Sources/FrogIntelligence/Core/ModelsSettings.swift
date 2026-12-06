@@ -48,6 +48,7 @@ public struct ModelsSettings: FeatureSettings {
         switch seconds {
         case keepLoaded: "Keep loaded"
         case ...0: "Unload at once"
+        case 1..<60: "After \(seconds) s"
         case ..<3600: "After \(seconds / 60) min"
         default: seconds == 3600 ? "After 1 hour" : "After \(seconds / 3600) hours"
         }

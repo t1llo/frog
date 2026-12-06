@@ -42,14 +42,16 @@ public final class ModelManager {
     @ObservationIgnored private let downloader: ModelDownloader
     @ObservationIgnored private let cloud: CloudLanguageClient
     @ObservationIgnored private let system: any SystemLanguageBackend
+    @ObservationIgnored private let systemSpeechAvailability: @Sendable () async -> ModelAvailability
     @ObservationIgnored private var downloads: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var discarding: Set<String> = []
-    @ObservationIgnored private var observing: Task<Void, Never>?
+    @ObservationIgnored private var inventoryTask: Task<Void, Never>?
     @ObservationIgnored private let log = Log(category: "models")
 
     init(settings: SettingsBox<ModelsSettings>, state: IntelligenceState, credentials: any CredentialStore,
          folder: ModelFolder, local: LocalInference, downloads: any DownloadTransport, http: any HTTPTransport,
-         system: any SystemLanguageBackend, freeSpace: (@Sendable (URL) -> Int64?)? = nil) {
+         system: any SystemLanguageBackend, freeSpace: (@Sendable (URL) -> Int64?)? = nil,
+         systemSpeechAvailability: @escaping @Sendable () async -> ModelAvailability = { await AppleSpeech.availability(language: nil) }) {
         self.settings = settings
         self.state = state
         self.credentials = credentials
@@ -60,6 +62,7 @@ public final class ModelManager {
         self.downloader = downloader
         cloud = CloudLanguageClient(transport: http)
         self.system = system
+        self.systemSpeechAvailability = systemSpeechAvailability
         state.update(settings.value)
         observeSettings()
         refreshInventory()
@@ -89,9 +92,15 @@ public final class ModelManager {
 
     public func choice(for use: ModelUse) -> LanguageModelRef? { settings.value.choice(for: use) }
 
-    public func setChoice(_ ref: LanguageModelRef?, for use: ModelUse) { settings.value.setChoice(ref, for: use) }
+    public func setChoice(_ ref: LanguageModelRef?, for use: ModelUse) {
+        settings.value.setChoice(ref, for: use)
+        applySettings()
+    }
 
-    public func setDictationModel(_ ref: SpeechModelRef?) { settings.value.dictation = ref }
+    public func setDictationModel(_ ref: SpeechModelRef?) {
+        settings.value.dictation = ref
+        applySettings()
+    }
 
     public func setUnloadDelay(_ seconds: Int) {
         settings.value.unloadDelay = ModelsSettings.clamp(seconds)
@@ -131,19 +140,23 @@ public final class ModelManager {
     /// Reads the model folder again (off the main actor) and measures what each model takes.
     public func refreshInventory() {
         let folder = folder
-        Task {
+        inventoryTask?.cancel()
+        inventoryTask = Task {
             let (installed, unfinished, sizes) = await Task.detached(priority: .utility) {
                 let installed = Set(LocalModel.catalog.map(\.id).filter(folder.isInstalled))
                 let unfinished = Set(LocalModel.catalog.map(\.id).filter(folder.isUnfinished))
                 let sizes = Dictionary(uniqueKeysWithValues: installed.map { ($0, folder.allocatedSize($0)) })
                 return (installed, unfinished, sizes)
             }.value
+            guard !Task.isCancelled else { return }
             // Downloads under way own their entries.
             self.installed = installed.subtracting(downloads.keys)
             self.unfinished = unfinished.subtracting(downloads.keys)
             if sizes != diskUse { diskUse = sizes }
         }
     }
+
+    func waitForInventory() async { await inventoryTask?.value }
 
     // MARK: Downloads
 
@@ -173,7 +186,7 @@ public final class ModelManager {
                     await Self.remove(folder.directory(id))
                     unfinished.remove(id)
                 } else {
-                    unfinished.insert(id)
+                    if folder.isUnfinished(id) { unfinished.insert(id) }
                     if !(error is CancellationError) { errors[id] = error.localizedDescription }
                 }
             }
@@ -204,7 +217,7 @@ public final class ModelManager {
 
     public func waitForDownload(_ id: String) async { await downloads[id]?.value }
 
-    /// Deletes a downloaded model after unloading it from FrogInference.
+    /// Deletes a downloaded model after unloading it from FrogInference. Choices that used it go back to the default.
     public func delete(_ id: String) async {
         guard downloads[id] == nil else { return }
         if let kind = LocalModel.find(id).map({ $0.kind == .language ? ModelSpec.Kind.language : .speech }) {
@@ -216,6 +229,21 @@ public final class ModelManager {
         errors[id] = nil
         checks[id] = nil
         diskUse[id] = nil
+        var value = settings.value
+        var changed = false
+        for use in [ModelUse.writing, .explain] where value.choice(for: use) == .local(id: id) {
+            value.setChoice(nil, for: use)
+            changed = true
+        }
+        if value.dictation == .local(id: id) {
+            value.dictation = nil
+            changed = true
+        }
+        if changed {
+            settings.value = value
+            applySettings()
+        }
+        await refreshStatus()
     }
 
     /// Checks a downloaded model's files (sizes and SHA-256) off the main actor.
@@ -284,7 +312,7 @@ public final class ModelManager {
 
     public func refreshSystemAvailability() async {
         systemLanguage = system.availability()
-        systemSpeech = await AppleSpeech.availability(language: nil)
+        systemSpeech = await systemSpeechAvailability()
     }
 
     // MARK: Providers
@@ -368,6 +396,10 @@ public final class ModelManager {
 
     public func describe(_ ref: LanguageModelRef) -> ResolvedModel {
         LiveLanguageModelService.describe(ref, settings: settings.value)
+    }
+
+    public func describe(_ ref: SpeechModelRef) -> ResolvedSpeechModel {
+        LiveSpeechService.describe(ref, settings: settings.value)
     }
 }
 

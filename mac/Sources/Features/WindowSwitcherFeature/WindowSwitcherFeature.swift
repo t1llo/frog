@@ -19,7 +19,7 @@ public final class WindowSwitcherFeature: Feature {
     private let context: FeatureContext
     private let settings: SettingsBox<WindowSwitcherSettings>
     private(set) var controller: WindowSwitcherController?
-    private var serviceStart: Task<Void, Never>?
+    private var leaseTask: Task<WindowLease, Never>?
     private var prewarm: Task<Void, Never>?
     private var watchGeneration = 0
     /// Builds the panel. Tests swap in a fake so nothing is put on screen.
@@ -50,7 +50,7 @@ public final class WindowSwitcherFeature: Feature {
         watchSettings()
         // The window list is read once and then kept warm by the service; scanning every app is not start's work.
         let windows = windows
-        serviceStart = Task { await windows.start() }
+        leaseTask = Task { await windows.lease() }
         if let panel = controller.presenter as? PanelSwitcherPresenter {
             prewarm = Task { [weak panel] in
                 await Task.yield()
@@ -66,11 +66,10 @@ public final class WindowSwitcherFeature: Feature {
         context.actions.removeAll(owner: Self.info.id)
         controller?.stop()
         controller = nil
-        if let serviceStart {
-            serviceStart.cancel()
-            await serviceStart.value
-            self.serviceStart = nil
-            await windows.stop()
+        if let leaseTask {
+            self.leaseTask = nil
+            let lease = await leaseTask.value
+            await lease.release()
         }
     }
 

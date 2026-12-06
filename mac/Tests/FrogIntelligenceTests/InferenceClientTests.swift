@@ -36,7 +36,7 @@ final class FakeTransport: InferenceTransport {
         state.withLock { $0.sent.append(request.command) }
         switch behavior {
         case .answer:
-            return InferenceResponder(version: "test").reply(to: request)
+            return await InferenceResponder(version: "test").reply(to: request)
         case .hang:
             // Ignores cancellation, like an XPC reply that never comes.
             try? await Task.sleep(for: .seconds(30))
@@ -156,10 +156,211 @@ struct InferenceClientTests {
         #expect(throws: CancellationError.self) { try result.get() }
     }
 
-    @Test func messagesRoundTripThroughCodable() throws {
-        let reply = InferenceResponder(version: "7").reply(to: .status)
+    @Test func messagesRoundTripThroughCodable() async throws {
+        let reply = await InferenceResponder(version: "7").reply(to: .status)
         let decoded = try JSONDecoder().decode(InferenceReply.self, from: JSONEncoder().encode(reply))
         #expect(decoded == reply)
         #expect(InferenceService.serviceName(appBundleIdentifier: "xyz.beffa.frog.next") == "xyz.beffa.frog.next.inference")
+    }
+}
+
+// MARK: - InferenceResponder & streaming
+
+private actor FakeLanguageRuntime: LanguageRuntime {
+    var loadedID: String?
+    var loadCount = 0
+    var unloadCount = 0
+    var chunks: [String] = ["Hello", ", ", "world!"]
+    var end: GenerationPieces.End = .stop
+    var chunkDelay: Duration = .zero
+    var failLoad: (any Error)?
+    var failGenerate: (any Error)?
+
+    func configure(chunks: [String]? = nil, end: GenerationPieces.End? = nil,
+                   chunkDelay: Duration? = nil, failLoad: (any Error)? = nil, failGenerate: (any Error)? = nil) {
+        if let chunks { self.chunks = chunks }
+        if let end { self.end = end }
+        if let chunkDelay { self.chunkDelay = chunkDelay }
+        self.failLoad = failLoad
+        self.failGenerate = failGenerate
+    }
+
+    func load(_ spec: ModelSpec) async throws {
+        if let failLoad { throw failLoad }
+        loadCount += 1
+        loadedID = spec.id
+    }
+
+    func generate(_ request: GenerationRequest, onPiece: @escaping @Sendable (String) -> Void) async throws -> GenerationPieces.End {
+        if let failGenerate { throw failGenerate }
+        for chunk in chunks {
+            try Task.checkCancellation()
+            if chunkDelay > .zero { try await Task.sleep(for: chunkDelay) }
+            onPiece(chunk)
+        }
+        return end
+    }
+
+    func unload() async {
+        unloadCount += 1
+        loadedID = nil
+    }
+}
+
+private actor FakeSpeechRuntime: SpeechRuntime {
+    var loadedID: String?
+    var loadCount = 0
+    var unloadCount = 0
+    var lastSamples: [Float] = []
+    var lastLanguage: String?
+    var transcript = "hello from parakeet"
+    var failTranscribe: (any Error)?
+
+    func load(_ spec: ModelSpec) async throws {
+        loadCount += 1
+        loadedID = spec.id
+    }
+
+    func transcribe(_ samples: [Float], language: String?) async throws -> String {
+        lastSamples = samples
+        lastLanguage = language
+        if let failTranscribe { throw failTranscribe }
+        return transcript
+    }
+
+    func unload() async {
+        unloadCount += 1
+        loadedID = nil
+    }
+}
+
+/// A transport backed directly by an `InferenceResponder` actor.
+final class ResponderTransport: InferenceTransport {
+    let responder: InferenceResponder
+    private let connected = Mutex(true)
+
+    init(_ responder: InferenceResponder) { self.responder = responder }
+
+    var isConnected: Bool { connected.withLock { $0 } }
+
+    func send(_ request: InferenceRequest) async throws -> InferenceReply {
+        await responder.reply(to: request)
+    }
+
+    func close() { connected.withLock { $0 = false } }
+}
+
+struct InferenceResponderTests {
+    private let llmSpec = ModelSpec(id: "qwen3.5-2b", name: "Qwen3.5 2B", kind: .language, runtime: .mlx, path: "/tmp/qwen")
+    private let asrSpec = ModelSpec(id: "parakeet-ultra", name: "Parakeet Ultra", kind: .speech, runtime: .parakeet, path: "/tmp/parakeet", variant: "ultra")
+
+    @Test func loadStatusAndUnloadByKind() async {
+        let idleCalls = Mutex(0)
+        let language = FakeLanguageRuntime()
+        let speech = FakeSpeechRuntime()
+        let responder = InferenceResponder(language: language, speech: speech, version: "42",
+                                           onIdle: { idleCalls.withLock { $0 += 1 } })
+
+        let loaded1 = await responder.reply(to: InferenceRequest(.load, model: llmSpec))
+        #expect(loaded1.error == nil)
+        #expect(loaded1.loaded == ["qwen3.5-2b"])
+        #expect(await responder.isIdle == false)
+
+        let loaded2 = await responder.reply(to: InferenceRequest(.load, model: asrSpec))
+        #expect(loaded2.loaded == ["qwen3.5-2b", "parakeet-ultra"])
+
+        let status = await responder.reply(to: .status)
+        #expect(status.status?.loadedModels == ["qwen3.5-2b", "parakeet-ultra"])
+        #expect(status.status?.version == "42")
+
+        let afterSpeechUnload = await responder.reply(to: InferenceRequest(.unload, kinds: [.speech]))
+        #expect(afterSpeechUnload.loaded == ["qwen3.5-2b"])
+        #expect(await speech.unloadCount == 1)
+        #expect(await language.unloadCount == 0)
+
+        let afterAllUnload = await responder.reply(to: InferenceRequest(.unload))
+        #expect(afterAllUnload.loaded == [])
+        #expect(await responder.isIdle == true)
+
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(idleCalls.withLock { $0 } >= 1)
+    }
+
+    @Test func generateAndPollStreamsPiecesThroughClient() async throws {
+        let language = FakeLanguageRuntime()
+        let responder = InferenceResponder(language: language, speech: FakeSpeechRuntime(), pollWait: .milliseconds(50))
+        let transport = ResponderTransport(responder)
+        let client = InferenceClient(timeout: .seconds(5)) { transport }
+
+        let request = GenerationRequest(messages: [.user("Hi")], instructions: "Be brief.", options: .answer)
+        var collected: [String] = []
+        var sawEnd: GenerationPieces.End?
+        for try await pieces in client.generate(request, model: llmSpec) {
+            collected += pieces.texts
+            if let end = pieces.end { sawEnd = end }
+        }
+        #expect(collected.joined() == "Hello, world!")
+        #expect(sawEnd == .stop)
+        #expect(await language.loadedID == "qwen3.5-2b")
+    }
+
+    @Test func cancellingGenerationStopsRuntime() async throws {
+        let language = FakeLanguageRuntime()
+        await language.configure(chunks: Array(repeating: "tok", count: 50), chunkDelay: .milliseconds(30))
+        let responder = InferenceResponder(language: language, speech: FakeSpeechRuntime(), pollWait: .milliseconds(50))
+        let session = UUID()
+        let request = GenerationRequest(session: session, messages: [.user("Hi")], instructions: "Go", options: .answer)
+
+        let startReply = await responder.reply(to: InferenceRequest(.generate, model: llmSpec, generation: request))
+        #expect(startReply.error == nil)
+        // Wait for first piece then cancel.
+        _ = await responder.reply(to: InferenceRequest(.poll, session: session, after: 0))
+        _ = await responder.reply(to: InferenceRequest(.cancel, session: session))
+
+        var end: GenerationPieces.End?
+        var after = 0
+        for _ in 0..<20 {
+            let poll = await responder.reply(to: InferenceRequest(.poll, session: session, after: after))
+            guard let pieces = poll.pieces else { break }
+            after += pieces.texts.count
+            if let finished = pieces.end { end = finished; break }
+        }
+        #expect(end == .cancelled)
+    }
+
+    @Test func transcribeLoadsSpeechModelAndRoundTripsFloats() async throws {
+        let speech = FakeSpeechRuntime()
+        let responder = InferenceResponder(language: FakeLanguageRuntime(), speech: speech)
+        let client = InferenceClient(timeout: .seconds(5)) { ResponderTransport(responder) }
+
+        let samples: [Float] = [0.25, -0.5, 0.75, 0.0]
+        let text = try await client.transcribe(samples, language: "de", model: asrSpec)
+        #expect(text == "hello from parakeet")
+        #expect(await speech.lastSamples == samples)
+        #expect(await speech.lastLanguage == "de")
+        #expect(await speech.loadedID == "parakeet-ultra")
+    }
+
+    @Test func validatesMissingFieldsAndWrongKinds() async {
+        let responder = InferenceResponder(language: FakeLanguageRuntime(), speech: FakeSpeechRuntime())
+
+        let missingModel = await responder.reply(to: InferenceRequest(.load))
+        #expect(missingModel.error?.contains("model") == true)
+
+        let wrongGenKind = await responder.reply(to: InferenceRequest(.generate, model: asrSpec,
+                                                                      generation: GenerationRequest(messages: [.user("x")], instructions: "y", options: .writing)))
+        #expect(wrongGenKind.error?.contains("not a language model") == true)
+
+        let wrongAsrKind = await responder.reply(to: InferenceRequest(.transcribe, model: llmSpec, audio: AudioRequest(samples: [0.1])))
+        #expect(wrongAsrKind.error?.contains("not a speech model") == true)
+
+        let unknownPoll = await responder.reply(to: InferenceRequest(.poll, session: UUID(), after: 0))
+        #expect(unknownPoll.transient == true)
+    }
+
+    @Test func unavailableRuntimeReportsClearErrors() async {
+        let responder = InferenceResponder()
+        let reply = await responder.reply(to: InferenceRequest(.load, model: llmSpec))
+        #expect(reply.error?.contains("cannot run") == true)
     }
 }

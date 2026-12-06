@@ -12,7 +12,7 @@ struct MeterLabel: View {
 
     var body: some View {
         let face = MonitorFormat.face(model.menuReading, settings: model.settings.value, dark: scheme == .dark)
-        MeterImage(face: face)
+        MeterImage(face: face).equatable()
             .accessibilityLabel(MonitorFormat.description(model.menuReading).replacingOccurrences(of: "\n", with: ", "))
     }
 }
@@ -34,7 +34,7 @@ private struct MeterImage: View, Equatable {
 /// readings are live.
 struct MonitorPopup: View {
     let model: SystemMonitorModel
-    let actions: ActionRegistry
+    let openPage: () -> Void
     let close: () -> Void
     /// The width of every popup under a status item.
     static let width: CGFloat = 292
@@ -46,12 +46,9 @@ struct MonitorPopup: View {
                     FrogIconTile(symbol: SystemMonitorFeature.info.symbol, tint: .teal, size: .sidebar)
                     Text(SystemMonitorFeature.info.name).font(FrogType.section).lineLimit(1).fixedSize()
                     Spacer(minLength: FrogStyle.space6)
-                    if actions.action(SystemMonitorFeature.openSettingsAction) != nil {
-                        IconAction("Open System monitor", symbol: "arrow.up.forward.app", bordered: true) {
-                            close()
-                            Task { try? await actions.run(SystemMonitorFeature.openSettingsAction,
-                                                          ActionInput(source: .settings, text: SystemMonitorFeature.info.id.rawValue)) }
-                        }
+                    IconAction("Open System monitor", symbol: "arrow.up.forward.app", bordered: true) {
+                        close()
+                        openPage()
                     }
                 }
                 .padding(.horizontal, FrogStyle.cardPadding).frame(height: 40)

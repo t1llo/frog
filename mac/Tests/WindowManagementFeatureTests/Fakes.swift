@@ -48,19 +48,31 @@ extension DragWindow {
 
 /// A `WindowService` that records what it is asked and moves windows held in memory.
 final class FakeWindowService: WindowService, @unchecked Sendable {
-    struct Perform: Equatable { var action: WindowAction; var id: WindowID?; var options: WindowLayoutOptions }
+    struct Perform: Equatable {
+        var action: WindowAction
+        var id: WindowID?
+        var displays: [DisplayInfo]?
+        var options: WindowLayoutOptions
+        var from: CGRect?
+    }
     struct Place: Equatable { var id: WindowID?; var from: CGRect; var to: CGRect }
+    struct FrameWrite: Equatable { var id: WindowID?; var frame: CGRect }
 
     private let lock = NSLock()
     private var _snapshot = WindowListSnapshot(isReady: true)
     private var _performs: [Perform] = []
     private var _places: [Place] = []
+    private var _frameWrites: [FrameWrite] = []
+    private var _forgotten: [WindowID] = []
     private var _frames: [WindowID: CGRect] = [:]
     private var _starts = 0
+    private var _stops = 0
     private var _error: WindowError?
     private var _history: [WindowID: WindowFrameHistory.Entry] = [:]
     /// The window a nil id means.
     var focused: WindowID?
+    /// Optional real `WindowMover` hook so integration tests can verify Restore history end-to-end.
+    var defaultDisplays: [DisplayInfo] = [Displays.laptop]
 
     var snapshot: WindowListSnapshot {
         get { lock.withLock { _snapshot } }
@@ -68,7 +80,10 @@ final class FakeWindowService: WindowService, @unchecked Sendable {
     }
     var performs: [Perform] { lock.withLock { _performs } }
     var places: [Place] { lock.withLock { _places } }
+    var frameWrites: [FrameWrite] { lock.withLock { _frameWrites } }
+    var forgotten: [WindowID] { lock.withLock { _forgotten } }
     var starts: Int { lock.withLock { _starts } }
+    var stops: Int { lock.withLock { _stops } }
     var error: WindowError? {
         get { lock.withLock { _error } }
         set { lock.withLock { _error = newValue } }
@@ -79,18 +94,37 @@ final class FakeWindowService: WindowService, @unchecked Sendable {
 
     func updates() -> AsyncStream<WindowListSnapshot> { AsyncStream { $0.yield(snapshot); $0.finish() } }
     func start() async { lock.withLock { _starts += 1 } }
-    func stop() async {}
+    func stop() async { lock.withLock { _stops += 1 } }
     func refresh(ifOlderThan maxAge: Duration) async {}
     func focus(_ id: WindowID, isCurrent: @escaping @Sendable () -> Bool) async -> Bool { true }
     func targetWindow() async -> WindowInfo? { focused.flatMap { snapshot.window($0) } }
 
-    func perform(_ action: WindowAction, on id: WindowID?, options: WindowLayoutOptions) async throws(WindowError) {
+    func perform(_ action: WindowAction, on id: WindowID?, displays: [DisplayInfo]?, options: WindowLayoutOptions,
+                 from start: CGRect?) async throws(WindowError) {
         try? await Task.sleep(for: .milliseconds(1))
-        let error = lock.withLock { () -> WindowError? in
-            _performs.append(Perform(action: action, id: id, options: options))
-            return _error
+        let result = lock.withLock { () -> Result<Void, WindowError> in
+            _performs.append(Perform(action: action, id: id, displays: displays, options: options, from: start))
+            if let _error { return .failure(_error) }
+            if let key = id ?? focused, let current = _frames[key] {
+                let targetDisplays = (displays ?? defaultDisplays).map(\.visibleFrame)
+                let saved = _history[key]
+                do throws(WindowError) {
+                    if let plan = try WindowLayoutPlan.plan(action, current: current, start: start,
+                                                            displays: targetDisplays, options: options, saved: saved) {
+                        _frames[key] = plan.target
+                        var history = WindowFrameHistory()
+                        history.record(key, before: plan.before,
+                                       move: .init(target: plan.target, applied: plan.target),
+                                       action: action, step: plan.step)
+                        _history[key] = history.entry(for: key)
+                    }
+                } catch {
+                    return .failure(error)
+                }
+            }
+            return .success(())
         }
-        if let error { throw error }
+        try result.get()
     }
 
     func place(_ id: WindowID?, frame change: @escaping @Sendable (CGRect) -> CGRect) async throws(WindowError) -> CGRect {
@@ -106,9 +140,28 @@ final class FakeWindowService: WindowService, @unchecked Sendable {
         return try result.get()
     }
 
+    func setFrame(_ frame: CGRect, on id: WindowID?) async throws(WindowError) {
+        let key = id ?? focused
+        let result = lock.withLock { () -> Result<Void, WindowError> in
+            if let _error { return .failure(_error) }
+            guard let key else { return .failure(.noWindow) }
+            _frames[key] = frame
+            _frameWrites.append(FrameWrite(id: id, frame: frame))
+            return .success(())
+        }
+        try result.get()
+    }
+
+    func forget(_ id: WindowID) async {
+        lock.withLock {
+            _forgotten.append(id)
+            _history[id] = nil
+        }
+    }
+
     func preview(_ action: WindowAction, on id: WindowID?, options: WindowLayoutOptions) async -> CGRect? { nil }
     func lastMove(of id: WindowID) async -> WindowFrameHistory.Entry? { lock.withLock { _history[id] } }
-    func displays() async -> [DisplayInfo] { [] }
+    func displays() async -> [DisplayInfo] { defaultDisplays }
 }
 
 /// A mouse driven by the test.

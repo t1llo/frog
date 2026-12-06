@@ -10,6 +10,8 @@ protocol SwitcherPresenter: AnyObject {
     /// Orders the panel front. A list takes the keyboard (its search field); a held session never does.
     func show(takingKeyboard: Bool)
     func hide()
+    /// Resizes the panel to fit the current row count, keeping its top edge in place.
+    func resize(to size: CGSize)
     var isShown: Bool { get }
     /// The panel went away on its own: Escape in its field, or another window took the keyboard.
     var onHide: (() -> Void)? { get set }
@@ -20,12 +22,12 @@ protocol SwitcherPresenter: AnyObject {
 @MainActor
 final class PanelSwitcherPresenter: SwitcherPresenter {
     static let perfName = "shortcut to window switcher"
-    private let prebuilt: PrebuiltPanel<SwitcherPanelView>
+    let prebuilt: PrebuiltPanel<SwitcherPanelView>
     var onHide: (() -> Void)?
 
     init(model: SwitcherModel) {
-        prebuilt = PrebuiltPanel(size: SwitcherLayout.size, placement: .upperCenter, allowsKey: true,
-                                 perfName: Self.perfName) {
+        prebuilt = PrebuiltPanel(size: SwitcherLayout.size(rowCount: model.rows.count), placement: .upperCenter,
+                                 allowsKey: true, perfName: Self.perfName) {
             SwitcherPanelView(model: model)
         }
         // Over full-screen apps and menus, as the old switcher sat.
@@ -37,6 +39,10 @@ final class PanelSwitcherPresenter: SwitcherPresenter {
     }
 
     var isShown: Bool { prebuilt.isShown }
+
+    func resize(to size: CGSize) {
+        prebuilt.resize(to: size)
+    }
 
     func show(takingKeyboard: Bool) {
         if takingKeyboard {

@@ -1,3 +1,4 @@
+import FrogCore
 import Synchronization
 
 /// The gesture subscriptions, safe to touch from any thread: features add and remove them on the main actor,
@@ -6,15 +7,19 @@ import Synchronization
 final class GestureHub: Sendable {
     typealias Handler = @MainActor @Sendable (GestureEvent) -> Void
 
+    static let defaultSwitcherAction: ActionID = "window-switcher.switch"
+
     private struct Entry {
         let id: UInt64
         let gesture: Gesture
+        let action: ActionID?
         let handler: Handler
     }
 
     private struct State {
         var nextID: UInt64 = 1
         var version: UInt64 = 0
+        var switcherSuspensions = 0
         var entries: [Entry] = []
         var snapshot = GestureSnapshot.empty
     }
@@ -24,11 +29,11 @@ final class GestureHub: Sendable {
     init() {}
 
     @discardableResult
-    func add(_ gesture: Gesture, handler: @escaping Handler) -> UInt64 {
+    func add(_ gesture: Gesture, action: ActionID? = nil, handler: @escaping Handler) -> UInt64 {
         state.withLock { state in
             let id = state.nextID
             state.nextID += 1
-            state.entries.append(Entry(id: id, gesture: gesture, handler: handler))
+            state.entries.append(Entry(id: id, gesture: gesture, action: action, handler: handler))
             Self.rebuild(&state)
             return id
         }
@@ -42,6 +47,52 @@ final class GestureHub: Sendable {
             state.entries.remove(at: index)
             Self.rebuild(&state)
             return true
+        }
+    }
+
+    /// Pauses `.switcher` gestures in the tap snapshot (while a shortcut recorder is recording), nesting.
+    /// Subscriptions remain in `entries` so conflict checks still see their chords.
+    func suspendSwitcher() {
+        state.withLock { state in
+            state.switcherSuspensions += 1
+            if state.switcherSuspensions == 1 { Self.rebuild(&state) }
+        }
+    }
+
+    func resumeSwitcher() {
+        state.withLock { state in
+            guard state.switcherSuspensions > 0 else { return }
+            state.switcherSuspensions -= 1
+            if state.switcherSuspensions == 0 { Self.rebuild(&state) }
+        }
+    }
+
+    var isSwitcherSuspended: Bool { state.withLock { $0.switcherSuspensions > 0 } }
+
+    /// The owning action when `combo` matches a subscribed `.switcher` chord or its +Shift reverse chord.
+    func switcherOwner(of combo: KeyCombo) -> ActionID? {
+        state.withLock { state in
+            for entry in state.entries {
+                guard case .switcher(let keyCode, let modifiers) = entry.gesture else { continue }
+                let base = modifiers.subtracting(.shift)
+                guard !base.isEmpty, keyCode == combo.keyCode else { continue }
+                if combo.modifiers == base || combo.modifiers == base.union(.shift) {
+                    return entry.action ?? Self.defaultSwitcherAction
+                }
+            }
+            return nil
+        }
+    }
+
+    /// Every subscribed `.switcher` chord (base chord without Shift) with its owning action.
+    func switcherShortcuts() -> [(combo: KeyCombo, action: ActionID)] {
+        state.withLock { state in
+            state.entries.compactMap { entry in
+                guard case .switcher(let keyCode, let modifiers) = entry.gesture else { return nil }
+                let base = modifiers.subtracting(.shift)
+                guard !base.isEmpty else { return nil }
+                return (KeyCombo(keyCode: keyCode, modifiers: base), entry.action ?? Self.defaultSwitcherAction)
+            }
         }
     }
 
@@ -65,7 +116,11 @@ final class GestureHub: Sendable {
 
     private static func rebuild(_ state: inout State) {
         state.version += 1
-        state.snapshot = GestureSnapshot(version: state.version,
-                                         gestures: state.entries.map { CompiledGesture(id: $0.id, gesture: $0.gesture) })
+        let paused = state.switcherSuspensions > 0
+        let compiled = state.entries.compactMap { entry -> CompiledGesture? in
+            if paused, case .switcher = entry.gesture { return nil }
+            return CompiledGesture(id: entry.id, gesture: entry.gesture)
+        }
+        state.snapshot = GestureSnapshot(version: state.version, gestures: compiled)
     }
 }

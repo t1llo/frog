@@ -105,11 +105,12 @@ enum SystemCommand: String, CaseIterable, Sendable {
     var id: String { "system:\(rawValue)" }
 }
 
-enum SystemCommandError: Error, CustomStringConvertible {
+enum SystemCommandError: Error, LocalizedError, CustomStringConvertible {
     case failed(String)
     var description: String {
         switch self { case .failed(let message): message }
     }
+    var errorDescription: String? { description }
 }
 
 /// Runs system commands. A protocol, so tests check what the bar asks for without locking or restarting anything.

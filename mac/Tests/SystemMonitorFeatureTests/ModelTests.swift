@@ -88,15 +88,30 @@ struct ModelTests {
         #expect(model.snapshot.storage != nil)
     }
 
-    @Test func barsRoundToFivePercentAndChangingStyleRequantises() async throws {
+    @Test func barsRoundToFivePercentAndChangingStyleRequantisesFromRawReading() async throws {
         let sensors = FakeSensors()
         var settings = SystemMonitorSettings()
         settings.menuBarStyle = .bars
         let model = make(sensors, settings: settings)
+        var changes: [MenuReading?] = []
+        model.onMenuReadingChange = { changes.append($0) }
         model.setLiveReadout(true)
         sensors.send(.load(cpu: 0.43))
         try await waitUntil { model.menuReading != nil }
         #expect(model.menuReading?.cpu == .value(0.45))
+
+        // Switching to numbers restores exact whole-percent precision without waiting for the next sample.
+        model.settings.value.menuBarStyle = .numbers
+        model.settingsChanged()
+        #expect(model.menuReading?.cpu == .value(0.43))
+        #expect(changes.count == 2)
+
+        // Switching back to columns rounds to 5% steps again.
+        model.settings.value.menuBarStyle = .columns
+        model.settingsChanged()
+        #expect(model.menuReading?.cpu == .value(0.45))
+        #expect(changes.count == 3)
+
         #expect(MenuReading.quantised(.value(0.43), style: .numbers) == .value(0.43))
         #expect(MenuReading.quantised(.value(1.7), style: .numbers) == .value(1))
         #expect(MenuReading.quantised(.value(.nan), style: .numbers) == .unavailable)
@@ -128,9 +143,14 @@ struct ModelTests {
         #expect(model.menuReading == nil)
         #expect(!model.isSampling)
         try await waitUntil { sensors.requests.isEmpty }
-        // Late readings are ignored.
+        // Late readings and late visibility callbacks cannot restart a stopped model.
         sensors.send(.full())
+        model.setPresented(true, for: .page)
+        model.setLiveReadout(true)
+        model.settingsChanged()
         try await Task.sleep(for: .milliseconds(20))
         #expect(model.history.isEmpty)
+        #expect(!model.isSampling)
+        #expect(sensors.requests.isEmpty)
     }
 }

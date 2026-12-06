@@ -150,12 +150,13 @@ public final class LiveSensorReader: SensorReader {
         var totals = NetworkCounters(received: 0, sent: 0)
         var name = [CChar](repeating: 0, count: Int(IF_NAMESIZE) + 1)
         buffer.withUnsafeBytes { raw in
+            let limit = min(length, raw.count)
             var offset = 0
             let headerSize = MemoryLayout<if_msghdr>.size
-            while offset + headerSize <= length {
+            while offset + headerSize <= limit {
                 let header = raw.loadUnaligned(fromByteOffset: offset, as: if_msghdr.self)
                 let messageLength = Int(header.ifm_msglen)
-                guard messageLength > 0, offset + messageLength <= length else { break }
+                guard messageLength > 0, offset + messageLength <= limit else { break }
                 if Int32(header.ifm_type) == RTM_IFINFO2, messageLength >= MemoryLayout<if_msghdr2>.size {
                     let message = raw.loadUnaligned(fromByteOffset: offset, as: if_msghdr2.self)
                     if message.ifm_flags & IFF_UP != 0, if_indextoname(UInt32(message.ifm_index), &name) != nil,

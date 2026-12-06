@@ -38,8 +38,11 @@ actor MLXRuntime: LanguageRuntime {
 
     func generate(_ request: GenerationRequest, onPiece: @escaping @Sendable (String) -> Void) async throws -> GenerationPieces.End {
         guard let container else { throw IntelligenceError("The local model is not loaded. Try again.", transient: true) }
-        let chat: [Chat.Message] = [.system(request.instructions)]
-            + request.messages.map { $0.role == .user ? .user($0.text) : .assistant($0.text) }
+        var chat: [Chat.Message] = []
+        if !request.instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            chat.append(.system(request.instructions))
+        }
+        chat += request.messages.map { $0.role == .user ? .user($0.text) : .assistant($0.text) }
         let input = try await container.prepare(input: UserInput(prompt: .chat(chat), additionalContext: ["enable_thinking": false]))
         try Task.checkCancellation()
         let parameters = GenerateParameters(maxTokens: request.options.maxTokens, temperature: Float(request.options.temperature))
@@ -56,9 +59,9 @@ actor MLXRuntime: LanguageRuntime {
         MLX.Memory.clearCache()
         try Task.checkCancellation()
         switch stop {
-        case .stop: return .stop
+        case .stop, nil: return .stop
         case .length: return .length
-        case .cancelled, nil: throw CancellationError()
+        case .cancelled: throw CancellationError()
         }
     }
 

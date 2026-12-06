@@ -28,8 +28,9 @@ task.cancel()
   for (never under 0.5 s) and reads the union of the kinds. Each subscriber hears at about its own interval. A new
   subscriber gets the newest reading at once when it is recent and covers its kinds.
 - **Nothing runs without a subscriber.** The last subscription ending stops the loop and the sleep watcher.
-- **Sleep.** Sampling pauses while the Mac or every display sleeps, and restarts on wake with fresh baselines, so a
-  sleep never reads as load. Samples more than 30 s apart also start new baselines.
+- **Sleep and screen lock.** Sampling pauses while the Mac sleeps, every display sleeps, the screen is locked or
+  another user's session is active, and restarts on wake/unlock with fresh baselines, so a pause never reads as load.
+  Samples more than 30 s apart also start new baselines.
 - **Deltas.** CPU (total and per core) and network are deltas: the first reading after a new baseline gives
   `.measuring` / nil, the next one (taken after at most a second) gives the value. A reading asked for less than
   0.5 s after the last repeats it instead of measuring a sliver.

@@ -69,6 +69,10 @@ actor ParakeetRuntime: SpeechRuntime {
         // The first prediction of each component is slow while Core ML prepares it for the GPU. Paying that here, on
         // silence, keeps it out of the first dictation.
         _ = try? await transcribe([Float](repeating: 0, count: Self.warmUpSamples), language: nil)
+        if Task.isCancelled {
+            await unload()
+            throw CancellationError()
+        }
         log.info("Loaded \(spec.id) in \(Int((ContinuousClock.now - started).milliseconds)) ms")
     }
 

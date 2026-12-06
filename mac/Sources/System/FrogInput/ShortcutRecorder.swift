@@ -94,12 +94,16 @@ private struct RecorderField: NSViewRepresentable {
     }
 }
 
-/// Hosts the recorder and suspends Frog's shortcuts while it (or its field editor) has the keyboard focus.
+/// Hosts the recorder and suspends Frog's shortcuts and switcher gestures while it (or its field editor) has the
+/// keyboard focus.
 final class RecorderContainer: NSView {
     private let field: NSView
     private let input: any InputService
     private var focusObservation: NSKeyValueObservation?
+    private var keyObservers: [any NSObjectProtocol] = []
     private var suspension: InputSubscription?
+
+    var isSuspended: Bool { suspension != nil }
 
     init(field: NSView, input: any InputService) {
         self.field = field
@@ -120,13 +124,27 @@ final class RecorderContainer: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        for observer in keyObservers { NotificationCenter.default.removeObserver(observer) }
+        keyObservers = []
         focusObservation = window?.observe(\.firstResponder, options: [.initial, .new]) { [weak self] window, _ in
             MainActor.assumeIsolated { self?.focusChanged(window.firstResponder) }
         }
-        if window == nil { suspension = nil }
+        if let window {
+            let resign = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: window,
+                                                                queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.suspension = nil }
+            }
+            let become = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window,
+                                                                queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.focusChanged(self?.window?.firstResponder) }
+            }
+            keyObservers = [resign, become]
+        } else {
+            suspension = nil
+        }
     }
 
-    private func focusChanged(_ responder: NSResponder?) {
+    func focusChanged(_ responder: NSResponder?) {
         let recording = responder === field || (responder as? NSText)?.delegate === field as AnyObject
         if recording, suspension == nil { suspension = input.suspendShortcuts() }
         if !recording { suspension = nil }

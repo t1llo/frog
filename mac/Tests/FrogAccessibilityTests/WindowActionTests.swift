@@ -68,6 +68,179 @@ import Testing
         try await mover.apply(.restore, to: "w", id: id, displays: [display])
         #expect(await access.frames["w"] == start)
     }
+
+    @Test func applyFromStartRestoresToDragOrigin() async throws {
+        let dragOrigin = CGRect(x: 120, y: 80, width: 320, height: 240)
+        let droppedAt = CGRect(x: 5, y: 200, width: 320, height: 240)
+        let access = FakeFrameAccess(frames: ["w": droppedAt])
+        let mover = WindowMover(access: access)
+        try await mover.apply(.leftHalf, to: "w", id: id, displays: [display], from: dragOrigin)
+        #expect(await access.frames["w"] == CGRect(x: 0, y: 0, width: 500, height: 800))
+        #expect(await mover.lastMove(of: id)?.frame == dragOrigin)
+        try await mover.apply(.restore, to: "w", id: id, displays: [display])
+        #expect(await access.frames["w"] == dragOrigin)
+    }
+
+    @Test func setFrameMovesWithoutRecordingHistoryAndForgetClearsHistory() async throws {
+        let access = FakeFrameAccess(frames: ["w": start])
+        let mover = WindowMover(access: access)
+        let resized = CGRect(x: 200, y: 150, width: 400, height: 300)
+        try await mover.setFrame(resized, of: "w")
+        #expect(await access.frames["w"] == resized)
+        #expect(await mover.lastMove(of: id) == nil, "setFrame must not create Restore history")
+
+        try await mover.apply(.leftHalf, to: "w", id: id, displays: [display])
+        #expect(await mover.lastMove(of: id)?.frame == resized)
+        // setFrame after a layout leaves the existing history untouched.
+        let dragged = CGRect(x: 250, y: 180, width: 400, height: 300)
+        try await mover.setFrame(dragged, of: "w")
+        #expect(await access.frames["w"] == dragged)
+        #expect(await mover.lastMove(of: id)?.frame == resized)
+
+        // forget clears Restore history completely.
+        await mover.forget(id)
+        #expect(await mover.lastMove(of: id) == nil)
+        await #expect(throws: WindowError.noPreviousFrame) {
+            try await mover.apply(.restore, to: "w", id: id, displays: [display])
+        }
+    }
+}
+
+/// Minimal `WindowService` backed by a real `WindowServiceLifecycle` for lease & idle tests.
+private final class LifecycleWindowService: WindowService, @unchecked Sendable {
+    private final class Counts: Sendable {
+        let value = Mutex<(starts: Int, stops: Int)>((0, 0))
+    }
+
+    private let counts = Counts()
+    let lifecycle: WindowServiceLifecycle
+
+    init(startDelay: Duration = .zero) {
+        let counts = counts
+        lifecycle = WindowServiceLifecycle(
+            onStart: {
+                if startDelay > .zero { try? await Task.sleep(for: startDelay) }
+                counts.value.withLock { $0.starts += 1 }
+            },
+            onStop: {
+                counts.value.withLock { $0.stops += 1 }
+            })
+    }
+
+    var starts: Int { counts.value.withLock { $0.starts } }
+    var stops: Int { counts.value.withLock { $0.stops } }
+
+    var snapshot: WindowListSnapshot { .empty }
+    func updates() -> AsyncStream<WindowListSnapshot> { AsyncStream { $0.finish() } }
+    func start() async { await lifecycle.acquire() }
+    func stop() async { await lifecycle.release() }
+    func lease() async -> WindowLease {
+        await lifecycle.acquire()
+        return WindowLease { [lifecycle] in await lifecycle.release() }
+    }
+    func refresh(ifOlderThan maxAge: Duration) async {}
+    func focus(_ id: WindowID, isCurrent: @escaping @Sendable () -> Bool) async -> Bool { false }
+    func targetWindow() async -> WindowInfo? { nil }
+    func perform(_ action: WindowAction, on id: WindowID?, displays: [DisplayInfo]?, options: WindowLayoutOptions,
+                 from start: CGRect?) async throws(WindowError) {}
+    func place(_ id: WindowID?, frame change: @escaping @Sendable (CGRect) -> CGRect) async throws(WindowError) -> CGRect { .zero }
+    func setFrame(_ frame: CGRect, on id: WindowID?) async throws(WindowError) {}
+    func forget(_ id: WindowID) async {}
+    func preview(_ action: WindowAction, on id: WindowID?, options: WindowLayoutOptions) async -> CGRect? { nil }
+    func lastMove(of id: WindowID) async -> WindowFrameHistory.Entry? { nil }
+    func displays() async -> [DisplayInfo] { [] }
+}
+
+@Suite struct WindowLeaseTests {
+    @Test func refCountedLeasesStartOnceAndStopOnlyWhenLastReleases() async {
+        let service = LifecycleWindowService()
+        let first = await service.lease()
+        let second = await service.lease()
+        #expect(service.starts == 1)
+        #expect(service.stops == 0)
+        #expect(await service.lifecycle.leaseCount == 2)
+        #expect(await service.lifecycle.isRunning)
+
+        // Releasing one lease keeps the service running; releasing it twice is idempotent.
+        await first.release()
+        await first.release()
+        #expect(service.stops == 0)
+        #expect(await service.lifecycle.leaseCount == 1)
+        #expect(await service.lifecycle.isRunning)
+
+        // Releasing the last lease stops it cleanly.
+        await second.release()
+        #expect(service.stops == 1)
+        #expect(await service.lifecycle.leaseCount == 0)
+        #expect(!(await service.lifecycle.isRunning))
+
+        // Extra stop is harmless, and acquiring again restarts cleanly.
+        await service.stop()
+        #expect(service.stops == 1)
+        let third = await service.lease()
+        #expect(service.starts == 2)
+        #expect(await service.lifecycle.isRunning)
+        await third.release()
+        #expect(service.stops == 2)
+    }
+
+    @Test func concurrentStartAndEarlyReleaseStopsCleanly() async {
+        let service = LifecycleWindowService(startDelay: .milliseconds(30))
+        async let firstStart: Void = service.start()
+        try? await Task.sleep(for: .milliseconds(5))
+        async let earlyStop: Void = service.stop()
+        _ = await (firstStart, earlyStop)
+        #expect(service.starts == 1)
+        #expect(service.stops == 1)
+        #expect(await service.lifecycle.leaseCount == 0)
+        #expect(!(await service.lifecycle.isRunning))
+    }
+
+    @Test func droppingALeaseReleasesItAutomatically() async {
+        let service = LifecycleWindowService()
+        do {
+            _ = await service.lease()
+            #expect(service.starts == 1)
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while service.stops == 0, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(service.stops == 1)
+    }
+
+    @Test func idleWindowLeaseAcquiresLazilyReusesAndReleasesAfterIdle() async {
+        let service = LifecycleWindowService()
+        let idle = IdleWindowLease(windows: service, idleTimeout: .milliseconds(60))
+        #expect(service.starts == 0)
+        #expect(!(await idle.isLeased))
+
+        let first = await idle.withLease { 42 }
+        #expect(first == 42)
+        #expect(service.starts == 1)
+        #expect(service.stops == 0)
+        #expect(await idle.isLeased)
+
+        // Another call before timeout reuses the lease and resets the timer.
+        try? await Task.sleep(for: .milliseconds(30))
+        _ = await idle.withLease { true }
+        #expect(service.starts == 1)
+        #expect(service.stops == 0)
+
+        // Wait past the idle timeout: the lease releases automatically.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while service.stops == 0, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(service.stops == 1)
+        #expect(!(await idle.isLeased))
+
+        // Next call lazily re-acquires a fresh lease.
+        _ = await idle.withLease { true }
+        #expect(service.starts == 2)
+        await idle.releaseNow()
+        #expect(service.stops == 2)
+    }
 }
 
 /// Records the steps an activation takes.

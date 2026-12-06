@@ -18,6 +18,18 @@ struct MenuReading: Equatable, Sendable {
         memory = Self.quantised(snapshot.memory.map { .value($0.fraction) } ?? .unavailable, style: style)
     }
 
+    init(raw snapshot: SensorSnapshot) {
+        cpu = snapshot.cpu
+        gpu = snapshot.gpu
+        memory = snapshot.memory.map { .value($0.fraction) } ?? .unavailable
+    }
+
+    func quantised(style: MenuBarMeterStyle) -> MenuReading {
+        MenuReading(cpu: Self.quantised(cpu, style: style),
+                    gpu: Self.quantised(gpu, style: style),
+                    memory: Self.quantised(memory, style: style))
+    }
+
     /// Whole percents, or 5% steps for bars and columns, whose fill moves by less than a point below that.
     static func quantised(_ metric: SensorMetric, style: MenuBarMeterStyle) -> SensorMetric {
         guard case .value(let fraction) = metric else { return metric }

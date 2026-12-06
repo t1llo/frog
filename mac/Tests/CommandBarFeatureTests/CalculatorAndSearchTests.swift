@@ -51,10 +51,14 @@ final class CalculatorAndSearchTests: XCTestCase {
         XCTAssertEqual(QuickCalculation.result("1 gib to mib"), "1024 mib")
         XCTAssertEqual(QuickCalculation.result("90 min to h"), "1.5 h")
         XCTAssertEqual(QuickCalculation.result("100 kmh to mph"), "62.1371192237 mph")
+        XCTAssertEqual(QuickCalculation.result("100 km/h to m/s"), "27.7777777778 m/s")
+        XCTAssertEqual(QuickCalculation.result("36 kmh = mps"), "10 mps")
+        XCTAssertEqual(QuickCalculation.result("-40 °F to °C"), "-40 °c")
+        XCTAssertEqual(QuickCalculation.result("100 m2 to ft2"), "1076.391041671 ft2")
         XCTAssertEqual(QuickCalculation.result("1,500 g to kg"), "1.5 kg")
         XCTAssertEqual(QuickCalculation.result("12 in to cm"), "30.48 cm")
         // Units of different kinds, unknown units and missing parts are no answer.
-        for invalid in ["12 miles to kg", "12 parsecs to km", "miles to km", "12 miles", "12 to km", "to km"] {
+        for invalid in ["12 miles to kg", "12 kmh to kg", "12 parsecs to km", "miles to km", "12 miles", "12 to km", "to km", "nan m to km", "inf m to km"] {
             XCTAssertNil(QuickCalculation.result(invalid), invalid)
         }
     }
@@ -65,8 +69,10 @@ final class CalculatorAndSearchTests: XCTestCase {
         XCTAssertEqual(QuickCalculation.result("1000 * 1000"), "1000000")
         XCTAssertEqual(QuickCalculation.result("1 - 1"), "0")
         XCTAssertEqual(QuickCalculation.result("-0 * 5"), "0")
-        // A number alone, a word or a version is no calculation.
-        for text in ["42", "safari", "1.2.3", "", "   ", "١+١"] { XCTAssertNil(QuickCalculation.result(text), text) }
+        XCTAssertEqual(QuickCalculation.result("(-2)^2"), "4")
+        XCTAssertEqual(QuickCalculation.result("20%"), "0.2")
+        // Overflow, NaN, a number alone, a word or a version is no calculation.
+        for text in ["42", "safari", "1.2.3", "", "   ", "١+١", "(-1)^0.5", "10^400"] { XCTAssertNil(QuickCalculation.result(text), text) }
         XCTAssertNil(QuickCalculation.result(String(repeating: "1+", count: 200) + "1"))
     }
 }

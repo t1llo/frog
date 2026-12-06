@@ -185,6 +185,27 @@ private func settings(_ change: (inout HiddenBarSettings) -> Void = { _ in }) ->
         fixture.organizer.stop()
     }
 
+    @Test func anArrowTurnedOffWithNoFrameImmediatelyReportsIssueInsteadOfQueueingCollapse() {
+        let fixture = OrganizerFixture()
+        var opened = 0
+        fixture.organizer.onShowSettings = { opened += 1 }
+        fixture.organizer.configure(enabled: true, settings: settings { $0.autoHide = false })
+        fixture.organizer.tick()
+        // Real AppKit stops reporting a window frame when an NSStatusItem's isVisible becomes false.
+        fixture.items.arrowHidden = true
+        fixture.items.arrowHiddenDropsFrame = true
+        fixture.organizer.toggle()
+        #expect(fixture.organizer.isExpanded)
+        #expect(fixture.organizer.issue == MenuBarOrganizer.arrowRemoved)
+        #expect(opened == 1, "Pressing the shortcut explains why immediately instead of waiting for frames")
+        fixture.items.arrowHidden = false
+        fixture.items.arrowHiddenDropsFrame = false
+        fixture.organizer.tick()
+        #expect(fixture.organizer.isExpanded, "No queued pending collapse fires once the arrow returns")
+        #expect(fixture.organizer.issue == nil)
+        fixture.organizer.stop()
+    }
+
     @Test func aCommandDragIsNeitherResizedNorRepairedUntilMouseUp() {
         let fixture = OrganizerFixture()
         fixture.organizer.configure(enabled: true, settings: settings())
@@ -354,6 +375,39 @@ private func settings(_ change: (inout HiddenBarSettings) -> Void = { _ in }) ->
         #expect(fixture.items.lengths[.permanentDivider] == 18)
         #expect(fixture.organizer.isExpanded)
     }
+
+    @Test func startHiddenHidesBothSectionsWhileTheSecondDividerIsSettling() {
+        let fixture = OrganizerFixture()
+        fixture.organizer.configure(enabled: true,
+                                    settings: settings { $0.alwaysHiddenSection = true; $0.startHidden = true; $0.autoHide = false })
+        #expect(fixture.items.lengths[.permanentDivider] == 18, "Validate restored geometry first")
+        fixture.items.delaysLayout = true
+        fixture.organizer.tick()
+        #expect(!fixture.organizer.isExpanded, "Both sections collapse in one resize")
+        #expect(fixture.items.lengths[.divider] == 2880)
+        #expect(fixture.items.lengths[.permanentDivider] == 2880)
+        fixture.time = 0.5; fixture.organizer.tick()
+        fixture.items.settleLayout()
+        fixture.time = 2; fixture.organizer.tick()
+        #expect(!fixture.organizer.isExpanded)
+        #expect(fixture.organizer.issue == nil)
+        fixture.organizer.stop()
+    }
+
+    @Test func aDoubleDividerRightOfTheSingleDividerKeepsEverythingShown() {
+        let fixture = OrganizerFixture()
+        fixture.organizer.configure(enabled: true, settings: settings { $0.alwaysHiddenSection = true })
+        fixture.items.permanentReversed = true
+        fixture.organizer.tick()
+        #expect(fixture.organizer.isExpanded)
+        #expect(fixture.organizer.issue?.contains("double divider") == true)
+        #expect(fixture.items.lengths[.permanentDivider] == 18)
+        fixture.items.permanentReversed = false
+        fixture.time = 2; fixture.organizer.tick()
+        #expect(fixture.organizer.issue == nil)
+        #expect(fixture.items.lengths[.permanentDivider] == 2880)
+        fixture.organizer.stop()
+    }
 }
 
 @MainActor
@@ -431,7 +485,12 @@ private func settings(_ change: (inout HiddenBarSettings) -> Void = { _ in }) ->
         fixture.env.pointerInMenuBar = true; fixture.organizer.tick()
         fixture.time = 0.4; fixture.organizer.tick()
         #expect(!fixture.organizer.isExpanded)
-        fixture.time = 0.5; fixture.organizer.tick()
+        // Leaving resets the dwell timer.
+        fixture.env.pointerInMenuBar = false; fixture.organizer.tick()
+        fixture.time = 1.0; fixture.env.pointerInMenuBar = true; fixture.organizer.tick()
+        fixture.time = 1.4; fixture.organizer.tick()
+        #expect(!fixture.organizer.isExpanded)
+        fixture.time = 1.5; fixture.organizer.tick()
         #expect(fixture.organizer.isExpanded)
         fixture.organizer.stop()
     }
@@ -519,6 +578,16 @@ private func settings(_ change: (inout HiddenBarSettings) -> Void = { _ in }) ->
             // A helper taken out wide would leave the icons pushed away and its saved place off by that width.
             #expect(fixture.items.removedLengths == [.toggle: 24, .divider: 18], released ? "Released" : "Stopped")
         }
+    }
+
+    @Test func stoppingRestoresPaddedCompactWidthsEvenWhenConfiguredDuringMouseDown() {
+        let fixture = OrganizerFixture()
+        fixture.env.statusItemPadding = 16
+        fixture.items.padding = 16
+        fixture.env.mouseDown = true
+        fixture.organizer.configure(enabled: true, settings: settings())
+        fixture.organizer.stop()
+        #expect(fixture.items.removedLengths == [.toggle: 12, .divider: 8])
     }
 
     @Test func oneMenuActionServesTheOrganizerForItsWholeLife() {

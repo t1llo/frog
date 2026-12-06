@@ -36,7 +36,7 @@ struct CommandBarView: View {
         HStack(spacing: FrogStyle.space10) {
             Image(systemName: "magnifyingglass").font(.system(size: 15, weight: .medium)).foregroundStyle(FrogStyle.muted)
                 .frame(width: 22, height: 36)
-            CommandSearchField(model: model, handle: field)
+            CommandSearchField(model: model, handle: field, ink: FrogStyle.ink, placeholder: FrogStyle.placeholder)
         }
         .padding(.horizontal, FrogStyle.rowPadding).frame(height: Self.searchLineHeight)
         .padding(.horizontal, FrogStyle.panelInset).padding(.top, FrogStyle.panelInset).padding(.bottom, FrogStyle.space4)
@@ -74,8 +74,9 @@ struct CommandBarView: View {
                 guard model.results.indices.contains(value) else { return }
                 let id = model.results[value].id
                 // The first row brings its group's caption with it, and so does a row that starts a group on the way up.
-                if value == 0 { proxy.scrollTo(CaptionID(row: id), anchor: .top) }
-                else if value < previous, model.headers[id] != nil { proxy.scrollTo(CaptionID(row: id)) }
+                if value == 0 {
+                    if model.headers[id] != nil { proxy.scrollTo(CaptionID(row: id), anchor: .top) } else { proxy.scrollTo(id, anchor: .top) }
+                } else if value < previous, model.headers[id] != nil { proxy.scrollTo(CaptionID(row: id)) }
                 else { proxy.scrollTo(id) }
             }
             // New results start at the top, with the first group's caption.
@@ -204,19 +205,33 @@ private struct CommandRowIcon: View {
 final class CommandFieldHandle {
     weak var field: NSTextField?
 
-    func focus() {
+    func focus(text: String = "") {
         guard let field, let window = field.window else { return }
+        if field.stringValue != text {
+            (field.currentEditor() as? NSTextView)?.unmarkText()
+            field.stringValue = text
+        }
         if window.firstResponder !== field.currentEditor() { window.makeFirstResponder(field) }
         field.currentEditor()?.selectedRange = NSRange(location: (field.stringValue as NSString).length, length: 0)
+    }
+
+    func clear() {
+        guard let field else { return }
+        (field.currentEditor() as? NSTextView)?.unmarkText()
+        if !field.stringValue.isEmpty { field.stringValue = "" }
     }
 }
 
 /// The search field: a borderless AppKit field, because its delegate hears the arrow keys, Return and Escape only
 /// when an input method is not composing (so Japanese or Chinese input still picks its candidates), and its key
 /// equivalents catch ⌘Return, ⌘K and ⌘1 to ⌘9 before the menu does.
-private struct CommandSearchField: NSViewRepresentable {
+struct CommandSearchField: NSViewRepresentable {
     let model: CommandBarModel
     let handle: CommandFieldHandle
+    let ink: Color
+    let placeholder: Color
+
+    private static let placeholderText = "Search apps, commands and files"
 
     func makeCoordinator() -> Coordinator { Coordinator(model: model) }
 
@@ -227,14 +242,15 @@ private struct CommandSearchField: NSViewRepresentable {
         field.drawsBackground = false
         field.focusRingType = .none
         field.font = .systemFont(ofSize: 15)
+        field.textColor = NSColor(ink)
         field.usesSingleLineMode = true
         field.lineBreakMode = .byClipping
         field.cell?.isScrollable = true
         field.cell?.wraps = false
-        field.placeholderAttributedString = NSAttributedString(string: "Search apps, commands and files", attributes: [
-            .font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.placeholderTextColor,
+        field.placeholderAttributedString = NSAttributedString(string: Self.placeholderText, attributes: [
+            .font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor(placeholder),
         ])
-        field.setAccessibilityLabel("Search apps, commands and files")
+        field.setAccessibilityLabel(Self.placeholderText)
         field.delegate = context.coordinator
         field.keyEquivalents = context.coordinator
         field.stringValue = model.query
@@ -244,6 +260,10 @@ private struct CommandSearchField: NSViewRepresentable {
 
     func updateNSView(_ field: CommandTextField, context: Context) {
         context.coordinator.model = model
+        field.textColor = NSColor(ink)
+        field.placeholderAttributedString = NSAttributedString(string: Self.placeholderText, attributes: [
+            .font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor(placeholder),
+        ])
         if field.stringValue != model.query, field.currentEditor().map({ !($0 as? NSTextView).hasMarkedTextOrFalse }) ?? true {
             field.stringValue = model.query
         }
@@ -275,7 +295,8 @@ private struct CommandSearchField: NSViewRepresentable {
 
         func handleKeyEquivalent(_ event: NSEvent, composing: Bool) -> Bool {
             guard !composing else { return false }
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            // Ignore Caps Lock, Function and Numeric Pad flags so ⌘K, ⌘Return and ⌘1–⌘9 work regardless.
+            let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
             guard flags == .command else { return false }
             if [36, 76].contains(event.keyCode) { model.submit(secondary: true); return true }
             // ⌘K by the character it types, so it follows the keyboard layout.
@@ -284,9 +305,10 @@ private struct CommandSearchField: NSViewRepresentable {
             return false
         }
 
-        /// ⌘1 to ⌘9 by key position, so they work on every layout (AZERTY's digits need Shift).
+        /// ⌘1 to ⌘9 by key position (top row or numpad), so they work on every layout (AZERTY's digits need Shift).
         static func digit(keyCode: UInt16) -> Int? {
-            [18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9][keyCode]
+            [18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9,
+             83: 1, 84: 2, 85: 3, 86: 4, 87: 5, 88: 6, 89: 7, 91: 8, 92: 9][keyCode]
         }
     }
 }

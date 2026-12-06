@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import FrogApps
 import FrogCore
@@ -295,6 +296,7 @@ import Testing
     @Test func aFileThatIsGoneIsForgotten() async throws {
         let bar = Harness()
         let missing = "/nonexistent-\(UUID().uuidString)/Report.pdf"
+        bar.missingFiles.insert(missing)
         bar.files.answer("report", [FileHit(path: missing, isFolder: false)])
         await bar.open()
         await bar.type("report")
@@ -304,7 +306,49 @@ import Testing
         #expect(bar.settings.value.choices.count == 0)
     }
 
-    @Test func emojiAndUUIDCopy() async {
+    @Test func openingAFileRemembersItAndKeepsChosenFileAcrossLaterSpotlightBatches() async throws {
+        let bar = Harness()
+        let picked = FileHit(path: "/Users/me/Budget.xlsx", isFolder: false)
+        let others = (0..<4).map { FileHit(path: "/Users/me/Quarterly \($0).txt", isFolder: false) }
+        bar.files.answer("budget", [picked])
+        await bar.open()
+        await bar.type("budget")
+        let index = try #require(bar.model.results.firstIndex { $0.id == "file:\(picked.path)" })
+        await bar.choose(index)
+        #expect(bar.opened == [picked.path])
+        #expect(bar.settings.value.choices.count == 1)
+        // Reopening lists the picked file before Spotlight even answers.
+        await bar.open()
+        #expect(bar.ids.contains("file:\(picked.path)"))
+        // Moving the selection to a Spotlight file keeps it selected even when a later batch omits it.
+        await bar.type("quarterly")
+        bar.model.listFiles(Array(others[0...2]), recent: false)
+        let chosenIndex = try #require(bar.model.results.firstIndex { $0.id == "file:\(others[2].path)" })
+        bar.model.select(chosenIndex)
+        bar.model.listFiles([others[3], others[0]], recent: false)
+        #expect(bar.model.results[bar.model.selection].id == "file:\(others[2].path)")
+    }
+
+    @Test func reopeningWhileWaitingForReleaseCancelsThePendingLaunch() async {
+        let bar = Harness()
+        var resumeRelease: CheckedContinuation<Void, Never>?
+        bar.waitForReleaseHook = {
+            await withCheckedContinuation { resumeRelease = $0 }
+        }
+        await bar.open()
+        await bar.type("safari")
+        bar.model.choose(0, secondary: false)
+        let delivery = bar.model.delivery
+        for _ in 0..<50 where resumeRelease == nil { await Task.yield() }
+        // User reopens the bar before the modifier keys came up.
+        bar.model.open()
+        resumeRelease?.resume()
+        await delivery?.value
+        #expect(bar.opened.isEmpty)
+        bar.model.close()
+    }
+
+    @Test func emojiUUIDAndClipboardTextToolsWorkAndRespectSensitiveClipboard() async throws {
         let bar = Harness()
         await bar.open()
         await bar.type("frog")
@@ -315,6 +359,90 @@ import Testing
         await bar.type("uuid")
         await bar.choose()
         #expect(bar.copied.last.flatMap(UUID.init(uuidString:)) != nil)
+
+        // Clean clipboard URL strips tracking parameters.
+        bar.clipboardText = "https://example.com/post?utm_source=x&id=42&fbclid=abc"
+        await bar.open()
+        await bar.type("clean clipboard url")
+        #expect(bar.ids.first == "quick:url")
+        await bar.choose()
+        #expect(bar.copied.last == "https://example.com/post?id=42")
+
+        // Base64 encode and decode round-trip.
+        bar.clipboardText = "Frog"
+        await bar.open()
+        await bar.type("base64 encode")
+        #expect(bar.ids.first == "quick:base64-encode")
+        await bar.choose()
+        #expect(bar.copied.last == "RnJvZw==")
+        bar.clipboardText = "RnJv\nZw=="
+        await bar.open()
+        await bar.type("base64 decode")
+        #expect(bar.ids.first == "quick:base64-decode")
+        await bar.choose()
+        #expect(bar.copied.last == "Frog")
+
+        // Sensitive clipboard text is refused rather than re-copied without its secret mark.
+        bar.clipboardText = "super-secret"
+        bar.clipboardSecret = true
+        let copiedBefore = bar.copied.count
+        await bar.open()
+        await bar.type("base64 encode")
+        await bar.choose()
+        #expect(bar.copied.count == copiedBefore)
+        #expect(bar.reports.last?.contains("sensitive") == true)
+    }
+
+    @Test func keyEquivalentsHandleCommandNumbersReturnAndKIncludingWithCapsLockAndNumpad() async throws {
+        let bar = Harness()
+        await bar.open()
+        await bar.type("safari")
+        let coordinator = CommandSearchField.Coordinator(model: bar.model)
+        func key(_ chars: String, code: UInt16, flags: NSEvent.ModifierFlags) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                                          windowNumber: 0, context: nil, characters: chars,
+                                          charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code))
+        }
+        // Composing IME suppresses all command bar key equivalents.
+        #expect(!coordinator.handleKeyEquivalent(try key("k", code: 40, flags: .command), composing: true))
+        #expect(!bar.model.actionsShown)
+        // ⌘K works with Caps Lock on and on alternate layouts (e.g. Dvorak keyCode 9).
+        #expect(coordinator.handleKeyEquivalent(try key("k", code: 9, flags: [.command, .capsLock]), composing: false))
+        #expect(bar.model.actionsShown)
+        // Extra modifiers like ⌘⇧K are ignored.
+        #expect(!coordinator.handleKeyEquivalent(try key("k", code: 40, flags: [.command, .shift]), composing: false))
+        // Toggle off, then numpad ⌘Enter runs secondary action (Show in Finder).
+        #expect(coordinator.handleKeyEquivalent(try key("k", code: 40, flags: .command), composing: false))
+        #expect(!bar.model.actionsShown)
+        #expect(coordinator.handleKeyEquivalent(try key("\r", code: 76, flags: [.command, .numericPad]), composing: false))
+        await bar.model.delivery?.value
+        #expect(bar.revealed.map(\.path) == ["/Applications/Safari.app"])
+        // ⌘1 (including numpad 1 with .numericPad) picks the first row.
+        await bar.open()
+        await bar.type("safari")
+        #expect(coordinator.handleKeyEquivalent(try key("1", code: 83, flags: [.command, .numericPad]), composing: false))
+        await bar.model.delivery?.value
+        #expect(bar.opened == ["/Applications/Safari.app"])
+        // Top-row and numpad digit mapping covers 1...9.
+        #expect((1...9).allSatisfy { d in [18, 19, 20, 21, 23, 22, 26, 28, 25].compactMap(CommandSearchField.Coordinator.digit).contains(d) })
+        #expect((1...9).allSatisfy { d in [83, 84, 85, 86, 87, 88, 89, 91, 92].compactMap(CommandSearchField.Coordinator.digit).contains(d) })
+    }
+
+    @Test func confirmationWindowExpiresWhenClockAdvances() async throws {
+        let bar = Harness()
+        await bar.open()
+        await bar.type("shut down")
+        let index = try #require(bar.model.results.firstIndex { $0.id == "system:shutDown" })
+        bar.model.choose(index, secondary: false)
+        #expect(bar.system.performed.isEmpty)
+        // Past the 3-second confirmation window, a second press only re-arms.
+        bar.clock.advance(by: CommandConfirmation.window + 1)
+        bar.model.choose(index, secondary: false)
+        #expect(bar.system.performed.isEmpty)
+        // Pressing within the window runs it.
+        bar.clock.advance(by: 1)
+        await bar.choose(index)
+        #expect(bar.system.performed == [.shutDown])
     }
 
     @Test func closingDropsThePresentationAndReopeningStartsEmpty() async {
@@ -325,6 +453,11 @@ import Testing
         bar.model.close()
         #expect(bar.model.results.isEmpty)
         #expect(!bar.model.isOpen)
+        // Typing while closed does not populate results or start file searches.
+        let searchesBefore = bar.files.searches.count
+        bar.model.query = "cal"
+        #expect(bar.model.results.isEmpty)
+        #expect(bar.files.searches.count == searchesBefore)
         bar.model.open()
         #expect(bar.model.query.isEmpty)
         #expect(bar.model.selection == 0)

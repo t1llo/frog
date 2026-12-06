@@ -78,6 +78,7 @@ import XCTest
         await settle()
         XCTAssertEqual(windows.starts, 1, "The shared window list is started")
         await feature.stop()
+        XCTAssertEqual(windows.stops, 1, "Stopping releases the window service lease")
     }
 
     func testStopLeavesNothingAndStartStopCyclesDoNotPileUp() async {
@@ -98,6 +99,8 @@ import XCTest
             XCTAssertFalse(input.isSubscribed(to: .nextEscape))
         }
         XCTAssertEqual(mouse.installs, 3)
+        XCTAssertEqual(windows.starts, 3)
+        XCTAssertEqual(windows.stops, 3)
         // A settings change after stop starts nothing.
         store.box(for: "windows", WindowsSettings.self).value.zoneOverlay = true
         await settle()
@@ -130,8 +133,9 @@ import XCTest
         await feature.start()
         XCTAssertTrue(input.press(KeyCombo(keyCode: 123, modifiers: [.control, .option])))
         await settle()
-        XCTAssertEqual(windows.performs, [.init(action: .leftHalf, id: nil,
-                                                options: WindowLayoutOptions(gap: 8, portraitThirds: true, cycleSizes: true))])
+        XCTAssertEqual(windows.performs, [.init(action: .leftHalf, id: nil, displays: nil,
+                                                options: WindowLayoutOptions(gap: 8, portraitThirds: true, cycleSizes: true),
+                                                from: nil)])
         XCTAssertEqual(refocused, [42], "Frog gives the moved window's app its focus back when Frog is in front")
         await feature.stop()
     }
@@ -311,10 +315,63 @@ import XCTest
         XCTAssertTrue(input.isSubscribed(to: .nextEscape), "Escape can cancel while the window is dragged")
         mouse.send(.up, CGPoint(x: 0, y: 400), time: 0.3)
         await settle()
-        XCTAssertEqual(windows.places.map(\.id), [windowID], "The dragged window, by its number")
-        XCTAssertEqual(windows.places.last?.to, CGRect(x: 0, y: 25, width: 720, height: 875))
+        XCTAssertEqual(windows.performs.map(\.id), [windowID], "The dragged window, by its number")
+        XCTAssertEqual(windows.performs.last?.action, .leftHalf)
+        XCTAssertEqual(windows.performs.last?.displays, [Displays.laptop])
+        XCTAssertEqual(windows.frame(of: windowID), CGRect(x: 0, y: 25, width: 720, height: 875))
         XCTAssertFalse(input.isSubscribed(to: .nextEscape))
         XCTAssertEqual(feature.dragMonitor?.tracker.phase, .idle)
+        await feature.stop()
+    }
+
+    func testRestoreAfterDragSnapReturnsToWhereTheDragBegan() async throws {
+        store.box(for: "windows", WindowsSettings.self).value.dragToSnap = true
+        let feature = makeFeature()
+        await feature.start()
+        // Drag starts at `original` (300, 200, 800, 600); by the time it drops on the left edge the window moved far away.
+        await dragWindow(to: [CGPoint(x: 410, y: 210), CGPoint(x: 420, y: 212), CGPoint(x: 0, y: 400)])
+        let dropped = serverWindows[window]!
+        windows.setFrame(dropped, of: windowID)
+        XCTAssertNotEqual(dropped, original)
+        mouse.send(.up, CGPoint(x: 0, y: 400), time: 0.3)
+        await settle()
+        XCTAssertEqual(windows.frame(of: windowID), CGRect(x: 0, y: 25, width: 720, height: 875))
+        XCTAssertEqual(windows.performs.last?.from, serverWindows[window].map { _ in windows.performs.last!.from! })
+        let savedBefore = await windows.lastMove(of: windowID)?.frame
+        XCTAssertNotEqual(savedBefore, dropped, "Restore must return to where the drag began, not where it dropped")
+        // Now invoke Restore: it returns to the frame where the drag began.
+        try await actions.run(WindowAction.restore.actionID, ActionInput(source: .shortcut))
+        XCTAssertEqual(windows.frame(of: windowID), savedBefore)
+        await feature.stop()
+    }
+
+    func testDraggingSnappedWindowAwayRestoresSizeWithoutHistoryAndForgetsOnRelease() async {
+        store.box(for: "windows", WindowsSettings.self).value.dragToSnap = true
+        store.box(for: "windows", WindowsSettings.self).value.restoreOnDrag = true
+        let snapped = CGRect(x: 0, y: 25, width: 720, height: 875)
+        serverWindows[window] = snapped
+        windows.setFrame(snapped, of: windowID)
+        var history = WindowFrameHistory()
+        history.record(windowID, before: original, move: .init(target: snapped, applied: snapped), action: .leftHalf)
+        windows.setHistory(history.entry(for: windowID)!)
+
+        let feature = makeFeature()
+        await feature.start()
+        let grab = CGPoint(x: 200, y: 40)
+        mouse.send(.down, grab, time: 0)
+        for (index, point) in [CGPoint(x: 210, y: 42), CGPoint(x: 225, y: 48), CGPoint(x: 500, y: 300)].enumerated() {
+            serverWindows[window] = snapped.offsetBy(dx: point.x - grab.x, dy: point.y - grab.y)
+            mouse.send(.dragged, point, time: 0.01 * Double(index + 1))
+            await settle()
+        }
+        XCTAssertFalse(windows.frameWrites.isEmpty, "Dragging away restores original size via setFrame (no history)")
+        XCTAssertEqual(windows.frameWrites.last?.frame.size, original.size)
+        XCTAssertTrue(windows.places.isEmpty, "Size restore must not go through history-recording place")
+        mouse.send(.up, CGPoint(x: 500, y: 300), time: 0.3)
+        await settle()
+        XCTAssertEqual(windows.forgotten, [windowID], "Releasing away from edges forgets Restore history")
+        let remaining = await windows.lastMove(of: windowID)
+        XCTAssertNil(remaining)
         await feature.stop()
     }
 
@@ -327,7 +384,7 @@ import XCTest
         XCTAssertFalse(feature.dragMonitor?.tracker.wantsEscape ?? true)
         mouse.send(.up, CGPoint(x: 0, y: 400), time: 0.3)
         await settle()
-        XCTAssertEqual(windows.places, [])
+        XCTAssertEqual(windows.performs, [])
         await feature.stop()
     }
 
@@ -338,7 +395,7 @@ import XCTest
         await dragWindow(to: [CGPoint(x: 410, y: 210), CGPoint(x: 420, y: 212), CGPoint(x: 700, y: 500)])
         mouse.send(.up, CGPoint(x: 700, y: 500), time: 0.3)
         await settle()
-        XCTAssertEqual(windows.places, [])
+        XCTAssertEqual(windows.performs, [])
         XCTAssertFalse(input.isSubscribed(to: .nextEscape))
         await feature.stop()
     }
@@ -353,7 +410,7 @@ import XCTest
         mouse.leftButtonDown = false
         try? await Task.sleep(for: .milliseconds(400))
         await settle()
-        XCTAssertEqual(windows.places.last?.to, CGRect(x: 0, y: 25, width: 720, height: 875))
+        XCTAssertEqual(windows.frame(of: windowID), CGRect(x: 0, y: 25, width: 720, height: 875))
         XCTAssertFalse(feature.dragMonitor?.watchingRelease ?? true)
         await feature.stop()
     }
@@ -366,7 +423,7 @@ import XCTest
         await dragWindow(to: [CGPoint(x: 410, y: 210), CGPoint(x: 420, y: 212), CGPoint(x: 0, y: 400)])
         mouse.send(.up, CGPoint(x: 0, y: 400), time: 0.3)
         await settle()
-        XCTAssertEqual(windows.places, [])
+        XCTAssertEqual(windows.performs, [])
         await feature.stop()
     }
 
@@ -382,7 +439,7 @@ import XCTest
         await settle()
         mouse.send(.up, CGPoint(x: 1200, y: 500), time: 0.2, shift: true)
         await settle()
-        XCTAssertEqual(windows.places.last?.to, CGRect(x: 960, y: 25, width: 480, height: 875), "The right third")
+        XCTAssertEqual(windows.frame(of: windowID), CGRect(x: 960, y: 25, width: 480, height: 875), "The right third")
         await feature.stop()
     }
 
@@ -395,7 +452,7 @@ import XCTest
         await dragWindow(to: [CGPoint(x: 410, y: 210), CGPoint(x: 420, y: 212), CGPoint(x: 0, y: 400)])
         mouse.send(.up, CGPoint(x: 0, y: 400), time: 0.3)
         await settle()
-        XCTAssertEqual(windows.places.map(\.id), [nil], "The front app's focused window")
+        XCTAssertEqual(windows.performs.map(\.id), [nil], "The front app's focused window")
         windows.snapshot = WindowListSnapshot(windows: [], focused: nil, frontPID: 99, isReady: true)
         XCTAssertEqual(feature.target(of: window), .unknown)
         await feature.stop()

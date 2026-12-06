@@ -155,7 +155,7 @@ struct UsageAccountsLimits: View {
     let model: LLMUsageModel
     var compact = false
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
+        TimelineView(.periodic(from: .now, by: 30)) { _ in
             let now = UsageClock.now
             let accounts = model.accounts(now: now).filter(\.included)
             VStack(alignment: .leading, spacing: compact ? 10 : 18) {
@@ -169,7 +169,6 @@ struct UsageAccountsLimits: View {
                     ForEach(accounts) { UsageAccountLimits(account: $0, now: now) }
                 }
             }
-            .id(context.date)
         }
     }
 

@@ -85,6 +85,7 @@ public actor AppCatalog {
     private var apps: [CatalogApp] = []
     private var scannedAt: ContinuousClock.Instant?
     private var pending: Task<[CatalogApp], Never>?
+    private var generation = 0
 
     public init(freshFor: Duration = .seconds(60), scan: @escaping @Sendable () -> [CatalogApp] = { AppCatalogScanner.scan() }) {
         self.freshFor = freshFor
@@ -96,15 +97,19 @@ public actor AppCatalog {
         if let scannedAt, scannedAt.duration(to: .now) < freshFor { return apps }
         if let pending { return await pending.value }
         let scan = scan
+        let startedGeneration = generation
         let task = Task.detached(priority: .utility) { scan() }
         pending = task
         let found = await task.value
         apps = found
-        scannedAt = .now
+        scannedAt = generation == startedGeneration ? .now : nil
         pending = nil
         return found
     }
 
     /// The next `load()` scans again.
-    public func invalidate() { scannedAt = nil }
+    public func invalidate() {
+        generation &+= 1
+        scannedAt = nil
+    }
 }

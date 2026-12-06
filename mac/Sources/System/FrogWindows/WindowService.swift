@@ -4,6 +4,166 @@ public import FrogAccessibility
 import FrogCore
 import Synchronization
 
+/// A lease that keeps a `WindowService` running until released (or dropped). Multiple features may hold leases at
+/// once; the service starts on the first lease and stops only when the last one is released.
+public final class WindowLease: Sendable {
+    private let releaseAction: Mutex<(@Sendable () async -> Void)?>
+
+    public init(onRelease: @escaping @Sendable () async -> Void) {
+        releaseAction = Mutex(onRelease)
+    }
+
+    /// Releases this lease. Safe to call more than once.
+    public func release() async {
+        let action = releaseAction.withLock { value -> (@Sendable () async -> Void)? in
+            defer { value = nil }
+            return value
+        }
+        await action?()
+    }
+
+    public var isReleased: Bool { releaseAction.withLock { $0 == nil } }
+
+    deinit {
+        let action = releaseAction.withLock { value -> (@Sendable () async -> Void)? in
+            defer { value = nil }
+            return value
+        }
+        if let action { Task { await action() } }
+    }
+}
+
+/// Reference-counted lifecycle for a shared `WindowService`. Serializes start and stop transitions so stopping one
+/// consumer while another still holds a lease leaves the service running, and stopping the last one tears it down
+/// cleanly even if leases change while the initial scan is in flight.
+public actor WindowServiceLifecycle {
+    private var leases = 0
+    private var running = false
+    private var startTask: Task<Void, Never>?
+    private let onStart: @Sendable () async -> Void
+    private let onStop: @Sendable () async -> Void
+
+    public init(onStart: @escaping @Sendable () async -> Void, onStop: @escaping @Sendable () async -> Void) {
+        self.onStart = onStart
+        self.onStop = onStop
+    }
+
+    public var leaseCount: Int { leases }
+    public var isRunning: Bool { running }
+
+    public func acquire() async {
+        leases += 1
+        if let startTask {
+            await startTask.value
+            return
+        }
+        guard !running else { return }
+        running = true
+        let task = Task { await self.onStart() }
+        startTask = task
+        await task.value
+        if startTask == task { startTask = nil }
+        if leases == 0, running {
+            running = false
+            await onStop()
+        }
+    }
+
+    public func release() async {
+        guard leases > 0 else { return }
+        leases -= 1
+        guard leases == 0 else { return }
+        if let task = startTask {
+            await task.value
+            if startTask == task { startTask = nil }
+        }
+        guard leases == 0, running else { return }
+        running = false
+        await onStop()
+    }
+}
+
+/// Acquires a `WindowLease` lazily on demand and releases it after `idleTimeout` of inactivity. Calling `withLease`
+/// again while leased reuses the lease and resets the idle timer.
+public actor IdleWindowLease {
+    private let windows: any WindowService
+    private let idleTimeout: Duration
+    private var lease: WindowLease?
+    private var acquiring: Task<WindowLease, Never>?
+    private var idleTimer: Task<Void, Never>?
+    private var activeCalls = 0
+
+    public init(windows: any WindowService, idleTimeout: Duration = .seconds(300)) {
+        self.windows = windows
+        self.idleTimeout = idleTimeout
+    }
+
+    deinit {
+        idleTimer?.cancel()
+    }
+
+    public var isLeased: Bool { lease != nil }
+
+    public func withLease<T: Sendable>(_ operation: @Sendable () async -> T) async -> T {
+        activeCalls += 1
+        idleTimer?.cancel()
+        idleTimer = nil
+        _ = await ensureLease()
+        defer {
+            activeCalls -= 1
+            if activeCalls == 0 { scheduleIdleRelease() }
+        }
+        return await operation()
+    }
+
+    /// Immediately releases any held lease.
+    public func releaseNow() async {
+        idleTimer?.cancel()
+        idleTimer = nil
+        if let acquiring {
+            let acquired = await acquiring.value
+            if self.acquiring == acquiring { self.acquiring = nil }
+            lease = nil
+            await acquired.release()
+            return
+        }
+        if let current = lease {
+            lease = nil
+            await current.release()
+        }
+    }
+
+    private func ensureLease() async -> WindowLease {
+        if let lease, !lease.isReleased { return lease }
+        if let acquiring { return await acquiring.value }
+        let windows = windows
+        let task = Task { await windows.lease() }
+        acquiring = task
+        let acquired = await task.value
+        if acquiring == task { acquiring = nil }
+        if !acquired.isReleased { lease = acquired }
+        return acquired
+    }
+
+    private func scheduleIdleRelease() {
+        idleTimer?.cancel()
+        let timeout = idleTimeout
+        idleTimer = Task { [weak self] in
+            do { try await Task.sleep(for: timeout) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            await self.releaseIfIdle()
+        }
+    }
+
+    private func releaseIfIdle() async {
+        guard activeCalls == 0 else { return }
+        idleTimer = nil
+        guard let current = lease else { return }
+        lease = nil
+        await current.release()
+    }
+}
+
 /// Windows for the switcher, window switching and window management: one warm list shared by all of them, focus,
 /// layouts and Restore. Everything it returns is a finished Sendable value.
 public protocol WindowService: Sendable {
@@ -11,8 +171,11 @@ public protocol WindowService: Sendable {
     var snapshot: WindowListSnapshot { get }
     /// The current list, then every new one.
     func updates() -> AsyncStream<WindowListSnapshot>
-    /// Scans once and starts following changes. Call when the first feature that needs windows starts.
+    /// Acquires a lease that keeps the service running until released (or dropped).
+    func lease() async -> WindowLease
+    /// Reference-counted start: scans once on the first active consumer and starts following changes.
     func start() async
+    /// Reference-counted stop: stops following changes only when the last active consumer stops.
     func stop() async
     /// Reads every app again when the last full scan is older than `maxAge`.
     func refresh(ifOlderThan maxAge: Duration) async
@@ -22,10 +185,17 @@ public protocol WindowService: Sendable {
     func focus(_ id: WindowID, isCurrent: @escaping @Sendable () -> Bool) async -> Bool
     /// The window actions apply to: the focused window of the frontmost app other than Frog, read now.
     func targetWindow() async -> WindowInfo?
-    /// Applies a layout to a window (the target window when `id` is nil).
-    func perform(_ action: WindowAction, on id: WindowID?, options: WindowLayoutOptions) async throws(WindowError)
+    /// Applies a layout to a window (the target window when `id` is nil). Pass `displays` to restrict the layout to
+    /// specific displays (e.g. the display under the pointer during a snap) and `start` for the frame Restore should
+    /// return to (where a drag began).
+    func perform(_ action: WindowAction, on id: WindowID?, displays: [DisplayInfo]?, options: WindowLayoutOptions,
+                 from start: CGRect?) async throws(WindowError)
     /// Gives a window the frame `change` makes of its current one, with history so Restore returns it.
     func place(_ id: WindowID?, frame change: @escaping @Sendable (CGRect) -> CGRect) async throws(WindowError) -> CGRect
+    /// Moves and resizes a window to `frame` without recording it in Restore history (e.g. drag-away size restore).
+    func setFrame(_ frame: CGRect, on id: WindowID?) async throws(WindowError)
+    /// Forgets what Restore would return the window to.
+    func forget(_ id: WindowID) async
     /// Where an action would put a window, without moving it.
     func preview(_ action: WindowAction, on id: WindowID?, options: WindowLayoutOptions) async -> CGRect?
     /// What Restore would return the window to.
@@ -35,9 +205,39 @@ public protocol WindowService: Sendable {
 }
 
 extension WindowService {
+    public func lease() async -> WindowLease {
+        await start()
+        return WindowLease { await self.stop() }
+    }
     public func focus(_ id: WindowID) async -> Bool { await focus(id, isCurrent: { true }) }
+    public func perform(_ action: WindowAction, on id: WindowID?, options: WindowLayoutOptions) async throws(WindowError) {
+        try await perform(action, on: id, displays: nil, options: options, from: nil)
+    }
+    public func perform(_ action: WindowAction, on id: WindowID?, options: WindowLayoutOptions,
+                        from start: CGRect?) async throws(WindowError) {
+        try await perform(action, on: id, displays: nil, options: options, from: start)
+    }
     public func perform(_ action: WindowAction, options: WindowLayoutOptions = .plain) async throws(WindowError) {
-        try await perform(action, on: nil, options: options)
+        try await perform(action, on: nil, displays: nil, options: options, from: nil)
+    }
+}
+
+private final class TrustWatch: Sendable {
+    private let task = Mutex<Task<Void, Never>?>(nil)
+
+    func start(inventory: WindowInventory<AXWindowSource>) {
+        let watcher = Task {
+            var wasTrusted = AccessibilityPermission.isTrusted
+            for await trusted in AccessibilityPermission.changes() {
+                if trusted && !wasTrusted { await inventory.refresh() }
+                wasTrusted = trusted
+            }
+        }
+        task.withLock { $0?.cancel(); $0 = watcher }
+    }
+
+    func stop() {
+        task.withLock { $0?.cancel(); $0 = nil }
     }
 }
 
@@ -47,33 +247,34 @@ public final class LiveWindowService: WindowService {
     private let mover: WindowMover<AXFrameAccess>
     private let ax: any AccessibilityService
     private let log = Log(category: "windows")
-    private let trustWatch = Mutex<Task<Void, Never>?>(nil)
+    private let trustWatch = TrustWatch()
+    private let lifecycle: WindowServiceLifecycle
 
     public init(accessibility: any AccessibilityService) {
         ax = accessibility
-        inventory = WindowInventory(source: AXWindowSource(accessibility: accessibility))
+        let inventory = WindowInventory(source: AXWindowSource(accessibility: accessibility))
+        self.inventory = inventory
         mover = WindowMover(access: AXFrameAccess(ax: accessibility))
+        let trustWatch = trustWatch
+        lifecycle = WindowServiceLifecycle(
+            onStart: {
+                await inventory.start()
+                // Accessibility allowed after launch: read everything then.
+                trustWatch.start(inventory: inventory)
+            },
+            onStop: {
+                trustWatch.stop()
+                await inventory.stop()
+            })
     }
 
     public var snapshot: WindowListSnapshot { inventory.snapshot }
     public func updates() -> AsyncStream<WindowListSnapshot> { inventory.updates() }
-    public func start() async {
-        await inventory.start()
-        // Accessibility allowed after launch: read everything then.
-        let inventory = inventory
-        let task = Task {
-            var wasTrusted = AccessibilityPermission.isTrusted
-            for await trusted in AccessibilityPermission.changes() {
-                if trusted && !wasTrusted { await inventory.refresh() }
-                wasTrusted = trusted
-            }
-        }
-        trustWatch.withLock { $0?.cancel(); $0 = task }
-    }
-
-    public func stop() async {
-        trustWatch.withLock { $0?.cancel(); $0 = nil }
-        await inventory.stop()
+    public func start() async { await lifecycle.acquire() }
+    public func stop() async { await lifecycle.release() }
+    public func lease() async -> WindowLease {
+        await lifecycle.acquire()
+        return WindowLease { [lifecycle] in await lifecycle.release() }
     }
     public func refresh(ifOlderThan maxAge: Duration) async { await inventory.refresh(ifOlderThan: maxAge) }
 
@@ -172,17 +373,28 @@ public final class LiveWindowService: WindowService {
         return (id, handle)
     }
 
-    public func perform(_ action: WindowAction, on id: WindowID?, options: WindowLayoutOptions) async throws(WindowError) {
+    public func perform(_ action: WindowAction, on id: WindowID?, displays: [DisplayInfo]?,
+                        options: WindowLayoutOptions, from start: CGRect?) async throws(WindowError) {
         guard ax.isTrusted else { throw .notTrusted }
         guard let target = await target(id) else { throw id == nil ? .noWindow : .windowGone }
-        let displays = await displays()
-        try await mover.apply(action, to: target.handle, id: target.id, displays: displays, options: options)
+        let targetDisplays = if let displays { displays } else { await self.displays() }
+        try await mover.apply(action, to: target.handle, id: target.id, displays: targetDisplays, options: options, from: start)
     }
 
     public func place(_ id: WindowID?, frame change: @escaping @Sendable (CGRect) -> CGRect) async throws(WindowError) -> CGRect {
         guard ax.isTrusted else { throw .notTrusted }
         guard let target = await target(id) else { throw id == nil ? .noWindow : .windowGone }
         return try await mover.place(target.handle, id: target.id, frame: change)
+    }
+
+    public func setFrame(_ frame: CGRect, on id: WindowID?) async throws(WindowError) {
+        guard ax.isTrusted else { throw .notTrusted }
+        guard let target = await target(id) else { throw id == nil ? .noWindow : .windowGone }
+        try await mover.setFrame(frame, of: target.handle)
+    }
+
+    public func forget(_ id: WindowID) async {
+        await mover.forget(id)
     }
 
     public func preview(_ action: WindowAction, on id: WindowID?, options: WindowLayoutOptions) async -> CGRect? {

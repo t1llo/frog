@@ -127,6 +127,35 @@ struct PrebuiltPanelTests {
         #expect(durations.count == 2)
         #expect(durations.allSatisfy { $0 < Perf.Budget.shortcutToPanel }, "\(durations)")
     }
+
+    @Test func resizeUpdatesPanelFrameTopCenterAndSwiftUIContent() {
+        var measured: CGSize = .zero
+        let controller = PrebuiltPanel(size: CGSize(width: 680, height: 460), allowsKey: false) {
+            GeometryReader { proxy in
+                Color.clear.onAppear { measured = proxy.size }
+                    .onChange(of: proxy.size) { _, new in measured = new }
+            }
+        }
+        controller.panel.setFrame(NSRect(x: 200, y: 100, width: 680, height: 460), display: false)
+        let originalTop = controller.panel.frame.maxY
+        let originalMidX = controller.panel.frame.midX
+        #expect(measured == CGSize(width: 680, height: 460))
+
+        controller.resize(to: CGSize(width: 680, height: 182))
+        #expect(controller.size == CGSize(width: 680, height: 182))
+        #expect(controller.panel.frame.size == CGSize(width: 680, height: 182))
+        #expect(controller.panel.contentView?.frame.size == CGSize(width: 680, height: 182))
+        #expect(controller.panel.frame.maxY == originalTop, "Top edge stays pinned when shrinking")
+        #expect(controller.panel.frame.midX == originalMidX, "Horizontal center stays pinned")
+        #expect(measured == CGSize(width: 680, height: 182), "SwiftUI content must follow resize(to:)")
+
+        controller.resize(to: CGSize(width: 500, height: 300))
+        #expect(controller.size == CGSize(width: 500, height: 300))
+        #expect(controller.panel.frame.size == CGSize(width: 500, height: 300))
+        #expect(controller.panel.frame.maxY == originalTop)
+        #expect(controller.panel.frame.midX == originalMidX)
+        #expect(measured == CGSize(width: 500, height: 300))
+    }
 }
 
 private struct Counter: View {

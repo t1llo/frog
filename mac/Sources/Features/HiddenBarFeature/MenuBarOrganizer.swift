@@ -110,6 +110,7 @@ public final class MenuBarOrganizer {
         self.settings = settings.normalized
         isEnabled = true
         let env = environment()
+        statusItemPadding = env.statusItemPadding
         guard checkAvailability(env) else { return }
         let starting = !isInstalled
         if starting {
@@ -135,7 +136,11 @@ public final class MenuBarOrganizer {
         }
         // Install at normal widths first. The first tick validates macOS's restored order.
         if !env.mouseDown {
-            if geometryAvailable, let problem = arrangementIssue(env) {
+            if !items.isVisible(.toggle) {
+                isExpanded = true
+                issue = Self.arrowRemoved
+                applyLengths(env, allowPermanentCollapse: false)
+            } else if geometryAvailable, let problem = arrangementIssue(env) {
                 if now() >= layoutSettlesAt {
                     isExpanded = true
                     issue = problem
@@ -165,7 +170,7 @@ public final class MenuBarOrganizer {
         if isEditingArrangement {
             guard arrangementIssue(environment()) == nil else {
                 // A spacer that is still settling or a bar without frames is not yet a problem to explain.
-                let judged = geometryAvailable && now() >= layoutSettlesAt
+                let judged = (!items.isVisible(.toggle) || geometryAvailable) && now() >= layoutSettlesAt
                 setEditingArrangement(false)
                 if judged { onShowSettings?() }
                 return
@@ -242,6 +247,7 @@ public final class MenuBarOrganizer {
         guard isInstalled else { return }
         defer { scheduleTicks() }
         let env = environment()
+        statusItemPadding = env.statusItemPadding
         guard checkAvailability(env) else { return }
         // A dragged item temporarily crosses its neighbours or loses its window. Resizing now would fight macOS's
         // placement gesture and make the bar jump.
@@ -298,6 +304,11 @@ public final class MenuBarOrganizer {
         let env = environment()
         guard isInstalled, !isEditingArrangement else { return }
         guard checkAvailability(env) else { return }
+        if !items.isVisible(.toggle) {
+            issue = Self.arrowRemoved
+            updateMenu()
+            return
+        }
         guard !env.mouseDown, geometryAvailable else { return }
         if let problem = arrangementIssue(env) {
             if now() >= layoutSettlesAt { issue = problem; updateMenu() }
@@ -450,9 +461,14 @@ public final class MenuBarOrganizer {
         plannedInterval = nil
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
         screenObserver = nil
+        statusItemPadding = environment().statusItemPadding
+        // Restore every helper's compact width before removing any, so no inflated spacer outlives its item or saves wide.
+        for item in HelperItem.allCases where installed.contains(item) {
+            items.setLength(item.revealedLength(padding: statusItemPadding), for: item)
+        }
         for item in HelperItem.allCases.reversed() { remove(item) }
         isInstalled = false; isExpanded = true; isEditingArrangement = false
-        deadline = nil; hoverStarted = nil; pendingCollapse = false
+        deadline = nil; hoverStarted = nil; pendingCollapse = false; pendingCollapseAsked = false
         menuTracking = false
         layoutSettlesAt = 0
         validationDue = false

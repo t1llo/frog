@@ -35,13 +35,18 @@ actor SensorEngine {
         self.sleepEvents = sleepEvents
     }
 
+    deinit {
+        loop?.cancel()
+        watcher?.cancel()
+    }
+
     var isSampling: Bool { loop != nil }
 
     func add(_ id: UUID, request: SensorRequest, continuation: AsyncStream<SensorSnapshot>.Continuation) {
         guard ended.remove(id) == nil else { return }
         var subscriber = Subscriber(request: request, continuation: continuation)
         // A recent reading with what it asks for opens a popup on real figures instead of placeholders.
-        if let latest, let latestAt, latest.kinds.isSuperset(of: request.kinds), clock.now - latestAt < request.interval {
+        if !asleep, !needsReset, let latest, let latestAt, latest.kinds.isSuperset(of: request.kinds), clock.now - latestAt < request.interval {
             continuation.yield(latest)
             subscriber.lastDelivery = clock.now
             subscriber.waiting = latest.kinds.contains(.cpu) && latest.cpu == .measuring
@@ -56,6 +61,7 @@ actor SensorEngine {
         if subscribers.isEmpty {
             watcher?.cancel()
             watcher = nil
+            if asleep { needsReset = true }
             asleep = false
         }
         reschedule()

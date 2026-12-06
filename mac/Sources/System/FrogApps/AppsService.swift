@@ -1,4 +1,5 @@
 public import AppKit
+import ApplicationServices
 import Darwin
 import FrogCore
 
@@ -30,8 +31,62 @@ public protocol AppsService: AnyObject {
     func icon(for app: AppInfo, size: CGFloat) -> NSImage
 }
 
-public enum AppsError: Error, Equatable {
+public enum AppsError: Error, Equatable, LocalizedError {
     case notInstalled(String)
+    case didNotActivate(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .notInstalled(let id):
+            "\(id) isn't installed."
+        case .didNotActivate(let name):
+            "\(name) opened, but macOS did not bring it forward. Check Accessibility permission in Settings."
+        }
+    }
+}
+
+/// Brings an opened application reliably into the foreground: unhides it, requests activation, and falls back to
+/// Accessibility `AXFrontmost` (with a 0.1 s timeout) when macOS leaves another app in front. Pure over its
+/// closures so the activation order and retries can be tested without launching real apps.
+public enum AppActivation {
+    public static func bringForward(
+        unhide: () -> Void,
+        activate: () -> Bool,
+        axFrontmost: () async -> Bool,
+        isFrontmost: () -> Bool,
+        pause: () async throws -> Void = { try await Task.sleep(for: .milliseconds(20)) },
+        maxPolls: Int = 15,
+        isolation: isolated (any Actor)? = #isolation
+    ) async throws -> Bool {
+        try Task.checkCancellation()
+        unhide()
+        if isFrontmost() { return true }
+        let requested = activate()
+        try Task.checkCancellation()
+        if isFrontmost() { return true }
+        // Activation is a request, not proof of foreground ownership.
+        let forwarded = await axFrontmost()
+        try Task.checkCancellation()
+        guard requested || forwarded else { return false }
+        for _ in 0..<maxPolls {
+            try Task.checkCancellation()
+            if isFrontmost() { return true }
+            try await pause()
+        }
+        try Task.checkCancellation()
+        return isFrontmost()
+    }
+}
+
+private actor ApplicationForeground {
+    static let shared = ApplicationForeground()
+
+    func request(pid: pid_t) -> Bool {
+        guard !Task.isCancelled, AXIsProcessTrusted() else { return false }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.1)
+        return AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue) == .success
+    }
 }
 
 @MainActor
@@ -71,9 +126,7 @@ public final class LiveAppsService: AppsService {
     }
 
     public func open(_ app: AppInfo) async throws {
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = true
-        _ = try await NSWorkspace.shared.openApplication(at: app.url, configuration: configuration)
+        try await openApplication(at: app.url, name: app.name)
     }
 
     public func open(bundleID: String) async throws {
@@ -84,13 +137,27 @@ public final class LiveAppsService: AppsService {
     }
 
     public func open(url: URL) async throws {
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = true
         if url.isFileURL, url.pathExtension == "app" {
-            _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+            try await openApplication(at: url, name: url.deletingPathExtension().lastPathComponent)
         } else {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    private func openApplication(at url: URL, name: String) async throws {
+        try Task.checkCancellation()
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        configuration.hides = false
+        // Launch Services sends reopen even when the process already exists.
+        let running = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+        let pid = running.processIdentifier
+        let activated = try await AppActivation.bringForward(
+            unhide: { running.unhide() },
+            activate: { running.activate() },
+            axFrontmost: { await ApplicationForeground.shared.request(pid: pid) },
+            isFrontmost: { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid })
+        guard activated else { throw AppsError.didNotActivate(name) }
     }
 
     public func icon(for app: AppInfo, size: CGFloat) -> NSImage {

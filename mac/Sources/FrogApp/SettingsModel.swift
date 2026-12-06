@@ -1,4 +1,5 @@
 import FrogCore
+import FrogIntelligence
 import FrogKit
 import Observation
 
@@ -6,6 +7,7 @@ import Observation
 enum SettingsRoute: Hashable {
     case general
     case appearance
+    case models
     case feature(FeatureID)
 }
 
@@ -19,11 +21,13 @@ final class SettingsModel {
     var query = ""
     @ObservationIgnored let host: FeatureHost
     @ObservationIgnored let settings: SettingsStore
+    @ObservationIgnored let modelManager: ModelManager?
     @ObservationIgnored private let log = Log(category: "settings-window")
 
-    init(host: FeatureHost, settings: SettingsStore) {
+    init(host: FeatureHost, settings: SettingsStore, modelManager: ModelManager? = nil) {
         self.host = host
         self.settings = settings
+        self.modelManager = modelManager
     }
 
     /// Every feature in the build, in catalog order.
@@ -67,6 +71,7 @@ final class SettingsModel {
         switch route {
         case .general: "General"
         case .appearance: "Appearance"
+        case .models: "Models"
         case .feature(let id): info(id)?.name ?? id.rawValue
         }
     }
@@ -76,6 +81,7 @@ final class SettingsModel {
         switch route {
         case .general: "Frog and its features"
         case .appearance: "Theme, colours and glass"
+        case .models: "Which models Frog uses, on this Mac and in the cloud"
         case .feature(let id): info(id)?.summary
         }
     }
@@ -86,6 +92,7 @@ final class SettingsModel {
         guard !query.isEmpty else { return }
         if Self.matches("General", query) { route = .general }
         else if Self.matches("Appearance", query) { route = .appearance }
+        else if Self.matches("Models", query) { route = .models }
         else if let first = groups(matching: query).first?.features.first { route = .feature(first.id) }
         else { return }
         self.query = ""

@@ -112,6 +112,7 @@ final class TokenModel {
     @ObservationIgnored private var pendingScan = false
     @ObservationIgnored private var nextScanAt = Date.distantPast
     @ObservationIgnored private var aggregating = false
+    @ObservationIgnored private var needsAggregate = false
     @ObservationIgnored private var aggregationGeneration = 0
     @ObservationIgnored private var summarizedBuckets: [Date?]?
     @ObservationIgnored private var liveSchedule = LiveFetchSchedule()
@@ -148,6 +149,7 @@ final class TokenModel {
     func start() {
         guard !active else { return }
         active = true
+        if needsAggregate, log != nil { aggregate() }
         refresh()
         // Incremental readers keep their places across stop and start.
         ticker = Task { [weak self] in
@@ -167,6 +169,7 @@ final class TokenModel {
         scanTask?.cancel(); liveTask?.cancel(); aggregationTask?.cancel()
         scanTask = nil; liveTask = nil; aggregationTask = nil
         if scanning { nextScanAt = .distantPast }
+        if aggregating { needsAggregate = true }
         scanning = false; fetchingLive = false; aggregating = false; pendingScan = false
         if checkingLive { checkingLive = false }
     }
@@ -373,7 +376,11 @@ final class TokenModel {
                     self.summaries = result.summaries
                     if !self.loaded { self.loaded = true }
                 }
-                if generation == self.aggregationGeneration { self.aggregating = false; break }
+                if generation == self.aggregationGeneration {
+                    self.aggregating = false
+                    self.needsAggregate = false
+                    break
+                }
             }
         }
     }

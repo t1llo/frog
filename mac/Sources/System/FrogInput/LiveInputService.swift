@@ -67,27 +67,41 @@ public final class LiveInputService: InputService {
 
     public func register(_ combo: KeyCombo, for action: ActionID, onPress: @escaping @MainActor () -> Void,
                          onRelease: (@MainActor () -> Void)?) throws(ShortcutError) -> InputSubscription {
-        let id = try hotkeys.register(combo, for: action, onPress: onPress, onRelease: onRelease)
+        if let error = validate(combo, for: action) { throw error }
+        let id = try hotkeys.register(combo, for: action, validate: false, onPress: onPress, onRelease: onRelease)
         return InputSubscription { [weak hotkeys] in onMain { hotkeys?.unregister(id) } }
     }
 
     public func validate(_ combo: KeyCombo, for action: ActionID?) -> ShortcutError? {
-        hotkeys.validate(combo, for: action)
+        if let error = hotkeys.validate(combo, for: action) { return error }
+        if let holder = hub.switcherOwner(of: combo) { return .takenByFrog(holder) }
+        return nil
     }
 
-    public func owner(of combo: KeyCombo) -> ActionID? { hotkeys.owner(of: combo) }
+    public func owner(of combo: KeyCombo) -> ActionID? {
+        hotkeys.owner(of: combo) ?? hub.switcherOwner(of: combo)
+    }
 
-    public func registeredShortcuts() -> [(combo: KeyCombo, action: ActionID)] { hotkeys.registered() }
+    public func registeredShortcuts() -> [(combo: KeyCombo, action: ActionID)] {
+        hotkeys.registered() + hub.switcherShortcuts()
+    }
 
     public func suspendShortcuts() -> InputSubscription {
         hotkeys.suspend()
-        return InputSubscription { [weak hotkeys] in onMain { hotkeys?.resume() } }
+        hub.suspendSwitcher()
+        return InputSubscription { [weak hotkeys, hub] in
+            onMain {
+                hub.resumeSwitcher()
+                hotkeys?.resume()
+            }
+        }
     }
 
     // MARK: Gestures
 
-    public func subscribe(_ gesture: Gesture, handler: @escaping @MainActor (GestureEvent) -> Void) -> InputSubscription {
-        let id = hub.add(gesture, handler: handler)
+    public func subscribe(_ gesture: Gesture, for action: ActionID?,
+                          handler: @escaping @MainActor (GestureEvent) -> Void) -> InputSubscription {
+        let id = hub.add(gesture, action: action, handler: handler)
         updateTap()
         return InputSubscription { [weak self, hub] in
             guard hub.remove(id) else { return }

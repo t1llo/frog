@@ -298,4 +298,33 @@ import Testing
         await settle()
         #expect(rig.windows.focused.isEmpty)
     }
+
+    @Test func switcherChordClaimsOwnershipAndPanelShrinksToRows() {
+        #expect(SwitcherLayout.size(rowCount: 0) == CGSize(width: 680, height: SwitcherLayout.chromeHeight + SwitcherLayout.rowHeight))
+        #expect(SwitcherLayout.size(rowCount: 1) == CGSize(width: 680, height: SwitcherLayout.chromeHeight + SwitcherLayout.rowHeight))
+        #expect(SwitcherLayout.size(rowCount: 4) == CGSize(width: 680, height: SwitcherLayout.chromeHeight + 4 * SwitcherLayout.rowHeight))
+        #expect(SwitcherLayout.size(rowCount: 20) == CGSize(width: 680, height: SwitcherLayout.chromeHeight + CGFloat(SwitcherLayout.visibleRows) * SwitcherLayout.rowHeight))
+
+        let rig = Rig()
+        let cmdTab = WindowSwitcherSettings.defaultShortcut
+        let shiftCmdTab = KeyCombo(keyCode: cmdTab.keyCode, modifiers: cmdTab.modifiers.union(.shift))
+        #expect(rig.input.owner(of: cmdTab) == WindowSwitcherFeature.switchAction)
+        #expect(rig.input.owner(of: shiftCmdTab) == WindowSwitcherFeature.switchAction)
+        #expect(rig.input.registeredShortcuts().contains { $0.combo == cmdTab && $0.action == WindowSwitcherFeature.switchAction })
+
+        // Opening with 4 windows sizes the panel to 4 rows.
+        rig.controller.showList()
+        #expect(rig.presenter.sizes.last == SwitcherLayout.size(rowCount: 4))
+
+        // Filtering down to 1 matching window shrinks the panel cleanly to 1 row.
+        rig.controller.model.onQuery("notes")
+        #expect(rig.controller.model.rows.count == 1)
+        #expect(rig.presenter.sizes.last == SwitcherLayout.size(rowCount: 1))
+
+        // Clearing the query grows it back to 4 rows.
+        rig.controller.model.onQuery("")
+        #expect(rig.controller.model.rows.count == 4)
+        #expect(rig.presenter.sizes.last == SwitcherLayout.size(rowCount: 4))
+        rig.controller.cancel()
+    }
 }

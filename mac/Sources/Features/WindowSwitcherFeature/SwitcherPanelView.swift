@@ -11,7 +11,15 @@ enum SwitcherLayout {
     static let rowHeight: CGFloat = 44
     static let iconSize: CGFloat = 28
     static let searchLineHeight: CGFloat = 40
+    static let footerHeight: CGFloat = 32
+    static let headerHeight: CGFloat = FrogStyle.panelInset + searchLineHeight + FrogStyle.space4
+    static let chromeHeight: CGFloat = headerHeight + FrogStyle.space2 + FrogStyle.panelInset + footerHeight
+    static let visibleRows = Int((height - chromeHeight) / rowHeight)
     static var size: CGSize { CGSize(width: width, height: height) }
+    /// The search line, up to `visibleRows` rows (at least one, for the empty or loading state), and the footer.
+    static func size(rowCount: Int) -> CGSize {
+        CGSize(width: width, height: chromeHeight + CGFloat(max(1, min(visibleRows, rowCount))) * rowHeight)
+    }
     /// The icon a window shows while its app's own is not read yet: macOS's generic application icon, never a
     /// blank square.
     @MainActor static let genericIcon = NSWorkspace.shared.icon(for: .applicationBundle)
