@@ -1,0 +1,55 @@
+name: Mac (rebuild)
+# Tests, packages and launch-checks the rebuilt app in mac/ (docs/rebuild/architecture.md). The old app keeps its own
+# workflow, native.yml.
+on:
+  push:
+    branches: [main]
+    paths: ['mac/**', 'docs/rebuild/**', '.github/workflows/mac.yml']
+  pull_request:
+    paths: ['mac/**', 'docs/rebuild/**', '.github/workflows/mac.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+# A newer commit on the same branch or pull request replaces a run still in progress.
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: mac
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify toolchain
+        run: swift --version
+      # Only downloaded package sources are cached, never build products,
+      # so a stale cache can make a run slower but never change what it builds.
+      - name: Restore package downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            mac/.build/repositories
+            mac/.build/checkouts
+            mac/.build/artifacts
+          key: spm-mac-${{ runner.os }}-${{ hashFiles('mac/Package.resolved') }}
+          restore-keys: spm-mac-${{ runner.os }}-
+      - name: Test
+        # Release, because the perf tests check budgets of the optimized code we ship.
+        run: swift test -c release
+      - name: Package application
+        run: bash scripts/build-app.sh
+      - name: Verify packaged app launches
+        # A shared runner's memory and CPU numbers are too noisy to gate on; they are printed, and the launch,
+        # menu-bar-only and XPC checks still fail the run.
+        run: python3 scripts/check-launch.py "dist/Frog Next.app" --advisory cpu,memory
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Frog-Next-macOS
+          path: |
+            mac/dist/Frog-Next-macOS.zip
+            mac/dist/SHA256SUMS

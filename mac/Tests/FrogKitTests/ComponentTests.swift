@@ -1,0 +1,182 @@
+import AppKit
+import SwiftUI
+import Testing
+import FrogCore
+@testable import FrogKit
+
+struct KeyTests {
+    @Test func shortcutsSplitIntoCaps() {
+        #expect(KeyCaps.split("⌃⌥Space") == ["⌃", "⌥", "Space"])
+        #expect(KeyCaps.split("⌘K") == ["⌘", "K"])
+        #expect(KeyCaps.split("esc") == ["esc"])
+    }
+
+    @Test func combosNameTheirKeysInMacOrder() {
+        let combo = KeyCombo(keyCode: 0x31, modifiers: [.command, .option, .shift, .control])
+        #expect(KeyNames.keys(combo) == ["⌃", "⌥", "⇧", "⌘", "Space"])
+        #expect(KeyNames.text(KeyCombo(keyCode: 0x28, modifiers: .command)) == "⌘K")
+        #expect(KeyNames.name(keyCode: 0x35) == "esc")
+    }
+
+    @Test func hintLinesSplitShortcutsFromWords() {
+        #expect(KeyHintLine.parts("⌥Space to stop · Esc to cancel") == [["⌥Space", "to stop"], ["Esc", "to cancel"]])
+    }
+}
+
+struct NavigationTests {
+    @Test func wrapsBothWays() {
+        let nav = FrogListNavigation(values: [1, 2, 3])
+        #expect(nav.next(after: nil, by: 1) == 1)
+        #expect(nav.next(after: nil, by: -1) == 3)
+        #expect(nav.next(after: 3, by: 1) == 1)
+        #expect(nav.next(after: 1, by: -1) == 3)
+        #expect(FrogListNavigation<Int>(values: []).next(after: 1, by: 1) == nil)
+    }
+
+    @Test func meterClamps() {
+        #expect(FrogMeter.clamp(1.4) == 1)
+        #expect(FrogMeter.clamp(-1) == 0)
+        #expect(FrogMeter.clamp(.nan) == 0)
+    }
+
+    @Test func surfacesPickTheirRendering() {
+        #expect(FrogSurfaceRendering.choose(.hud, amount: 0) == .opaque)
+        #expect(FrogSurfaceRendering.choose(.popover, amount: 0.5) == .tint)
+        #expect(FrogSurfaceRendering.choose(.window, amount: 0.5) == .material)
+    }
+
+    @Test func tokensNest() {
+        #expect(FrogStyle.cardRadius == FrogStyle.controlRadius + FrogStyle.listInset)
+        #expect(FrogStyle.panelRadius == FrogStyle.controlRadius + FrogStyle.panelInset)
+        #expect(FrogStyle.rowPadding + FrogStyle.listInset == FrogStyle.cardPadding)
+        #expect(FrogStyle.sidebarRadius + FrogStyle.sidebarInset == FrogStyle.windowRadius)
+    }
+}
+
+struct PanelPlacementTests {
+    let screen = CGRect(x: 0, y: 0, width: 1440, height: 875)
+
+    @Test func upperCenterSitsAFifthDown() {
+        let frame = PanelPlacement.upperCenter.frame(size: CGSize(width: 680, height: 420), in: screen)
+        #expect(frame.midX == screen.midX)
+        #expect(frame.maxY == (screen.maxY - screen.height * 0.2).rounded())
+        #expect(frame.size == CGSize(width: 680, height: 420))
+    }
+
+    @Test func staysOnASmallDisplay() {
+        let small = CGRect(x: 2000, y: 100, width: 500, height: 300)
+        let frame = PanelPlacement.upperCenter.frame(size: CGSize(width: 680, height: 420), in: small)
+        #expect(small.contains(frame))
+        let centered = PanelPlacement.center.frame(size: CGSize(width: 200, height: 100), in: small)
+        #expect(centered.midX == small.midX && centered.midY == small.midY)
+    }
+}
+
+@MainActor
+struct PrebuiltPanelTests {
+    @Test func isANonActivatingFloatingPanelOnEverySpace() {
+        let panel = FrogFloatingPanel(size: CGSize(width: 300, height: 200))
+        #expect(panel.styleMask.contains(.nonactivatingPanel))
+        #expect(panel.styleMask.contains(.borderless))
+        #expect(panel.level == .floating)
+        #expect(panel.collectionBehavior.contains(.canJoinAllSpaces))
+        #expect(panel.collectionBehavior.contains(.fullScreenAuxiliary))
+        #expect(panel.canBecomeKey)
+        #expect(!panel.canBecomeMain)
+        #expect(!panel.hidesOnDeactivate)
+        #expect(!FrogFloatingPanel(size: .zero, allowsKey: false).canBecomeKey)
+    }
+
+    @Test func contentIsMountedBeforeItIsShown() {
+        var built = 0
+        let controller = PrebuiltPanel(size: CGSize(width: 320, height: 200)) {
+            Counter { built += 1 }
+        }
+        #expect(!controller.isShown)
+        #expect(controller.panel.contentView != nil)
+        #expect(built > 0, "SwiftUI content is built at creation, not at the first show")
+    }
+
+    @Test func escapeHides() {
+        var hidden = 0
+        let controller = PrebuiltPanel(size: CGSize(width: 320, height: 200)) { Text("Hi") }
+        controller.onHide = { hidden += 1 }
+        // Not shown: hiding again does nothing.
+        controller.panel.cancelOperation(nil)
+        #expect(hidden == 0)
+    }
+
+    /// Shows an invisible, non-key panel (so nothing on screen changes and no app loses focus) and checks the show
+    /// is inside the shortcut-to-panel budget.
+    @Test func showIsWithinTheBudget() {
+        let name = "test panel show \(UUID().uuidString)"
+        let controller = PrebuiltPanel(size: CGSize(width: 680, height: 420), allowsKey: false, perfName: name) {
+            VStack { ForEach(0..<40) { Text("Row \($0)") } }.frogPanel()
+        }
+        controller.panel.alphaValue = 0
+        controller.show()
+        #expect(controller.isShown)
+        #expect(controller.presentation.isPresented)
+        #expect(controller.presentation.count == 1)
+        controller.hide()
+        #expect(!controller.isShown)
+        #expect(!controller.presentation.isPresented)
+        controller.show()
+        controller.hide()
+        let durations = Perf.durations(name)
+        #expect(durations.count == 2)
+        #expect(durations.allSatisfy { $0 < Perf.Budget.shortcutToPanel }, "\(durations)")
+    }
+}
+
+private struct Counter: View {
+    let onBuild: () -> Void
+    var body: some View {
+        onBuild()
+        return Text("Counted")
+    }
+}
+
+@MainActor
+struct ViewBuildTests {
+    /// Every component lays out in a hosting view without a window, in light and dark.
+    @Test func componentsLayOut() {
+        let gallery = VStack(alignment: .leading) {
+            FrogPageHeader("Title", subtitle: "Subtitle") { Button("Act") {} }
+            FrogSection("Section", count: 3, footer: "Footer.") {
+                FrogRow("Switch", caption: "Caption") { Toggle("Switch", isOn: .constant(true)) }
+                FrogRow("Dropdown") {
+                    FrogDropdown(selection: .constant(1), options: [1, 2, 3], title: { "Value \($0)" })
+                }
+                FrogRow("Segments") { FrogSegments([1, 2], selection: .constant(1), title: { "\($0)" }) }
+                FrogRowNote("A note.")
+            }
+            FrogCard { SectionCaption("Caption") }
+            FrogSearchField(text: .constant("query"))
+            KeyCaps("⌘K")
+            ShortcutBadge(KeyCombo(keyCode: 0x31, modifiers: .option))
+            FrogMeter(0.8)
+            FrogBadge("New", tone: .accent)
+            FrogStatusLabel("Running")
+            FrogEmptyState(symbol: "tray", title: "Empty", message: "Nothing here.", tint: .green)
+            FrogSkeleton()
+            Toggle("Box", isOn: .constant(true)).toggleStyle(.frogCheckbox)
+            Button("Primary") {}.buttonStyle(.frog(.primary))
+            Button("Destructive") {}.buttonStyle(.frog(.destructive))
+            IconAction("Remove", symbol: "xmark") {}
+            PanelFooter(symbol: "magnifyingglass", name: "Command bar", primaryTitle: "Open")
+            FrogMark()
+        }
+        for appearance in [NSAppearance(named: .aqua), NSAppearance(named: .darkAqua)] {
+            let host = NSHostingView(rootView: gallery.frame(width: 700))
+            host.appearance = appearance
+            host.layoutSubtreeIfNeeded()
+            #expect(host.fittingSize.height > 400)
+        }
+    }
+
+    @Test func menuIconIsATemplate() {
+        #expect(FrogMenuIcon.image.isTemplate)
+        #expect(FrogMenuIcon.image.size == NSSize(width: 22, height: 18))
+    }
+}

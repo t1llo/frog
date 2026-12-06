@@ -1,0 +1,188 @@
+import Foundation
+import FrogCore
+import FrogInput
+import Testing
+@testable import HiddenBarFeature
+
+@Suite struct SettingsDecodingTests {
+    private func decode(_ json: String) throws -> HiddenBarSettings {
+        try JSONDecoder().decode(HiddenBarSettings.self, from: Data(json.utf8))
+    }
+
+    @Test func defaults() throws {
+        let value = try decode("{}")
+        #expect(value == HiddenBarSettings())
+        #expect(value.autoHide && value.autoHideSeconds == 10 && !value.startHidden && !value.showOnHover)
+        #expect(!value.alwaysHiddenSection && value.shortcut == nil, "No shortcut is taken unasked")
+    }
+
+    @Test func partialAndWrongTypedFieldsFallBackOneByOne() throws {
+        let value = try decode(#"{"autoHide": false, "autoHideSeconds": "soon", "startHidden": 1, "showOnHover": true, "shortcut": 7}"#)
+        #expect(!value.autoHide)
+        #expect(value.autoHideSeconds == 10)
+        #expect(!value.startHidden)
+        #expect(value.showOnHover)
+        #expect(value.shortcut == nil)
+    }
+
+    @Test func theDelayIsKeptWithinOneSecondAndAnHour() throws {
+        #expect(try decode(#"{"autoHideSeconds": 0}"#).autoHideSeconds == 1)
+        #expect(try decode(#"{"autoHideSeconds": 99999}"#).autoHideSeconds == 3600)
+        #expect(try decode(#"{"autoHideSeconds": 2.5}"#).autoHideSeconds == 2.5)
+        var value = HiddenBarSettings()
+        value.autoHideSeconds = .infinity
+        #expect(value.normalized.autoHideSeconds == 10)
+        value.autoHideSeconds = -4
+        #expect(value.normalized.autoHideSeconds == 1)
+    }
+
+    @Test func roundTrips() throws {
+        var value = HiddenBarSettings()
+        value.autoHide = false; value.autoHideSeconds = 30; value.startHidden = true; value.showOnHover = true
+        value.alwaysHiddenSection = true; value.shortcut = KeyCombo(keyCode: 11, modifiers: [.control, .option])
+        let data = try JSONEncoder().encode(value)
+        #expect(try JSONDecoder().decode(HiddenBarSettings.self, from: data) == value)
+    }
+
+    @MainActor @Test func garbageInTheSettingsFileGivesDefaults() throws {
+        let file = #"{"version": 1, "enabled": {"hidden-bar": true}, "features": {"hidden-bar": [1, 2, 3]}}"#
+        let store = SettingsStore(persistence: MemorySettingsPersistence(Data(file.utf8)))
+        #expect(store.box(for: "hidden-bar", HiddenBarSettings.self).value == HiddenBarSettings())
+    }
+}
+
+@MainActor
+@Suite struct FeatureLifecycleTests {
+    @MainActor
+    struct Harness {
+        let fixture: OrganizerFixture
+        let input: FakeInputService
+        let actions: ActionRegistry
+        let store: SettingsStore
+        let feature: HiddenBarFeature
+
+        init() {
+            fixture = OrganizerFixture()
+            input = FakeInputService()
+            actions = ActionRegistry()
+            store = SettingsStore(persistence: MemorySettingsPersistence(), debounce: .milliseconds(1))
+            let services = Services()
+            services.register((any InputService).self, input)
+            let fixture = self.fixture
+            services.register(HiddenBarSystem.self, HiddenBarSystem { fixture.makeOrganizer() })
+            feature = HiddenBarFeature(context: FeatureContext(id: HiddenBarFeature.info.id, services: services,
+                                                               actions: actions, settingsStore: store))
+        }
+
+        var settings: SettingsBox<HiddenBarSettings> { store.box(for: HiddenBarFeature.info.id) }
+    }
+
+    @Test func offByDefault() {
+        #expect(!HiddenBarFeature.info.enabledByDefault)
+        #expect(HiddenBarFeature.info.id == "hidden-bar")
+    }
+
+    @Test func startStopStartLeavesNothingBehind() async {
+        let harness = Harness()
+        harness.settings.value.alwaysHiddenSection = true
+        harness.settings.value.shortcut = KeyCombo(keyCode: 11, modifiers: [.control, .option])
+        for _ in 0..<3 {
+            await harness.feature.start()
+            #expect(harness.fixture.items.active == [.toggle, .divider, .permanentDivider])
+            #expect(harness.input.registrations.map(\.action) == [HiddenBarFeature.ActionIDs.toggle])
+            #expect(harness.actions.actions.count == 4)
+            harness.feature.model.organizer?.toggle()
+            #expect(harness.fixture.items.lengths[.divider] == 2880)
+            await harness.feature.stop()
+            #expect(harness.fixture.items.active.isEmpty, "No status item is left behind")
+            #expect(harness.fixture.items.removedLengths[.divider] == 18, "Hidden icons come back")
+            #expect(harness.input.registrations.isEmpty, "The shortcut is released")
+            #expect(harness.actions.actions.isEmpty)
+            #expect(harness.feature.model.organizer == nil)
+        }
+        await harness.feature.stop()
+        #expect(harness.fixture.items.active.isEmpty, "Stopping twice is harmless")
+    }
+
+    @Test func theShortcutTogglesAndFollowsTheSettings() async throws {
+        let harness = Harness()
+        let first = KeyCombo(keyCode: 11, modifiers: [.control, .option])
+        harness.settings.value.shortcut = first
+        await harness.feature.start()
+        let organizer = try #require(harness.feature.model.organizer)
+        harness.input.press(first)
+        #expect(!organizer.isExpanded)
+        harness.input.press(first)
+        #expect(organizer.isExpanded)
+
+        let second = KeyCombo(keyCode: 5, modifiers: [.command, .shift])
+        harness.settings.value.shortcut = second
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(harness.input.registrations.map(\.combo) == [second])
+        harness.settings.value.shortcut = nil
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(harness.input.registrations.isEmpty)
+
+        // A clash is refused and said on the page.
+        harness.input.refusals[first] = .takenByAnotherApp
+        harness.settings.value.shortcut = first
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(harness.feature.model.shortcutError == ShortcutError.takenByAnotherApp.description)
+        harness.settings.value.shortcut = nil
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(harness.feature.model.shortcutError == nil)
+        await harness.feature.stop()
+    }
+
+    @Test func settingsChangesReachTheOrganizer() async throws {
+        let harness = Harness()
+        await harness.feature.start()
+        #expect(harness.fixture.items.active == [.toggle, .divider])
+        harness.settings.value.alwaysHiddenSection = true
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(harness.fixture.items.active == [.toggle, .divider, .permanentDivider])
+        harness.settings.value.autoHideSeconds = 0
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(harness.settings.value.autoHideSeconds == 1, "Stored normalized")
+        // The arrow's menu switches auto-hide through the settings.
+        harness.fixture.items.menuAction?(.autoHide)
+        #expect(!harness.settings.value.autoHide)
+        await harness.feature.stop()
+        harness.settings.value.alwaysHiddenSection = false
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(harness.fixture.items.active.isEmpty, "A stopped feature doesn't follow its settings")
+    }
+
+    @Test func actionsDriveTheArrowAndExplainWhenTheyCant() async throws {
+        let harness = Harness()
+        await harness.feature.start()
+        let organizer = try #require(harness.feature.model.organizer)
+        try await harness.actions.run(HiddenBarFeature.ActionIDs.hide, ActionInput(source: .test))
+        #expect(!organizer.isExpanded)
+        try await harness.actions.run(HiddenBarFeature.ActionIDs.show, ActionInput(source: .test))
+        #expect(organizer.isExpanded)
+        try await harness.actions.run(HiddenBarFeature.ActionIDs.toggle, ActionInput(source: .test))
+        #expect(!organizer.isExpanded)
+        try await harness.actions.run(HiddenBarFeature.ActionIDs.arrange, ActionInput(source: .test))
+        #expect(organizer.isEditingArrangement && organizer.isExpanded)
+
+        harness.fixture.env.competingOrganizer = "Hidden Bar"
+        organizer.tick()
+        await #expect(throws: HiddenBarError(message: "Hidden Bar is running. Quit it to use Frog's hidden bar.")) {
+            try await harness.actions.run(HiddenBarFeature.ActionIDs.toggle, ActionInput(source: .test))
+        }
+        await harness.feature.stop()
+    }
+
+    @Test func theArrowsSettingsItemAsksForThePage() async throws {
+        let harness = Harness()
+        await harness.feature.start()
+        nonisolated(unsafe) var asked: [String] = []
+        let token = NotificationCenter.default.addObserver(forName: HiddenBarFeature.openSettingsNotification, object: nil,
+                                                           queue: nil) { note in asked.append(note.object as? String ?? "") }
+        defer { NotificationCenter.default.removeObserver(token) }
+        harness.fixture.items.menuAction?(.settings)
+        #expect(asked == ["hidden-bar"])
+        await harness.feature.stop()
+    }
+}

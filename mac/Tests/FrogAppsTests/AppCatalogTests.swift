@@ -1,0 +1,81 @@
+import Foundation
+import Testing
+@testable import FrogApps
+
+@Suite struct AppCatalogTests {
+    /// A folder of fake app bundles, removed when the test ends.
+    final class Folder {
+        let root: URL
+        init() throws {
+            root = FileManager.default.temporaryDirectory.appendingPathComponent("frog-apps-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        }
+        deinit { try? FileManager.default.removeItem(at: root) }
+
+        @discardableResult
+        func app(_ relative: String, id: String?, name: String? = nil, displayName: String? = nil) throws -> URL {
+            let url = root.appendingPathComponent(relative, isDirectory: true)
+            let contents = url.appendingPathComponent("Contents", isDirectory: true)
+            try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+            var info: [String: Any] = ["CFBundlePackageType": "APPL"]
+            info["CFBundleIdentifier"] = id
+            info["CFBundleName"] = name
+            info["CFBundleDisplayName"] = displayName
+            try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+                .write(to: contents.appendingPathComponent("Info.plist"))
+            return url
+        }
+    }
+
+    /// Finder's name is the folder name without its extension, as for most apps.
+    func shown(_ path: String) -> String { URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent }
+
+    @Test func findsNestedAppsOnceWithTheirOtherNamesAndSkipsWhatIsNoApp() throws {
+        let folder = try Folder()
+        try folder.app("Zeta.app", id: "com.example.zeta", name: "ZetaBundle")
+        try folder.app("Suite/Tools/Alpha.app", id: "com.example.alpha", displayName: "Alpha Pro")
+        try folder.app("a/b/c/d/Deep.app", id: "com.example.deep")
+        try folder.app("NoID.app", id: nil)
+        try folder.app(".Hidden.app", id: "com.example.hidden")
+        try FileManager.default.createSymbolicLink(at: folder.root.appendingPathComponent("Link.app"),
+                                                   withDestinationURL: folder.root.appendingPathComponent("Zeta.app"))
+        let apps = AppCatalogScanner.scan(roots: [folder.root, folder.root], includeFinder: false, displayName: shown)
+        #expect(apps.map(\.name) == ["Alpha", "Zeta"])
+        #expect(apps.map(\.bundleID) == ["com.example.alpha", "com.example.zeta"])
+        #expect(apps[0].alternativeNames == ["Alpha Pro"])
+        #expect(apps[1].alternativeNames == ["ZetaBundle"])
+        #expect(apps[1].path == folder.root.appendingPathComponent("Zeta.app").resolvingSymlinksInPath().standardizedFileURL.path)
+        // Finder's ".app" when it shows every extension is dropped.
+        let withExtension = AppCatalogScanner.scan(roots: [folder.root], includeFinder: false) { self.shown($0) + ".app" }
+        #expect(withExtension.map(\.name) == ["Alpha", "Zeta"])
+        #expect(AppCatalogScanner.scan(roots: [folder.root.appendingPathComponent("missing")], includeFinder: false).isEmpty)
+    }
+
+    @Test func theCatalogueSharesAScanAndAnswersFromMemoryWhileFresh() async {
+        let counter = Counter()
+        let catalog = AppCatalog(freshFor: .seconds(60)) {
+            counter.increment()
+            return [CatalogApp(path: "/A.app", bundleID: "a", name: "A")]
+        }
+        async let first = catalog.load()
+        async let second = catalog.load()
+        let (a, b) = await (first, second)
+        #expect(a == b)
+        _ = await catalog.load()
+        #expect(counter.value == 1)
+        await catalog.invalidate()
+        _ = await catalog.load()
+        #expect(counter.value == 2)
+        let stale = AppCatalog(freshFor: .zero) { counter.increment(); return [] }
+        _ = await stale.load()
+        _ = await stale.load()
+        #expect(counter.value == 4)
+    }
+}
+
+final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func increment() { lock.withLock { count += 1 } }
+    var value: Int { lock.withLock { count } }
+}

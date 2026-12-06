@@ -1,0 +1,186 @@
+public import Foundation
+public import Observation
+
+/// One feature's settings: a value type with defaults for every field, so a new field never breaks an old file.
+/// Decode with `decodeIfPresent` (or give every property a default and let `FeatureSettings` fill gaps).
+public protocol FeatureSettings: Codable, Sendable, Equatable {
+    init()
+}
+
+/// One feature's settings, observable on their own, so a change in one feature re-renders only views that read it.
+@MainActor
+@Observable
+public final class SettingsBox<S: FeatureSettings> {
+    public var value: S {
+        didSet { if value != oldValue { onChange(value) } }
+    }
+    @ObservationIgnored private let onChange: (S) -> Void
+
+    init(value: S, onChange: @escaping (S) -> Void) {
+        self.value = value
+        self.onChange = onChange
+    }
+}
+
+/// Where the settings file lives. The app uses `FileSettingsPersistence`; tests use `MemorySettingsPersistence`.
+public protocol SettingsPersistence: Sendable {
+    func load() throws -> Data?
+    func save(_ data: Data) throws
+}
+
+/// Every setting in one JSON file: which features are on, and each feature's own settings under its id.
+/// Writes are debounced and atomic.
+@MainActor
+@Observable
+public final class SettingsStore {
+    nonisolated public static let schemaVersion = 1
+
+    struct File: Codable {
+        var version: Int = SettingsStore.schemaVersion
+        var enabled: [String: Bool] = [:]
+        var features: [String: JSONValue] = [:]
+
+        init(enabled: [String: Bool] = [:], features: [String: JSONValue] = [:]) {
+            self.enabled = enabled
+            self.features = features
+        }
+
+        /// Lenient: a missing or damaged key loses only itself, never the rest of the file.
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            version = (try? container.decodeIfPresent(Int.self, forKey: .version)) ?? SettingsStore.schemaVersion
+            enabled = (try? container.decodeIfPresent([String: Bool].self, forKey: .enabled)) ?? [:]
+            features = (try? container.decodeIfPresent([String: JSONValue].self, forKey: .features)) ?? [:]
+        }
+    }
+
+    public private(set) var enabled: [FeatureID: Bool] = [:]
+    @ObservationIgnored private var raw: [String: JSONValue] = [:]
+    @ObservationIgnored private var boxes: [FeatureID: AnyObject] = [:]
+    @ObservationIgnored private let persistence: any SettingsPersistence
+    @ObservationIgnored private var pendingSave: Task<Void, Never>?
+    @ObservationIgnored private let debounce: Duration
+    @ObservationIgnored private let log = Log(category: "settings")
+
+    public init(persistence: any SettingsPersistence, debounce: Duration = .milliseconds(300)) {
+        self.persistence = persistence
+        self.debounce = debounce
+        do {
+            if let data = try persistence.load() {
+                let file = try JSONDecoder().decode(File.self, from: data)
+                enabled = Dictionary(uniqueKeysWithValues: file.enabled.map { (FeatureID(rawValue: $0.key), $0.value) })
+                raw = file.features
+            }
+        } catch {
+            log.error("Settings file unreadable, starting from defaults: \(error)")
+        }
+    }
+
+    public func isEnabled(_ info: FeatureInfo) -> Bool {
+        enabled[info.id] ?? info.enabledByDefault
+    }
+
+    public func setEnabled(_ on: Bool, for id: FeatureID) {
+        enabled[id] = on
+        scheduleSave()
+    }
+
+    public func box<S: FeatureSettings>(for id: FeatureID, _ type: S.Type = S.self) -> SettingsBox<S> {
+        if let existing = boxes[id] {
+            guard let box = existing as? SettingsBox<S> else {
+                preconditionFailure("Settings for \(id) were read as \(type) and as another type.")
+            }
+            return box
+        }
+        var value = S()
+        if let stored = raw[id.rawValue] {
+            do {
+                value = try stored.decode(S.self)
+            } catch {
+                log.error("Settings for \(id) unreadable, using defaults: \(error)")
+            }
+        }
+        let box = SettingsBox(value: value) { [weak self] new in
+            guard let self else { return }
+            do {
+                raw[id.rawValue] = try JSONValue(encoding: new)
+                scheduleSave()
+            } catch {
+                log.error("Settings for \(id) not encodable: \(error)")
+            }
+        }
+        boxes[id] = box
+        return box
+    }
+
+    /// Writes now, cancelling a pending debounced write. Called at quit.
+    public func flush() {
+        pendingSave?.cancel()
+        pendingSave = nil
+        write()
+    }
+
+    private func scheduleSave() {
+        pendingSave?.cancel()
+        pendingSave = Task { [weak self, debounce] in
+            try? await Task.sleep(for: debounce)
+            guard !Task.isCancelled else { return }
+            self?.write()
+        }
+    }
+
+    private func write() {
+        let file = File(enabled: Dictionary(uniqueKeysWithValues: enabled.map { ($0.key.rawValue, $0.value) }), features: raw)
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try persistence.save(encoder.encode(file))
+        } catch {
+            log.error("Settings not saved: \(error)")
+        }
+    }
+}
+
+/// Writes the settings file atomically in Application Support.
+public struct FileSettingsPersistence: SettingsPersistence {
+    public let url: URL
+
+    public init(url: URL) { self.url = url }
+
+    public static func standard(directory: URL = AppDirectories.support) -> FileSettingsPersistence {
+        FileSettingsPersistence(url: directory.appendingPathComponent("settings.json"))
+    }
+
+    public func load() throws -> Data? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return try Data(contentsOf: url)
+    }
+
+    public func save(_ data: Data) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
+    }
+}
+
+public final class MemorySettingsPersistence: SettingsPersistence, @unchecked Sendable {
+    private let lock = NSLock()
+    private var data: Data?
+
+    public init(_ data: Data? = nil) { self.data = data }
+
+    public var stored: Data? { lock.withLock { data } }
+    public func load() throws -> Data? { lock.withLock { data } }
+    public func save(_ data: Data) throws { lock.withLock { self.data = data } }
+}
+
+public enum AppDirectories {
+    /// `~/Library/Application Support/Frog` (or `FROG_SUPPORT_DIR` when set, for tests and side-by-side builds).
+    public static var support: URL {
+        if let override = ProcessInfo.processInfo.environment["FROG_SUPPORT_DIR"] {
+            return URL(fileURLWithPath: override, isDirectory: true)
+        }
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent(Bundle.main.object(forInfoDictionaryKey: "FrogSupportFolder") as? String ?? "Frog",
+                                           isDirectory: true)
+    }
+}
