@@ -27,7 +27,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -91,7 +94,9 @@ import xyz.beffa.frog.companion.protocol.ClipKind
 import xyz.beffa.frog.companion.service.CompanionController
 import xyz.beffa.frog.companion.service.CompanionStatus
 import xyz.beffa.frog.companion.service.Link
+import xyz.beffa.frog.companion.service.MacSummary
 import xyz.beffa.frog.companion.service.SendResult
+import java.util.UUID
 
 /** Narrows the Recent list. */
 enum class HistoryFilter(val title: String, val kind: ClipKind?) {
@@ -99,7 +104,12 @@ enum class HistoryFilter(val title: String, val kind: ClipKind?) {
 }
 
 @Composable
-fun HomeScreen(controller: CompanionController, status: CompanionStatus, onOpenSettings: () -> Unit) {
+fun HomeScreen(
+    controller: CompanionController,
+    status: CompanionStatus,
+    onOpenSettings: () -> Unit,
+    onAddMac: () -> Unit = {},
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val history by controller.history.items.collectAsStateWithLifecycle()
@@ -162,6 +172,8 @@ fun HomeScreen(controller: CompanionController, status: CompanionStatus, onOpenS
             }
         },
         onResend = { item -> send { outgoing(context, item) } },
+        onSelectMac = { id -> controller.selectMac(id) },
+        onAddMac = onAddMac,
         onOpenSettings = onOpenSettings,
         onAddTile = { requestAddSendTile(context) },
         backgroundReady = rememberBackgroundReady(),
@@ -193,6 +205,8 @@ fun HomeContent(
     onAddTile: () -> Unit,
     backgroundReady: Boolean,
     onOpenBatterySettings: () -> Unit,
+    onSelectMac: (UUID) -> Unit = {},
+    onAddMac: () -> Unit = {},
     copiedId: String? = null,
     showAddTile: Boolean = canRequestTile,
     keyboard: KeyboardState = KeyboardState(enabled = false, selected = false),
@@ -224,7 +238,7 @@ fun HomeContent(
             ),
             modifier = Modifier.fillMaxSize(),
         ) {
-            item(key = "mac") { MacCard(status, onSend) }
+            item(key = "mac") { MacCard(status, onSend, onSelectMac, onAddMac) }
             item(key = "background") {
                 BackgroundAccess(backgroundReady, onOpenBatterySettings, Modifier.padding(top = 12.dp))
             }
@@ -266,7 +280,12 @@ fun HomeContent(
 // Mac --------------------------------------------------------------------------------------------
 
 @Composable
-private fun MacCard(status: CompanionStatus, onSend: () -> Unit) {
+private fun MacCard(
+    status: CompanionStatus,
+    onSend: () -> Unit,
+    onSelectMac: (UUID) -> Unit = {},
+    onAddMac: () -> Unit = {},
+) {
     val reduced = LocalReducedMotion.current
     val view = LocalView.current
     val frog = frogColors
@@ -317,6 +336,32 @@ private fun MacCard(status: CompanionStatus, onSend: () -> Unit) {
                         )
                     }
                 }
+            }
+        }
+        if (status.macs.size > 1) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                for (mac in status.macs) {
+                    val active = mac.id == status.macId
+                    FrogButton(
+                        mac.name,
+                        onClick = { if (!active) onSelectMac(mac.id) },
+                        kind = if (active) FrogButtonKind.Primary else FrogButtonKind.Secondary,
+                        size = FrogButtonSize.Compact,
+                    )
+                }
+                FrogButton(
+                    "+ Add Mac",
+                    onClick = onAddMac,
+                    kind = FrogButtonKind.Ghost,
+                    size = FrogButtonSize.Compact,
+                )
             }
         }
         Spacer(Modifier.height(10.dp))
@@ -597,7 +642,7 @@ private fun kindIcon(kind: ClipKind): Int = when (kind) {
 }
 
 private fun meta(context: Context, item: HistoryItem, now: Long, macName: String?): String {
-    val mac = macName ?: "Mac"
+    val mac = item.macName ?: macName ?: "Mac"
     val dir = if (item.direction == Direction.SENT) "To $mac" else "From $mac"
     val time = if (now - item.timeMillis < DateUtils.MINUTE_IN_MILLIS) {
         "Just now"

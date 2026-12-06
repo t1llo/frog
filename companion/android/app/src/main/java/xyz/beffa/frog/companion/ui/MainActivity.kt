@@ -57,15 +57,17 @@ private fun CompanionRoot(openSettings: Boolean = false) {
     val status by controller.status.collectAsStateWithLifecycle()
     var onboarded by remember { mutableStateOf(controller.store.onboardingDone) }
     var showSettings by rememberSaveable { mutableStateOf(openSettings) }
+    var addingMac by rememberSaveable { mutableStateOf(false) }
     val reduced = LocalReducedMotion.current
 
     val screen = when {
         !onboarded -> Screen.ONBOARDING
-        !status.paired -> Screen.PAIR
+        !status.paired || addingMac -> Screen.PAIR
         showSettings -> Screen.SETTINGS
         else -> Screen.HOME
     }
-    BackHandler(enabled = screen == Screen.SETTINGS) { showSettings = false }
+    BackHandler(enabled = addingMac) { addingMac = false }
+    BackHandler(enabled = !addingMac && screen == Screen.SETTINGS) { showSettings = false }
 
     AnimatedContent(
         targetState = screen,
@@ -77,9 +79,26 @@ private fun CompanionRoot(openSettings: Boolean = false) {
                 controller.store.onboardingDone = true
                 onboarded = true
             })
-            Screen.PAIR -> PairScreen(controller)
-            Screen.HOME -> HomeScreen(controller, status, onOpenSettings = { showSettings = true })
-            Screen.SETTINGS -> SettingsScreen(controller, status, onBack = { showSettings = false })
+            Screen.PAIR -> PairScreen(
+                controller = controller,
+                onPaired = {
+                    addingMac = false
+                    showSettings = false
+                },
+                onCancel = if (status.paired && addingMac) ({ addingMac = false }) else null,
+            )
+            Screen.HOME -> HomeScreen(
+                controller = controller,
+                status = status,
+                onOpenSettings = { showSettings = true },
+                onAddMac = { addingMac = true },
+            )
+            Screen.SETTINGS -> SettingsScreen(
+                controller = controller,
+                status = status,
+                onBack = { showSettings = false },
+                onAddMac = { addingMac = true },
+            )
         }
     }
 }

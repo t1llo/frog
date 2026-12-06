@@ -35,89 +35,104 @@ data class KeyboardLayout(val name: String, val rows: List<List<Key>>, val inden
 enum class FieldKind { TEXT, EMAIL, URL, NUMBER, PHONE, PASSWORD }
 
 /**
- * Supported keyboard languages and layouts. [id] is persisted in [KeyboardPrefs]; [spaceLabel] sits
- * on the space bar; [locale] drives upper-casing and Android's spell checker.
+ * Physical key arrangement, decoupled from [SuggestionLanguage] so you can pair any layout with any
+ * language (for example, English suggestions on a QWERTZ + ÄÖÜ keyboard).
  */
-enum class KeyboardLanguage(
+enum class KeyLayout(
     val id: String,
     val label: String,
     val caption: String,
-    val spaceLabel: String,
-    val locale: Locale,
     val row1: String,
     val row2: String,
     val row3: String,
+) {
+    QWERTY(
+        id = "qwerty",
+        label = "QWERTY",
+        caption = "Standard",
+        row1 = "qwertyuiop",
+        row2 = "asdfghjkl",
+        row3 = "zxcvbnm",
+    ),
+    QWERTZ(
+        id = "qwertz",
+        label = "QWERTZ",
+        caption = "German / Swiss",
+        row1 = "qwertzuiop",
+        row2 = "asdfghjkl",
+        row3 = "yxcvbnm",
+    ),
+    QWERTZ_UMLAUT(
+        id = "qwertz_umlaut",
+        label = "QWERTZ + ÄÖÜ",
+        caption = "Dedicated ä, ö, ü keys",
+        row1 = "qwertzuiopü",
+        row2 = "asdfghjklöä",
+        row3 = "yxcvbnm",
+    ),
+    AZERTY(
+        id = "azerty",
+        label = "AZERTY",
+        caption = "French",
+        row1 = "azertyuiop",
+        row2 = "qsdfghjklm",
+        row3 = "wxcvbn",
+    ),
+    QWERTY_ES(
+        id = "qwerty_es",
+        label = "QWERTY + Ñ",
+        caption = "Dedicated ñ key",
+        row1 = "qwertyuiop",
+        row2 = "asdfghjklñ",
+        row3 = "zxcvbnm",
+    );
+
+    companion object {
+        fun byId(id: String): KeyLayout? = entries.firstOrNull { it.id == id }
+
+        fun defaultFor(locale: Locale = Locale.getDefault()): KeyLayout = when (locale.language.lowercase(Locale.ROOT)) {
+            "de" -> QWERTZ
+            "fr" -> AZERTY
+            "es" -> QWERTY_ES
+            else -> QWERTY
+        }
+    }
+}
+
+/**
+ * Dictionary and suggestion language. Multiple languages can be active at once for bilingual typing
+ * without switching layouts; the first active language wins ties.
+ */
+enum class SuggestionLanguage(
+    val id: String,
+    val label: String,
+    val shortCode: String,
+    val locale: Locale,
     val accentOverrides: Map<String, String> = emptyMap(),
 ) {
     EN(
         id = "en",
         label = "English",
-        caption = "QWERTY",
-        spaceLabel = "English",
+        shortCode = "EN",
         locale = Locale.US,
-        row1 = "qwertyuiop",
-        row2 = "asdfghjkl",
-        row3 = "zxcvbnm",
     ),
     DE(
         id = "de",
         label = "Deutsch",
-        caption = "QWERTZ",
-        spaceLabel = "Deutsch",
+        shortCode = "DE",
         locale = Locale.GERMANY,
-        row1 = "qwertzuiop",
-        row2 = "asdfghjkl",
-        row3 = "yxcvbnm",
         accentOverrides = mapOf(
             "a" to "ä à á â æ ã å ā",
             "o" to "ö ò ó ô õ ø œ ō",
             "u" to "ü ù ú û ū",
-            "s" to "ß ś š",
-        ),
-    ),
-    DE_UMLAUT(
-        id = "de_umlaut",
-        label = "Deutsch (ÄÖÜ)",
-        caption = "QWERTZ with ä, ö, ü keys",
-        spaceLabel = "Deutsch",
-        locale = Locale.GERMANY,
-        row1 = "qwertzuiopü",
-        row2 = "asdfghjklöä",
-        row3 = "yxcvbnm",
-        accentOverrides = mapOf(
-            "a" to "ä à á â æ ã å ā",
-            "o" to "ö ò ó ô õ ø œ ō",
-            "u" to "ü ù ú û ū",
-            "s" to "ß ś š",
-        ),
-    ),
-    DE_CH(
-        id = "de_ch",
-        label = "Deutsch (Schweiz)",
-        caption = "QWERTZ",
-        spaceLabel = "Deutsch (CH)",
-        locale = Locale.forLanguageTag("de-CH"),
-        row1 = "qwertzuiop",
-        row2 = "asdfghjkl",
-        row3 = "yxcvbnm",
-        accentOverrides = mapOf(
-            "a" to "ä à á â æ ã å ā",
-            "e" to "é è ê ë ē ę ė",
-            "o" to "ö ò ó ô õ ø œ ō",
-            "u" to "ü ù ú û ū",
-            "c" to "ç ć č",
             "s" to "ß ś š",
         ),
     ),
     FR(
         id = "fr",
         label = "Français",
-        caption = "AZERTY",
-        spaceLabel = "Français",
+        shortCode = "FR",
         locale = Locale.FRANCE,
-        row1 = "azertyuiop",
-        row2 = "qsdfghjklm",
-        row3 = "wxcvbn",
         accentOverrides = mapOf(
             "e" to "é è ê ë ē ę ė",
             "a" to "à â æ á ä ã å ā",
@@ -130,12 +145,8 @@ enum class KeyboardLanguage(
     ES(
         id = "es",
         label = "Español",
-        caption = "QWERTY with ñ",
-        spaceLabel = "Español",
+        shortCode = "ES",
         locale = Locale.forLanguageTag("es-ES"),
-        row1 = "qwertyuiop",
-        row2 = "asdfghjklñ",
-        row3 = "zxcvbnm",
         accentOverrides = mapOf(
             "a" to "á à â ä æ ã å ā",
             "e" to "é è ê ë ē ę ė",
@@ -148,12 +159,8 @@ enum class KeyboardLanguage(
     IT(
         id = "it",
         label = "Italiano",
-        caption = "QWERTY",
-        spaceLabel = "Italiano",
+        shortCode = "IT",
         locale = Locale.ITALY,
-        row1 = "qwertyuiop",
-        row2 = "asdfghjkl",
-        row3 = "zxcvbnm",
         accentOverrides = mapOf(
             "a" to "à á â ä æ ã å ā",
             "e" to "è é ê ë ē ę ė",
@@ -165,12 +172,8 @@ enum class KeyboardLanguage(
     PT(
         id = "pt",
         label = "Português",
-        caption = "QWERTY",
-        spaceLabel = "Português",
+        shortCode = "PT",
         locale = Locale.forLanguageTag("pt-BR"),
-        row1 = "qwertyuiop",
-        row2 = "asdfghjkl",
-        row3 = "zxcvbnm",
         accentOverrides = mapOf(
             "a" to "ã á à â ä æ å ā",
             "e" to "é ê è ë ē ę ė",
@@ -183,12 +186,8 @@ enum class KeyboardLanguage(
     NL(
         id = "nl",
         label = "Nederlands",
-        caption = "QWERTY",
-        spaceLabel = "Nederlands",
+        shortCode = "NL",
         locale = Locale.forLanguageTag("nl-NL"),
-        row1 = "qwertyuiop",
-        row2 = "asdfghjkl",
-        row3 = "zxcvbnm",
         accentOverrides = mapOf(
             "e" to "ë é è ê ē ę ė",
             "i" to "ï í ì î ī į",
@@ -199,23 +198,17 @@ enum class KeyboardLanguage(
     );
 
     companion object {
-        fun byId(id: String): KeyboardLanguage? = entries.firstOrNull { it.id == id }
+        fun byId(id: String): SuggestionLanguage? = entries.firstOrNull { it.id == id }
 
-        /** Sensible starting languages for the phone's current locale. */
-        fun defaultsFor(locale: Locale = Locale.getDefault()): List<KeyboardLanguage> {
-            val lang = locale.language.lowercase(Locale.ROOT)
-            val country = locale.country.uppercase(Locale.ROOT)
-            val primary = when {
-                lang == "de" && country == "CH" -> DE_CH
-                lang == "de" -> DE
-                lang == "fr" -> FR
-                lang == "es" -> ES
-                lang == "it" -> IT
-                lang == "pt" -> PT
-                lang == "nl" -> NL
-                else -> EN
-            }
+        fun defaultsFor(locale: Locale = Locale.getDefault()): List<SuggestionLanguage> {
+            val primary = byId(locale.language.lowercase(Locale.ROOT)) ?: EN
             return if (primary == EN) listOf(EN) else listOf(primary, EN)
+        }
+
+        fun spaceLabel(languages: List<SuggestionLanguage>): String = when {
+            languages.isEmpty() -> EN.label
+            languages.size == 1 -> languages[0].label
+            else -> languages.joinToString(" · ") { it.shortCode }
         }
     }
 }
@@ -231,10 +224,10 @@ object Layouts {
     )
     private val digits = "1234567890"
 
-    private fun letterRow(letters: String, withDigits: Boolean, language: KeyboardLanguage) = letters.mapIndexed { i, c ->
+    private fun letterRow(letters: String, withDigits: Boolean, languages: List<SuggestionLanguage>) = letters.mapIndexed { i, c ->
         val s = c.toString()
         val hint = if (withDigits && i < digits.length) digits[i].toString() else null
-        val more = language.accentOverrides[s] ?: defaultAccents[s].orEmpty()
+        val more = languages.firstNotNullOfOrNull { it.accentOverrides[s] } ?: defaultAccents[s].orEmpty()
         Key.char(s, hint = hint, more = more)
     }
 
@@ -274,16 +267,17 @@ object Layouts {
     fun letters(
         field: FieldKind,
         numberRow: Boolean,
-        language: KeyboardLanguage = KeyboardLanguage.EN,
+        keyLayout: KeyLayout = KeyLayout.QWERTY,
+        languages: List<SuggestionLanguage> = listOf(SuggestionLanguage.EN),
         showLanguageKey: Boolean = false,
     ): KeyboardLayout {
-        val totalUnits = maxOf(language.row1.length, language.row2.length).toFloat()
-        val sideWidth = (totalUnits - language.row3.length) / 2f
+        val totalUnits = maxOf(keyLayout.row1.length, keyLayout.row2.length).toFloat()
+        val sideWidth = (totalUnits - keyLayout.row3.length) / 2f
         val rows = buildList {
             if (numberRow) add(numberRow(totalUnits))
-            add(letterRow(language.row1, withDigits = !numberRow, language = language))
-            add(letterRow(language.row2, withDigits = false, language = language))
-            add(listOf(Key(KeyType.SHIFT, width = sideWidth)) + letterRow(language.row3, false, language) + Key(KeyType.DELETE, width = sideWidth))
+            add(letterRow(keyLayout.row1, withDigits = !numberRow, languages = languages))
+            add(letterRow(keyLayout.row2, withDigits = false, languages = languages))
+            add(listOf(Key(KeyType.SHIFT, width = sideWidth)) + letterRow(keyLayout.row3, false, languages) + Key(KeyType.DELETE, width = sideWidth))
             add(bottomRow(field, Key(KeyType.TO_SYMBOLS, "?123", 1.5f), totalUnits = totalUnits, showLanguageKey = showLanguageKey))
         }
         val indent = rows.map { row ->

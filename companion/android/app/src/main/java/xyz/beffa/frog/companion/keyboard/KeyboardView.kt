@@ -109,6 +109,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
     private fun computeRects() {
         if (width == 0) return
         val unit = width / layout.units
+        val gapX = if (layout.units > 10.5f) theme.dp(2.2f) else theme.gapX
         val top = theme.gapY
         slots = layout.rows.mapIndexed { r, row ->
             var x = layout.indent[r] * unit
@@ -122,7 +123,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                     if (i == row.lastIndex) width.toFloat() else x + w,
                     if (r == layout.rows.lastIndex) height.toFloat() else y + theme.rowHeight,
                 )
-                val face = RectF(x + theme.gapX, y + theme.gapY, x + w - theme.gapX, y + theme.rowHeight - theme.gapY)
+                val face = RectF(x + gapX, y + theme.gapY, x + w - gapX, y + theme.rowHeight - theme.gapY)
                 x += w
                 Slot(key, hit, face)
             }
@@ -169,12 +170,17 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                 val text = display(key.text)
                 labelPaint.color = theme.ink
                 labelPaint.typeface = Typeface.DEFAULT
-                labelPaint.textSize = if (text.length > 1) theme.sp(16f) else theme.sp(22f)
+                val charSp = when {
+                    text.length > 1 -> 15.5f
+                    layout.units > 10.5f -> 20f
+                    else -> 22f
+                }
+                labelPaint.textSize = theme.sp(charSp)
                 drawCentered(canvas, text, cx, cy, labelPaint)
                 key.hint?.let { hint ->
                     hintPaint.color = theme.muted
-                    hintPaint.textSize = theme.sp(10f)
-                    canvas.drawText(hint, face.right - theme.dp(7f), face.top + theme.sp(12f), hintPaint)
+                    hintPaint.textSize = theme.sp(9.5f)
+                    canvas.drawText(hint, face.right - theme.dp(6.5f), face.top + theme.sp(11.5f), hintPaint)
                 }
             }
             KeyType.SHIFT -> Icons.draw(

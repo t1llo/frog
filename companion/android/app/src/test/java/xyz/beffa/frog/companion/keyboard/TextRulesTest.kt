@@ -68,17 +68,17 @@ class TextRulesTest {
         assertTrue(words.encode().lines().size <= 100)
     }
 
-    @Test fun layoutsAddUpToTheirUnitsAcrossAllLanguages() {
-        for (lang in KeyboardLanguage.entries) {
-            val expectedUnits = maxOf(lang.row1.length, lang.row2.length).toFloat()
+    @Test fun layoutsAddUpToTheirUnitsAcrossAllKeyLayouts() {
+        for (keyLayout in KeyLayout.entries) {
+            val expectedUnits = maxOf(keyLayout.row1.length, keyLayout.row2.length).toFloat()
             for (field in FieldKind.entries) {
                 for (showLang in listOf(false, true)) {
                     for (numberRow in listOf(false, true)) {
-                        val layout = Layouts.letters(field, numberRow, lang, showLang)
-                        assertEquals("${lang.id} units", expectedUnits, layout.units, 0.001f)
+                        val layout = Layouts.letters(field, numberRow, keyLayout, listOf(SuggestionLanguage.EN), showLang)
+                        assertEquals("${keyLayout.id} units", expectedUnits, layout.units, 0.001f)
                         layout.rows.forEachIndexed { i, row ->
                             assertEquals(
-                                "${lang.id} $field num=$numberRow langKey=$showLang row $i",
+                                "${keyLayout.id} $field num=$numberRow langKey=$showLang row $i",
                                 expectedUnits,
                                 row.sumOf { it.width.toDouble() }.toFloat() + 2 * layout.indent[i],
                                 0.001f,
@@ -101,32 +101,88 @@ class TextRulesTest {
         // Long-press "e": its digit first, then the accents.
         assertEquals(listOf("3", "è", "é", "ê", "ë", "ē", "ę", "ė"), Layouts.letters(FieldKind.TEXT, false).rows[0][2].popup)
         assertEquals(emptyList<String>(), Layouts.letters(FieldKind.TEXT, true).rows[1][1].popup)
-        // German QWERTZ has z on row 0, y on row 2, and ä first on long-press a.
-        val de = Layouts.letters(FieldKind.TEXT, false, KeyboardLanguage.DE, showLanguageKey = true)
+        // German QWERTZ + DE suggestions has z on row 0, y on row 2, and ä first on long-press a.
+        val de = Layouts.letters(FieldKind.TEXT, false, KeyLayout.QWERTZ, listOf(SuggestionLanguage.DE), showLanguageKey = true)
         assertEquals("z", de.rows[0][5].text)
         assertEquals("y", de.rows[2][1].text)
         assertEquals("ä", de.rows[1][0].popup.first())
         assertTrue(de.rows[3].any { it.type == KeyType.LANGUAGE })
-        // German ÄÖÜ has dedicated ü, ö, ä keys.
-        val deUmlaut = Layouts.letters(FieldKind.TEXT, false, KeyboardLanguage.DE_UMLAUT, showLanguageKey = true)
-        assertEquals("ü", deUmlaut.rows[0].last().text)
-        assertEquals("ä", deUmlaut.rows[1].last().text)
+        // Decoupled: QWERTZ + ÄÖÜ paired with English suggestions keeps dedicated ü, ö, ä keys.
+        val enUmlaut = Layouts.letters(FieldKind.TEXT, false, KeyLayout.QWERTZ_UMLAUT, listOf(SuggestionLanguage.EN), showLanguageKey = false)
+        assertEquals("ü", enUmlaut.rows[0].last().text)
+        assertEquals("ä", enUmlaut.rows[1].last().text)
         // French AZERTY has a, z on row 0 and m on row 1.
-        val fr = Layouts.letters(FieldKind.TEXT, false, KeyboardLanguage.FR, showLanguageKey = true)
+        val fr = Layouts.letters(FieldKind.TEXT, false, KeyLayout.AZERTY, listOf(SuggestionLanguage.FR), showLanguageKey = true)
         assertEquals("a", fr.rows[0][0].text)
         assertEquals("z", fr.rows[0][1].text)
         assertEquals("m", fr.rows[1].last().text)
         // Spanish has dedicated ñ on row 1.
-        val es = Layouts.letters(FieldKind.TEXT, false, KeyboardLanguage.ES, showLanguageKey = true)
+        val es = Layouts.letters(FieldKind.TEXT, false, KeyLayout.QWERTY_ES, listOf(SuggestionLanguage.ES), showLanguageKey = true)
         assertEquals("ñ", es.rows[1].last().text)
     }
 
-    @Test fun defaultLanguagesMatchSystemLocale() {
-        assertEquals(listOf(KeyboardLanguage.EN), KeyboardLanguage.defaultsFor(Locale.US))
-        assertEquals(listOf(KeyboardLanguage.DE, KeyboardLanguage.EN), KeyboardLanguage.defaultsFor(Locale.GERMANY))
-        assertEquals(listOf(KeyboardLanguage.DE_CH, KeyboardLanguage.EN), KeyboardLanguage.defaultsFor(Locale.forLanguageTag("de-CH")))
-        assertEquals(listOf(KeyboardLanguage.FR, KeyboardLanguage.EN), KeyboardLanguage.defaultsFor(Locale.FRANCE))
-        assertEquals(listOf(KeyboardLanguage.ES, KeyboardLanguage.EN), KeyboardLanguage.defaultsFor(Locale.forLanguageTag("es-ES")))
+    @Test fun defaultLayoutsAndSuggestionLanguagesMatchSystemLocale() {
+        assertEquals(KeyLayout.QWERTY, KeyLayout.defaultFor(Locale.US))
+        assertEquals(KeyLayout.QWERTZ, KeyLayout.defaultFor(Locale.GERMANY))
+        assertEquals(KeyLayout.QWERTZ, KeyLayout.defaultFor(Locale.forLanguageTag("de-CH")))
+        assertEquals(KeyLayout.AZERTY, KeyLayout.defaultFor(Locale.FRANCE))
+        assertEquals(KeyLayout.QWERTY_ES, KeyLayout.defaultFor(Locale.forLanguageTag("es-ES")))
+
+        assertEquals(listOf(SuggestionLanguage.EN), SuggestionLanguage.defaultsFor(Locale.US))
+        assertEquals(listOf(SuggestionLanguage.DE, SuggestionLanguage.EN), SuggestionLanguage.defaultsFor(Locale.GERMANY))
+        assertEquals(listOf(SuggestionLanguage.FR, SuggestionLanguage.EN), SuggestionLanguage.defaultsFor(Locale.FRANCE))
+        assertEquals("English", SuggestionLanguage.spaceLabel(listOf(SuggestionLanguage.EN)))
+        assertEquals("EN · DE", SuggestionLanguage.spaceLabel(listOf(SuggestionLanguage.EN, SuggestionLanguage.DE)))
+    }
+}
+
+class WordPredictorTest {
+    private val predictor = WordPredictor(
+        mapOf(
+            "en" to WordPredictor.LanguageDict(
+                listOf("the", "to", "this", "that", "tomorrow", "today", "thanks", "hello", "help", "world", "work"),
+            ),
+            "de" to WordPredictor.LanguageDict(
+                listOf("und", "für", "über", "danke", "dann", "Zürich", "Haus", "heute", "morgen"),
+            ),
+        ),
+    )
+
+    @Test fun predictsPrefixCompletionsByFrequencyWithoutTruncating() {
+        val res = predictor.suggest("tom", listOf("en"), Locale.US)
+        assertEquals("tomorrow", res.suggestions.first())
+        assertFalse(res.suggestions.contains("to"))
+        assertNull(res.autoCorrection)
+    }
+
+    @Test fun correctsSingleTranspositionTypos() {
+        val res = predictor.suggest("teh", listOf("en"), Locale.US)
+        assertEquals("the", res.autoCorrection)
+        assertTrue(res.suggestions.contains("the"))
+
+        val cap = predictor.suggest("Teh", listOf("en"), Locale.US)
+        assertEquals("The", cap.autoCorrection)
+    }
+
+    @Test fun restoresGermanUmlauts() {
+        val fuer = predictor.suggest("fuer", listOf("de"), Locale.GERMANY)
+        assertEquals("für", fuer.autoCorrection)
+        val uber = predictor.suggest("uber", listOf("de"), Locale.GERMANY)
+        assertEquals("über", uber.autoCorrection)
+        val zurich = predictor.suggest("zuerich", listOf("de"), Locale.GERMANY)
+        assertEquals("Zürich", zurich.autoCorrection)
+    }
+
+    @Test fun predictsAcrossMultipleLanguages() {
+        val enRes = predictor.suggest("tom", listOf("en", "de"), Locale.US)
+        assertTrue(enRes.suggestions.contains("tomorrow"))
+        val deRes = predictor.suggest("dan", listOf("en", "de"), Locale.US)
+        assertTrue(deRes.suggestions.contains("danke"))
+    }
+
+    @Test fun predictsNextWordsFromBigrams() {
+        assertEquals(listOf("are", "to", "much"), predictor.nextWords("how", listOf("en")))
+        assertEquals(listOf("bin", "habe", "kann"), predictor.nextWords("ich", listOf("de", "en")))
     }
 }
 

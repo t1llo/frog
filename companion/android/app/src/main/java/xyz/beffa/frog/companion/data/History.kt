@@ -38,6 +38,8 @@ data class HistoryItem(
     val state: DeliveryState,
     /** Set when a clip waits for Wi-Fi because it is too large for Bluetooth. */
     val waitingForWifi: Boolean = false,
+    /** Name of the Mac this item was sent to or received from, for multi-Mac setups. */
+    val macName: String? = null,
 ) {
     companion object {
         const val MAX_TEXT = 100_000
@@ -86,6 +88,7 @@ class HistoryStore(context: Context) {
                     put("time", i.timeMillis)
                     put("state", i.state.name)
                     put("wifi", i.waitingForWifi)
+                    i.macName?.let { put("mac", it) }
                 },
             )
         }
@@ -116,6 +119,7 @@ class HistoryStore(context: Context) {
                 // Anything still in flight when the app died was lost with the in-memory outbox.
                 state = if (state == DeliveryState.DELIVERED) state else DeliveryState.DELIVERED,
                 waitingForWifi = (o["wifi"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                macName = s("mac"),
             ).let { if (state != DeliveryState.DELIVERED) null else it }
         }
     }.getOrDefault(emptyList())

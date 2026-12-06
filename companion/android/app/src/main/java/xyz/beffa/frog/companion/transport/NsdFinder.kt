@@ -12,25 +12,31 @@ import java.net.InetAddress
 import java.util.UUID
 import java.util.concurrent.Executors
 
-/** Finds the paired Mac through `_frogcompanion._tcp` whose TXT `id` matches (docs/companion-protocol.md section 6). */
+/** Finds any paired Mac through `_frogcompanion._tcp` whose TXT `id` matches (docs/companion-protocol.md section 6). */
 class NsdFinder(private val context: Context) {
     data class Endpoint(val host: String, val port: Int)
+    data class Match(val macId: UUID, val host: String, val port: Int)
 
     private val executor = Executors.newSingleThreadExecutor()
 
-    suspend fun find(macId: UUID, timeoutMs: Long): Endpoint? {
+    suspend fun find(macId: UUID, timeoutMs: Long): Endpoint? =
+        findAny(setOf(macId), timeoutMs)?.let { Endpoint(it.host, it.port) }
+
+    /** Resolves `_frogcompanion._tcp` services and returns the first match whose TXT `id` is in [macIds]. */
+    suspend fun findAny(macIds: Set<UUID>, timeoutMs: Long): Match? {
+        if (macIds.isEmpty()) return null
         val nsd = context.getSystemService(NsdManager::class.java) ?: return null
         val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
         val lock = wifi?.createMulticastLock("frog-companion-nsd")?.apply { setReferenceCounted(false) }
-        val result = CompletableDeferred<Endpoint?>()
-        val wanted = macId.toString().lowercase()
+        val result = CompletableDeferred<Match?>()
+        val wanted = macIds.associateBy { it.toString().lowercase() }
         val legacyQueue = ArrayDeque<NsdServiceInfo>()
         var legacyBusy = false
         val infoCallbacks = mutableListOf<NsdManager.ServiceInfoCallback>()
 
         fun accept(info: NsdServiceInfo) {
-            val id = info.attributes["id"]?.toString(Charsets.UTF_8)?.trim()?.lowercase()
-            if (id != wanted) return
+            val id = info.attributes["id"]?.toString(Charsets.UTF_8)?.trim()?.lowercase() ?: return
+            val matchedId = wanted[id] ?: return
             val addresses: List<InetAddress> = if (Build.VERSION.SDK_INT >= 34) {
                 info.hostAddresses
             } else {
@@ -38,7 +44,7 @@ class NsdFinder(private val context: Context) {
                 listOfNotNull(info.host)
             }
             val v4 = addresses.firstOrNull { it is Inet4Address } ?: addresses.firstOrNull() ?: return
-            result.complete(Endpoint(v4.hostAddress ?: return, info.port))
+            result.complete(Match(matchedId, v4.hostAddress ?: return, info.port))
         }
 
         lateinit var resolveNextLegacy: () -> Unit

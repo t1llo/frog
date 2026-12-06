@@ -26,10 +26,24 @@ class Session(
     private val pipe: BytePipe,
     private val localId: UUID,
     private val localName: String,
-    private val macId: UUID,
-    private val secret: ByteArray,
+    private val secretForMac: (UUID) -> ByteArray?,
     private val handler: Handler,
 ) {
+    constructor(
+        pipe: BytePipe,
+        localId: UUID,
+        localName: String,
+        macId: UUID,
+        secret: ByteArray,
+        handler: Handler,
+    ) : this(
+        pipe = pipe,
+        localId = localId,
+        localName = localName,
+        secretForMac = { id -> if (id == macId) secret else null },
+        handler = handler,
+    )
+
     interface Handler {
         /** Both hellos exchanged; the session can carry clips now. */
         suspend fun onOpen(session: Session, mac: Message.Hello)
@@ -45,6 +59,11 @@ class Session(
     class WrongMacException : ProtocolException("server is not the paired Mac")
 
     val transport: Transport get() = pipe.transport
+
+    /** The paired Mac's UUID once the handshake has completed. */
+    @Volatile
+    var connectedMacId: UUID? = null
+        private set
 
     private val writeLock = Mutex()
     private var sealer: FrameCipher? = null
@@ -71,7 +90,8 @@ class Session(
                 val server = withTimeout(Limits.RECEIVE_TIMEOUT_MS) {
                     Handshake.decode(pipe.readExactly(Handshake.SIZE))
                 }
-                if (server.deviceId != macId) throw WrongMacException()
+                val secret = secretForMac(server.deviceId) ?: throw WrongMacException()
+                connectedMacId = server.deviceId
 
                 val keys = SessionKeys.derive(secret, local.nonce, server.nonce)
                 sealer = FrameCipher(keys.c2sKey)

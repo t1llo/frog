@@ -27,8 +27,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import xyz.beffa.frog.companion.R
 import xyz.beffa.frog.companion.keyboard.FrogKeyboard
-import xyz.beffa.frog.companion.keyboard.KeyboardLanguage
+import xyz.beffa.frog.companion.keyboard.KeyLayout
+import xyz.beffa.frog.companion.keyboard.KeyboardHeight
+import xyz.beffa.frog.companion.keyboard.KeyboardLift
 import xyz.beffa.frog.companion.keyboard.KeyboardPrefs
+import xyz.beffa.frog.companion.keyboard.KeyboardThemeStyle
+import xyz.beffa.frog.companion.keyboard.SuggestionLanguage
 
 /** Whether Frog Keyboard is turned on in Android's keyboard list, and whether it is the one in use. */
 data class KeyboardState(val enabled: Boolean, val selected: Boolean)
@@ -64,11 +68,6 @@ fun keyboardNextStep(context: android.content.Context, state: KeyboardState) {
     if (!state.enabled) FrogKeyboard.openEnableSettings(context) else FrogKeyboard.showPicker(context)
 }
 
-/**
- * The way to send every copy on its own: use Frog Keyboard. Android lets only the app on screen and the
- * keyboard in use read the clipboard, so the keyboard can do it in every app, quietly. People who'd rather
- * keep their keyboard get Automatic copy (an accessibility service) instead.
- */
 @Composable
 fun KeyboardCard(
     state: KeyboardState,
@@ -114,7 +113,7 @@ fun KeyboardCard(
     }
 }
 
-/** The Keyboard section of Settings: which step is next, and the keyboard's switches. */
+/** The Keyboard section of Settings: layout, suggestion languages, theme, height, and switches. */
 @Composable
 fun KeyboardSection(state: KeyboardState, onNext: () -> Unit) {
     val context = LocalContext.current
@@ -126,10 +125,17 @@ fun KeyboardSection(state: KeyboardState, onNext: () -> Unit) {
     var numberRow by remember { mutableStateOf(prefs.numberRow) }
     var vibrate by remember { mutableStateOf(prefs.vibrate) }
     var sound by remember { mutableStateOf(prefs.sound) }
-    var languages by remember { mutableStateOf(prefs.languages) }
+    var keyLayout by remember { mutableStateOf(prefs.keyLayout) }
+    var suggestionLanguages by remember { mutableStateOf(prefs.suggestionLanguages) }
+    var themeStyle by remember { mutableStateOf(prefs.themeStyle) }
+    var heightPreset by remember { mutableStateOf(prefs.heightPreset) }
+    var bottomLift by remember { mutableStateOf(prefs.bottomLift) }
+    var editingLayout by remember { mutableStateOf(false) }
     var editingLanguages by remember { mutableStateOf(false) }
+    var editingAppearance by remember { mutableStateOf(false) }
     val frog = frogColors
-    FrogSection("Frog Keyboard", footer = "Learned words stay on this phone.") {
+
+    FrogSection("Frog Keyboard", footer = "You can also switch layout, languages, theme, and height right from the keyboard toolbar.") {
         row {
             FrogRow(
                 "Frog Keyboard",
@@ -147,35 +153,89 @@ fun KeyboardSection(state: KeyboardState, onNext: () -> Unit) {
             }
         }
         row {
+            FrogRow("Key layout", caption = keyLayout.label) {
+                FrogButton(if (editingLayout) "Done" else "Change", { editingLayout = !editingLayout }, size = FrogButtonSize.Compact)
+            }
+        }
+        if (editingLayout) {
+            for (layout in KeyLayout.entries) {
+                val active = layout == keyLayout
+                row {
+                    FrogRow(layout.label, caption = layout.caption) {
+                        if (active) {
+                            FrogBadge("Active", tone = frog.good)
+                        } else {
+                            FrogButton("Use", { keyLayout = layout; prefs.keyLayout = layout }, size = FrogButtonSize.Compact)
+                        }
+                    }
+                }
+            }
+        }
+        row {
             FrogRow(
-                "Languages",
-                caption = languages.joinToString(", ") { it.label },
+                "Word suggestions",
+                caption = suggestionLanguages.joinToString(", ") { it.label },
             ) {
-                FrogButton(
-                    if (editingLanguages) "Done" else "Edit",
-                    { editingLanguages = !editingLanguages },
-                    size = FrogButtonSize.Compact,
-                )
+                FrogButton(if (editingLanguages) "Done" else "Edit", { editingLanguages = !editingLanguages }, size = FrogButtonSize.Compact)
             }
         }
         if (editingLanguages) {
-            for (lang in KeyboardLanguage.entries) {
-                val enabled = lang in languages
+            for (lang in SuggestionLanguage.entries) {
+                val enabled = lang in suggestionLanguages
                 row {
                     FrogSwitchRow(
                         lang.label,
                         checked = enabled,
                         onToggle = {
                             val next = if (enabled) {
-                                if (languages.size <= 1) languages else languages - lang
+                                if (suggestionLanguages.size <= 1) suggestionLanguages else suggestionLanguages - lang
                             } else {
-                                languages + lang
+                                suggestionLanguages + lang
                             }
-                            languages = next
-                            prefs.languages = next
+                            suggestionLanguages = next
+                            prefs.suggestionLanguages = next
                         },
-                        caption = lang.caption,
                     )
+                }
+            }
+        }
+        row {
+            FrogRow(
+                "Theme & size",
+                caption = "${themeStyle.label} · ${heightPreset.label} · ${bottomLift.label} spacing",
+            ) {
+                FrogButton(if (editingAppearance) "Done" else "Customize", { editingAppearance = !editingAppearance }, size = FrogButtonSize.Compact)
+            }
+        }
+        if (editingAppearance) {
+            row {
+                FrogRow("Theme", caption = themeStyle.label) {
+                    val styles = KeyboardThemeStyle.entries
+                    FrogButton("Next", {
+                        val next = styles[(styles.indexOf(themeStyle) + 1) % styles.size]
+                        themeStyle = next
+                        prefs.themeStyle = next
+                    }, size = FrogButtonSize.Compact)
+                }
+            }
+            row {
+                FrogRow("Keyboard height", caption = heightPreset.label) {
+                    val heights = KeyboardHeight.entries
+                    FrogButton("Next", {
+                        val next = heights[(heights.indexOf(heightPreset) + 1) % heights.size]
+                        heightPreset = next
+                        prefs.heightPreset = next
+                    }, size = FrogButtonSize.Compact)
+                }
+            }
+            row {
+                FrogRow("Bottom spacing", caption = bottomLift.label) {
+                    val lifts = KeyboardLift.entries
+                    FrogButton("Next", {
+                        val next = lifts[(lifts.indexOf(bottomLift) + 1) % lifts.size]
+                        bottomLift = next
+                        prefs.bottomLift = next
+                    }, size = FrogButtonSize.Compact)
                 }
             }
         }

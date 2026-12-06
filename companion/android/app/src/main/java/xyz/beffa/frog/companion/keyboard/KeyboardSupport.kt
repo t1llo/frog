@@ -54,27 +54,61 @@ class KeyboardPrefs(context: Context) {
         get() = prefs.getString("learned_words", null)
         set(v) = prefs.edit().putString("learned_words", v).apply()
 
-    /** Enabled Frog Keyboard layouts in cycle order; never empty. */
-    var languages: List<KeyboardLanguage>
+    /** Physical key layout, independent of [suggestionLanguages]. */
+    var keyLayout: KeyLayout
         get() {
-            val raw = prefs.getString("languages", null)
-            val parsed = raw?.split(',')?.mapNotNull(KeyboardLanguage::byId)?.distinct().orEmpty()
-            return parsed.ifEmpty { KeyboardLanguage.defaultsFor() }
+            val saved = prefs.getString("key_layout", null)?.let(KeyLayout::byId)
+            if (saved != null) return saved
+            // Migrate from older single-enum active_language pref if present.
+            val legacy = prefs.getString("active_language", null)
+            return when (legacy) {
+                "de_umlaut" -> KeyLayout.QWERTZ_UMLAUT
+                "de", "de_ch" -> KeyLayout.QWERTZ
+                "fr" -> KeyLayout.AZERTY
+                "es" -> KeyLayout.QWERTY_ES
+                "en", "it", "pt", "nl" -> KeyLayout.QWERTY
+                else -> KeyLayout.defaultFor()
+            }
+        }
+        set(v) = prefs.edit().putString("key_layout", v.id).apply()
+
+    /** Active word-suggestion languages in priority order (first wins ties); never empty. */
+    var suggestionLanguages: List<SuggestionLanguage>
+        get() {
+            val raw = prefs.getString("suggestion_languages", null)
+            if (raw != null) {
+                val parsed = raw.split(',').mapNotNull(SuggestionLanguage::byId).distinct()
+                if (parsed.isNotEmpty()) return parsed
+            }
+            // Migrate from older "languages" pref if present.
+            val legacy = prefs.getString("languages", null)
+            if (legacy != null) {
+                val mapped = legacy.split(',').mapNotNull { id ->
+                    when (id) {
+                        "de_umlaut", "de_ch" -> SuggestionLanguage.DE
+                        else -> SuggestionLanguage.byId(id)
+                    }
+                }.distinct()
+                if (mapped.isNotEmpty()) return mapped
+            }
+            return SuggestionLanguage.defaultsFor()
         }
         set(v) {
-            val clean = v.distinct().ifEmpty { listOf(KeyboardLanguage.EN) }
-            prefs.edit().putString("languages", clean.joinToString(",") { it.id }).apply()
-            if (activeLanguage !in clean) activeLanguage = clean.first()
+            val clean = v.distinct().ifEmpty { listOf(SuggestionLanguage.EN) }
+            prefs.edit().putString("suggestion_languages", clean.joinToString(",") { it.id }).apply()
         }
 
-    /** Currently active layout; always one of [languages]. */
-    var activeLanguage: KeyboardLanguage
-        get() {
-            val enabled = languages
-            val saved = prefs.getString("active_language", null)?.let(KeyboardLanguage::byId)
-            return if (saved != null && saved in enabled) saved else enabled.first()
-        }
-        set(v) = prefs.edit().putString("active_language", v.id).apply()
+    var themeStyle: KeyboardThemeStyle
+        get() = KeyboardThemeStyle.byId(prefs.getString("theme_style", null))
+        set(v) = prefs.edit().putString("theme_style", v.id).apply()
+
+    var heightPreset: KeyboardHeight
+        get() = KeyboardHeight.byId(prefs.getString("height_preset", null))
+        set(v) = prefs.edit().putString("height_preset", v.id).apply()
+
+    var bottomLift: KeyboardLift
+        get() = KeyboardLift.byId(prefs.getString("bottom_lift", null))
+        set(v) = prefs.edit().putString("bottom_lift", v.id).apply()
 }
 
 /** Whether Frog Keyboard is turned on and chosen, and the system screens that change it. */

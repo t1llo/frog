@@ -40,7 +40,11 @@ import xyz.beffa.frog.companion.service.CompanionController
 import xyz.beffa.frog.companion.service.CompanionService
 
 @Composable
-fun PairScreen(controller: CompanionController) {
+fun PairScreen(
+    controller: CompanionController,
+    onPaired: () -> Unit = {},
+    onCancel: (() -> Unit)? = null,
+) {
     val context = LocalContext.current
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -53,12 +57,15 @@ fun PairScreen(controller: CompanionController) {
         error = null
         controller.pair(code)
         CompanionService.start(context)
+        onPaired()
     }
 
     val scanner = rememberLauncherForScan { accept(it) }
 
     PairContent(
+        addingAnother = onCancel != null,
         error = error,
+        onCancel = onCancel,
         onScan = {
             scanner.launch(
                 ScanOptions()
@@ -76,12 +83,23 @@ fun PairScreen(controller: CompanionController) {
 }
 
 @Composable
-fun PairContent(error: String?, onScan: () -> Unit, onPaste: () -> Unit) {
+fun PairContent(
+    error: String?,
+    onScan: () -> Unit,
+    onPaste: () -> Unit,
+    addingAnother: Boolean = false,
+    onCancel: (() -> Unit)? = null,
+) {
     val frog = frogColors
     val reduced = LocalReducedMotion.current
     WelcomeColumn(
-        title = "Pair with your Mac",
-        subtitle = "Scan the code Frog shows on your Mac. Your phone and Mac connect over Wi-Fi or Bluetooth.",
+        title = if (addingAnother) "Pair another Mac" else "Pair with your Mac",
+        subtitle = if (addingAnother) {
+            "Scan the code on another Mac. Frog Companion switches automatically to whichever paired Mac is nearby."
+        } else {
+            "Scan the code Frog shows on your Mac. Your phone and Mac connect over Wi-Fi or Bluetooth."
+        },
+        topNavigation = onCancel?.let { cancel -> { FrogBackButton(cancel) } },
         actions = {
             FrogButton("Scan pairing code", onScan, kind = FrogButtonKind.Primary, size = FrogButtonSize.Hero, fill = true)
             FrogButton("Paste a pairing link instead", onPaste, kind = FrogButtonKind.Ghost, fill = true)
@@ -130,6 +148,7 @@ fun WelcomeColumn(
     title: String,
     subtitle: String,
     actions: @Composable ColumnScope.() -> Unit,
+    topNavigation: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val frog = frogColors
@@ -145,7 +164,13 @@ fun WelcomeColumn(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = FrogSize.pagePadding),
         ) {
-            Spacer(Modifier.height(40.dp))
+            if (topNavigation != null) {
+                Spacer(Modifier.height(8.dp))
+                topNavigation()
+                Spacer(Modifier.height(12.dp))
+            } else {
+                Spacer(Modifier.height(40.dp))
+            }
             Box(Modifier.padding(start = 4.dp)) { FrogMark(56.dp) }
             Spacer(Modifier.height(20.dp))
             Text(title, style = FrogType.title, color = frog.ink, modifier = Modifier.padding(horizontal = 4.dp))
