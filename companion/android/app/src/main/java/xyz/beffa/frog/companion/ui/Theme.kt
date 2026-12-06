@@ -172,10 +172,10 @@ data class FrogColors(
     val accentSoft: Color get() = accent.copy(alpha = 0.15f)
 }
 
-/** The Frog mark: the frog's face in light green on the app icon's sage, in every theme. */
+/** The Frog mark: the frog's face in satin celadon on the app icon's sage, in every theme. */
 object FrogBrand {
-    val tile = Color(0xFF5E8F5F)
-    val face = Color(0xFFB4E2BE)
+    val tile = Color(0xFF4E895B)
+    val face = Color(0xFFC2ECC9)
 }
 
 private val LightFrogColors = FrogColors(

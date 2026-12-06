@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
@@ -431,7 +433,7 @@ fun SymbolTile(@DrawableRes icon: Int, size: Dp = 36.dp, tint: Color? = null, ba
     }
 }
 
-/** Frog's mark: the frog's face on the app icon's sage tile. */
+/** Frog's mark: the redesigned Satin Celadon app icon cropped to the adaptive center. */
 @Composable
 fun FrogMark(size: Dp = 32.dp) {
     val radius = when {
@@ -439,11 +441,21 @@ fun FrogMark(size: Dp = 32.dp) {
         size >= 36.dp -> FrogRadius.control
         else -> 8.dp
     }
+    val adaptiveSize = size * 1.46f
     Box(
-        Modifier.size(size).clip(RoundedCornerShape(radius)).background(FrogBrand.tile).clearAndSetSemantics { },
+        Modifier.size(size).clip(RoundedCornerShape(radius)).clearAndSetSemantics { },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(painterResource(R.drawable.ic_frog_glyph), contentDescription = null, tint = FrogBrand.face, modifier = Modifier.size(size * 0.72f))
+        Image(
+            painterResource(R.drawable.ic_launcher_background),
+            contentDescription = null,
+            modifier = Modifier.requiredSize(adaptiveSize),
+        )
+        Image(
+            painterResource(R.drawable.ic_launcher_foreground),
+            contentDescription = null,
+            modifier = Modifier.requiredSize(adaptiveSize),
+        )
     }
 }
 
