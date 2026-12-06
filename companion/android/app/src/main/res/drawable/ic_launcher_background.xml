@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Frog Companion's adaptive background: sunlit sage to deep meadow gradient with soft top glow. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:pathData="M0,0H108V108H0Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="54"
+                android:startY="0"
+                android:endX="54"
+                android:endY="108"
+                android:type="linear">
+                <item android:color="#FF84BD85" android:offset="0.0" />
+                <item android:color="#FF538F5F" android:offset="0.48" />
+                <item android:color="#FF27573A" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M0,0H108V108H0Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="54"
+                android:centerY="22"
+                android:gradientRadius="62"
+                android:type="radial">
+                <item android:color="#33E1F7E2" android:offset="0.0" />
+                <item android:color="#0084BD85" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>
