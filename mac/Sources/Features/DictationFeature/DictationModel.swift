@@ -52,6 +52,7 @@ public final class DictationModel {
     public private(set) var elapsed = 0
     public private(set) var microphoneDelivering = false
     public private(set) var noMicrophoneInput = false
+    public private(set) var modelLoading = false
     public private(set) var escapeArmed = false
     public private(set) var pressedWhileFinishing = false
     public private(set) var preparationMessage = "Preparing…"
@@ -96,7 +97,9 @@ public final class DictationModel {
     @ObservationIgnored private var sessionOutput: DictationSettings.TranscriptOutput = .paste
 
     @ObservationIgnored private var workTask: Task<Void, Never>?
+    @ObservationIgnored private var targetTask: Task<PasteTarget?, Never>?
     @ObservationIgnored private var updatesTask: Task<Void, Never>?
+    @ObservationIgnored private var modelLoadingTask: Task<Void, Never>?
     @ObservationIgnored private var tickerTask: Task<Void, Never>?
     @ObservationIgnored private var escapeDisarmTask: Task<Void, Never>?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
@@ -137,7 +140,11 @@ public final class DictationModel {
         case .recording:
             microphoneDelivering ? "Listening…" : "Starting microphone…"
         case .transcribing:
-            pressedWhileFinishing ? "Still transcribing…" : "Transcribing…"
+            if modelLoading {
+                "Loading model…"
+            } else {
+                pressedWhileFinishing ? "Still transcribing…" : "Transcribing…"
+            }
         case .cleaningUp:
             pressedWhileFinishing ? "Still cleaning up…" : "Cleaning up…"
         case .failed:
@@ -282,6 +289,7 @@ public final class DictationModel {
         elapsed = 0
         microphoneDelivering = false
         noMicrophoneInput = false
+        modelLoading = false
         escapeArmed = false
         pressedWhileFinishing = false
         cancelShortcutProblem = nil
@@ -293,13 +301,20 @@ public final class DictationModel {
         armCancelInputs(token: token)
         syncPanel()
 
+        // Run paste-target capture (Accessibility) and microphone startup concurrently so opening the mic never
+        // waits on AX queries; delivery awaits `targetTask` if it is still running when transcription finishes.
+        let pasteboard = self.pasteboard
+        targetTask?.cancel()
+        targetTask = Task { [weak self] in
+            let target = await pasteboard.captureTarget()
+            guard !Task.isCancelled, let self, self.sessionToken == token else { return nil }
+            self.capturedTarget = target
+            return target
+        }
+
         workTask?.cancel()
         workTask = Task { [weak self] in
             guard let self else { return }
-            let target = await self.pasteboard.captureTarget()
-            guard !Task.isCancelled, self.sessionToken == token else { return }
-            self.capturedTarget = target
-
             let options = RecordingOptions(
                 microphoneUID: current.microphoneUID,
                 muteOutput: current.muteOutput,
@@ -329,6 +344,7 @@ public final class DictationModel {
         let started = now()
         recordingStartedAt = started
         lastAudioLevelAt = nil
+        modelLoading = session.isModelLoading
         phase = .recording
         syncPanel()
 
@@ -337,6 +353,19 @@ public final class DictationModel {
             for await update in session.updates {
                 guard !Task.isCancelled, let self, self.sessionToken == token else { return }
                 self.handleRecordingUpdate(update)
+            }
+        }
+
+        // Keep observing model-loading updates through `.transcribing` so "Loading model…" clears the moment the
+        // cold local model enters memory.
+        modelLoadingTask?.cancel()
+        modelLoadingTask = Task { [weak self] in
+            for await loading in session.modelLoadingUpdates {
+                guard !Task.isCancelled, let self, self.sessionToken == token else { return }
+                if self.modelLoading != loading {
+                    self.modelLoading = loading
+                    self.syncPanel()
+                }
             }
         }
 
@@ -363,6 +392,11 @@ public final class DictationModel {
             guard !trimmed.isEmpty, trimmed != liveText else { return }
             liveText = trimmed
             syncPanel()
+        case .modelLoading(let loading):
+            if modelLoading != loading {
+                modelLoading = loading
+                syncPanel()
+            }
         }
     }
 
@@ -396,6 +430,7 @@ public final class DictationModel {
 
         disarmEscapeTimer()
         if escapeArmed { escapeArmed = false }
+        if session.isModelLoading { modelLoading = true }
         phase = .transcribing
         pressedWhileFinishing = false
         syncPanel()
@@ -407,6 +442,7 @@ public final class DictationModel {
     public func retryTranscription() {
         guard case .failed(_, let canRetry) = phase, canRetry,
               let token = sessionToken, let session = activeSession else { return }
+        modelLoading = session.isModelLoading
         phase = .transcribing
         pressedWhileFinishing = false
         armCancelInputs(token: token)
@@ -426,7 +462,7 @@ public final class DictationModel {
     private func beginTranscription(token: UUID, session: any RecordingSession, stopFirst: Bool) {
         let current = settings.value
         let speechMeta = resolvedSpeech ?? speech.resolve(current.model)
-        let target = capturedTarget
+        let pendingTargetTask = targetTask
 
         workTask?.cancel()
         workTask = Task { [weak self] in
@@ -445,6 +481,10 @@ public final class DictationModel {
                 }
                 try Task.checkCancellation()
                 guard self.sessionToken == token else { return }
+                if self.modelLoading {
+                    self.modelLoading = false
+                    self.syncPanel()
+                }
 
                 let cleaned = DictationTranscript.clean(raw)
                 guard !cleaned.isEmpty else {
@@ -499,6 +539,17 @@ public final class DictationModel {
                     transcriptState: "complete"
                 )
 
+                let target: PasteTarget?
+                if let captured = self.capturedTarget {
+                    target = captured
+                } else if let pendingTargetTask {
+                    target = await pendingTargetTask.value
+                } else {
+                    target = nil
+                }
+                try Task.checkCancellation()
+                guard self.sessionToken == token else { return }
+
                 let outcome: DictationDeliveryOutcome
                 do {
                     outcome = try await DictationDelivery.deliver(
@@ -547,6 +598,7 @@ public final class DictationModel {
         speech: ResolvedSpeechModel
     ) {
         let retryable = Self.isRetryable(error)
+        modelLoading = false
         persistRun(
             id: token,
             duration: recordedDuration,
@@ -677,7 +729,9 @@ public final class DictationModel {
     private func tearDownActiveSession(hidePanel: Bool = true) -> (any RecordingSession)? {
         sessionToken = nil
         workTask?.cancel(); workTask = nil
+        targetTask?.cancel(); targetTask = nil
         updatesTask?.cancel(); updatesTask = nil
+        modelLoadingTask?.cancel(); modelLoadingTask = nil
         tickerTask?.cancel(); tickerTask = nil
         disarmCancelInputs()
         let session = activeSession
@@ -691,6 +745,7 @@ public final class DictationModel {
         elapsed = 0
         microphoneDelivering = false
         noMicrophoneInput = false
+        modelLoading = false
         escapeArmed = false
         pressedWhileFinishing = false
         meter.reset()

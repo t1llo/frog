@@ -18,12 +18,21 @@ public enum Intelligence {
         let state = IntelligenceState(settings.value)
         let credentials = KeychainCredentialStore()
         let client = InferenceClient.live()
+        final class UnloadSink: @unchecked Sendable {
+            private let lock = NSLock()
+            private weak var local: LocalInference?
+            func set(_ local: LocalInference) { lock.withLock { self.local = local } }
+            func notify(_ kinds: [ModelSpec.Kind]) { lock.withLock { local }?.didUnload(kinds) }
+        }
+        let unloadSink = UnloadSink()
         let residency = ResidencyScheduler(languageDelay: settings.value.unloadDelay,
                                            speechDelay: settings.value.effectiveSpeechUnloadDelay) { kinds in
             _ = try? await client.unload(kinds)
+            unloadSink.notify(kinds)
         }
         let folder = ModelFolder(root: ModelFolder.standard)
         let local = LocalInference(client: client, folder: folder, residency: residency)
+        unloadSink.set(local)
         let http = URLSessionTransport()
         let system = AppleLanguageBackend()
         let manager = ModelManager(settings: settings, state: state, credentials: credentials, folder: folder, local: local,

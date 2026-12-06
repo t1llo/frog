@@ -9,9 +9,18 @@ protocol StreamingTranscriber: AnyObject, Sendable {
     func append(_ samples: [Float])
     /// Text recognised so far, when the backend shows it while recording.
     var partials: AsyncStream<String> { get }
+    /// Whether transcription is currently waiting on a cold model load.
+    var isModelLoading: Bool { get }
+    /// Reports cold model-loading transitions until finished or cancelled.
+    var modelLoadingUpdates: AsyncStream<Bool> { get }
     /// The transcript of `audio`, every sample of the recording.
     func transcript(of audio: [Float]) async throws -> String
     func cancel() async
+}
+
+extension StreamingTranscriber {
+    var isModelLoading: Bool { false }
+    var modelLoadingUpdates: AsyncStream<Bool> { AsyncStream { $0.finish() } }
 }
 
 /// One recording, from the microphone opening to its transcript.
@@ -25,7 +34,9 @@ final class LiveRecordingSession: RecordingSession, @unchecked Sendable {
     static let minimumSamples = 3_200
 
     let updates: AsyncStream<RecordingUpdate>
+    let modelLoadingUpdates: AsyncStream<Bool>
     private let continuation: AsyncStream<RecordingUpdate>.Continuation
+    private let modelLoadingContinuation: AsyncStream<Bool>.Continuation
     private let engine: any AudioCaptureEngine
     private let muting: (any OutputMuting)?
     private let transcriber: any StreamingTranscriber
@@ -35,32 +46,56 @@ final class LiveRecordingSession: RecordingSession, @unchecked Sendable {
     private var stateValue = State.recording
     private var lastLevel: TimeInterval = 0
     private var partialsTask: Task<Void, Never>?
+    private var loadingTask: Task<Void, Never>?
     private var stopTask: Task<Double, Never>?
     private let log = Log(category: "recording")
 
     var state: State { lock.withLock { stateValue } }
+    var isModelLoading: Bool { transcriber.isModelLoading }
 
-    /// Opens the microphone. Throws when it can't, with nothing left open.
+    /// Opens the microphone off `@MainActor`. Throws when it can't, with nothing left open.
     init(engine: any AudioCaptureEngine, muting: (any OutputMuting)?, transcriber: any StreamingTranscriber,
-         microphoneUID: String?) throws {
+         microphoneUID: String?) async throws {
         self.engine = engine
         self.muting = muting
         self.transcriber = transcriber
         (updates, continuation) = AsyncStream.makeStream(of: RecordingUpdate.self, bufferingPolicy: .bufferingNewest(32))
+        (modelLoadingUpdates, modelLoadingContinuation) = AsyncStream.makeStream(of: Bool.self, bufferingPolicy: .bufferingNewest(4))
         if let muting {
             do { try muting.mute() } catch { log.info("Muting failed: \(error)") }
         }
         do {
-            try engine.start(deviceUID: microphoneUID) { [weak self] chunk in self?.receive(chunk) }
+            try await engine.start(deviceUID: microphoneUID) { [weak self] chunk in self?.receive(chunk) }
         } catch {
             muting?.restore()
             continuation.finish()
+            modelLoadingContinuation.finish()
             throw error
         }
+        if Task.isCancelled {
+            await engine.stop()
+            muting?.restore()
+            continuation.finish()
+            modelLoadingContinuation.finish()
+            throw CancellationError()
+        }
         let partials = transcriber.partials
-        let continuation = continuation
+        let updatesCont = continuation
         partialsTask = Task {
-            for await text in partials { continuation.yield(.partial(text)) }
+            for await text in partials { updatesCont.yield(.partial(text)) }
+        }
+        let loadingStream = transcriber.modelLoadingUpdates
+        let loadingCont = modelLoadingContinuation
+        if transcriber.isModelLoading {
+            updatesCont.yield(.modelLoading(true))
+            loadingCont.yield(true)
+        }
+        loadingTask = Task {
+            for await loading in loadingStream {
+                updatesCont.yield(.modelLoading(loading))
+                loadingCont.yield(loading)
+            }
+            loadingCont.finish()
         }
     }
 
@@ -156,6 +191,8 @@ final class LiveRecordingSession: RecordingSession, @unchecked Sendable {
             samples = []
         }
         partialsTask?.cancel()
+        loadingTask?.cancel()
+        modelLoadingContinuation.finish()
     }
 
     func cancel() async {
@@ -173,13 +210,18 @@ final class LiveRecordingSession: RecordingSession, @unchecked Sendable {
             muting?.restore()
         }
         continuation.finish()
+        modelLoadingContinuation.finish()
         partialsTask?.cancel()
+        loadingTask?.cancel()
         await transcriber.cancel()
     }
 
     deinit {
         muting?.restore()
         partialsTask?.cancel()
+        loadingTask?.cancel()
+        continuation.finish()
+        modelLoadingContinuation.finish()
     }
 }
 
@@ -207,45 +249,182 @@ enum TranscriptJoin {
     }
 }
 
-/// Parakeet in FrogInference, read in windows of 30 seconds while recording: each window is transcribed once a second
-/// more has been recorded after it (a shorter ending would lose its last words), so stopping leaves at most 31 seconds
-/// to read. Ten seconds of speech is one request of 640 KB of samples over XPC (one memory copy) and about a tenth of a
-/// second of Neural Engine/GPU time with the model warm, well inside the 500 ms budget; a file would only add disk I/O.
+/// Parakeet in FrogInference, transcribed incrementally while recording: once at least `minChunkSamples` (8 s) are
+/// buffered, natural speech pauses (`>= 0.35 s` below −38 dB RMS) trigger a clean split at the silence midpoint so live
+/// partial text appears early and stopping leaves only the final phrase. Continuous speech without pauses still falls
+/// back to the 30-second hard cap (with a 1-second tail margin) so memory and final latency stay bounded.
+///
+/// Audio is buffered from millisecond 0 even while a cold local model loads in the background: if a chunk triggers
+/// during the load, its background task awaits the in-flight load seamlessly and emits partials as soon as the model is
+/// ready. Exact `committed` sample accounting guarantees `transcript(of: audio)` always covers `audio[committed...]`
+/// with zero dropped or duplicated words.
 final class WindowedTranscriber: StreamingTranscriber, @unchecked Sendable {
     typealias Transcribe = @Sendable ([Float]) async throws -> String
 
     static let window = 30 * 16_000
-    static let samplesCompletingWindow = window + 16_000
+    static let defaultTailMargin = 16_000
+    static let samplesCompletingWindow = window + defaultTailMargin
+    /// Minimum buffered speech before looking for a natural pause (8 s at 16 kHz).
+    static let defaultMinChunkSamples = 8 * 16_000
+    /// Minimum contiguous quiet duration that marks a natural pause (0.35 s at 16 kHz).
+    static let defaultSilenceSamples = 5_600
+    /// RMS energy below −38 dB (`10^(-38 / 20) ≈ 0.01259`).
+    static let defaultSilenceThreshold: Float = 0.0126
+    /// RMS analysis frame size (10 ms at 16 kHz; evenly divides 5,600 samples).
+    static let defaultFrameSamples = 160
 
     let partials: AsyncStream<String>
+    let modelLoadingUpdates: AsyncStream<Bool>
     private let partialsContinuation: AsyncStream<String>.Continuation
+    private let modelLoadingContinuation: AsyncStream<Bool>.Continuation
     private let transcribe: Transcribe
     private let windowSize: Int
     private let samplesToComplete: Int
+    private let minChunkSamples: Int
+    private let silenceSamples: Int
+    private let silenceThreshold: Float
+    private let frameSamples: Int
     private let lock = NSLock()
     /// Transcripts of finished windows, in order, and how many samples they cover.
     private var completed: [String] = []
     private var committed = 0
     private var windowTask: Task<Void, Never>?
+    private var loadWatcher: Task<Void, Never>?
+    private var modelLoading: Bool
     private var cancelled = false
     private var windowFailed = false
     /// The samples after the committed windows.
     private var buffer: [Float] = []
+    /// Incremental silence-scan state over `buffer` so `append(_:)` stays O(1) amortized.
+    private var scannedOffset = 0
+    private var quietRunStart: Int?
+    private var lastValidSplit: Int?
 
-    init(windowSize: Int = WindowedTranscriber.window, tailMargin: Int = 16_000, transcribe: @escaping Transcribe) {
+    var isModelLoading: Bool { lock.withLock { modelLoading } }
+
+    init(
+        windowSize: Int = WindowedTranscriber.window,
+        tailMargin: Int = WindowedTranscriber.defaultTailMargin,
+        minChunkSamples: Int = WindowedTranscriber.defaultMinChunkSamples,
+        silenceSamples: Int = WindowedTranscriber.defaultSilenceSamples,
+        silenceThreshold: Float = WindowedTranscriber.defaultSilenceThreshold,
+        frameSamples: Int = WindowedTranscriber.defaultFrameSamples,
+        isInitiallyLoading: Bool = false,
+        waitForLoad: (@Sendable () async -> Void)? = nil,
+        transcribe: @escaping Transcribe
+    ) {
         self.windowSize = windowSize
         samplesToComplete = windowSize + tailMargin
+        self.minChunkSamples = minChunkSamples
+        self.silenceSamples = silenceSamples
+        self.silenceThreshold = silenceThreshold
+        self.frameSamples = max(1, frameSamples)
+        self.modelLoading = isInitiallyLoading
         self.transcribe = transcribe
         (partials, partialsContinuation) = AsyncStream.makeStream(of: String.self, bufferingPolicy: .bufferingNewest(1))
+        (modelLoadingUpdates, modelLoadingContinuation) = AsyncStream.makeStream(of: Bool.self, bufferingPolicy: .bufferingNewest(4))
+        if isInitiallyLoading, let waitForLoad {
+            modelLoadingContinuation.yield(true)
+            loadWatcher = Task { [weak self] in
+                await waitForLoad()
+                self?.setModelLoading(false)
+            }
+        } else {
+            modelLoadingContinuation.finish()
+        }
     }
 
     func append(_ samples: [Float]) {
         lock.withLock {
+            guard !cancelled else { return }
             buffer.append(contentsOf: samples)
-            // One window at a time; the next starts when it is done.
-            guard windowTask == nil, !cancelled, !windowFailed, buffer.count >= samplesToComplete else { return }
-            startWindowLocked(Array(buffer[0..<windowSize]))
+            // One chunk at a time; the next starts when it is done.
+            guard windowTask == nil, !windowFailed else { return }
+            guard let chunkCount = nextChunkSizeLocked() else { return }
+            startWindowLocked(Array(buffer[0..<chunkCount]))
         }
+    }
+
+    private func nextChunkSizeLocked() -> Int? {
+        if silenceSamples > 0, minChunkSamples > 0, minChunkSamples <= windowSize,
+           let split = scanSilenceSplitLocked() {
+            return split
+        }
+        if buffer.count >= samplesToComplete {
+            return windowSize
+        }
+        return nil
+    }
+
+    private func scanSilenceSplitLocked() -> Int? {
+        let step = max(1, min(frameSamples, silenceSamples >= 4 ? silenceSamples / 4 : silenceSamples))
+        let thresholdSq = silenceThreshold * silenceThreshold
+
+        while scannedOffset + step <= buffer.count {
+            let frameStart = scannedOffset
+            let frameEnd = frameStart + step
+            if Self.rmsSquared(buffer, from: frameStart, to: frameEnd) < thresholdSq {
+                if quietRunStart == nil {
+                    // Refine the leading edge inside the preceding loud frame so pauses aren't clipped by frame alignment.
+                    var refinedStart = frameStart
+                    let minStart = max(0, frameStart - step)
+                    while refinedStart > minStart, abs(buffer[refinedStart - 1]) < silenceThreshold {
+                        refinedStart -= 1
+                    }
+                    quietRunStart = refinedStart
+                }
+                let start = quietRunStart!
+                let length = frameEnd - start
+                if length >= silenceSamples {
+                    let midpoint = start + length / 2
+                    if midpoint >= minChunkSamples && midpoint <= windowSize {
+                        lastValidSplit = midpoint
+                    }
+                }
+            } else {
+                if let start = quietRunStart {
+                    // Refine the trailing edge inside this loud frame before closing the quiet run.
+                    var refinedEnd = frameStart
+                    while refinedEnd < frameEnd, abs(buffer[refinedEnd]) < silenceThreshold {
+                        refinedEnd += 1
+                    }
+                    let length = refinedEnd - start
+                    if length >= silenceSamples {
+                        let midpoint = start + length / 2
+                        if midpoint >= minChunkSamples && midpoint <= windowSize {
+                            lastValidSplit = midpoint
+                        }
+                    }
+                    quietRunStart = nil
+                }
+            }
+            scannedOffset = frameEnd
+        }
+
+        // Check a trailing partial frame without advancing `scannedOffset` so exact boundaries split immediately.
+        var split = lastValidSplit
+        if let start = quietRunStart, scannedOffset < buffer.count {
+            let length = buffer.count - start
+            if length >= silenceSamples,
+               Self.rmsSquared(buffer, from: scannedOffset, to: buffer.count) < thresholdSq {
+                let midpoint = start + length / 2
+                if midpoint >= minChunkSamples && midpoint <= windowSize {
+                    split = midpoint
+                }
+            }
+        }
+        return split
+    }
+
+    private static func rmsSquared(_ samples: [Float], from start: Int, to end: Int) -> Float {
+        let count = end - start
+        guard count > 0 else { return 0 }
+        var sum: Float = 0
+        for index in start..<end {
+            let value = samples[index]
+            sum += value * value
+        }
+        return sum / Float(count)
     }
 
     private func startWindowLocked(_ window: [Float]) {
@@ -256,41 +435,71 @@ final class WindowedTranscriber: StreamingTranscriber, @unchecked Sendable {
     }
 
     private func windowDone(_ text: String?, count: Int) {
-        let partial: String? = lock.withLock {
+        let (partial, clearedLoading): (String?, Bool) = lock.withLock {
             windowTask = nil
             // A window that failed is read again with the ending, once the recording stops.
-            guard let text, !cancelled else { windowFailed = true; return nil }
+            guard let text, !cancelled else { windowFailed = true; return (nil, false) }
+            let wasLoading = modelLoading
+            modelLoading = false
             completed.append(text)
             committed += count
             // The buffer holds only what no window covers yet, so long dictations stay small.
             buffer.removeFirst(min(count, buffer.count))
+            scannedOffset = 0
+            quietRunStart = nil
+            lastValidSplit = nil
             let partial = TranscriptJoin.join(completed)
-            if buffer.count >= samplesToComplete {
-                startWindowLocked(Array(buffer[0..<windowSize]))
+            if let nextCount = nextChunkSizeLocked() {
+                startWindowLocked(Array(buffer[0..<nextCount]))
             }
-            return partial
+            return (partial.isEmpty ? nil : partial, wasLoading)
         }
+        if clearedLoading { modelLoadingContinuation.yield(false) }
         if let partial { partialsContinuation.yield(partial) }
+    }
+
+    private func setModelLoading(_ loading: Bool) {
+        let changed = lock.withLock { () -> Bool in
+            guard modelLoading != loading else { return false }
+            modelLoading = loading
+            return true
+        }
+        if changed { modelLoadingContinuation.yield(loading) }
     }
 
     func transcript(of audio: [Float]) async throws -> String {
         partialsContinuation.finish()
         // A window still being read finishes first; its text counts.
-        while let task = lock.withLock({ windowTask }) { await task.value }
+        while let task = lock.withLock({ windowTask }) {
+            await task.value
+            try Task.checkCancellation()
+        }
         let (done, offset) = lock.withLock { (completed, committed) }
         // The recorded audio is the truth: the windows covered its first `offset` samples.
         let ending = offset < audio.count ? Array(audio[offset...]) : []
         let tail = ending.isEmpty ? "" : try await transcribe(ending)
+        setModelLoading(false)
         return TranscriptJoin.join(done + [tail])
     }
 
     func cancel() async {
-        let task = lock.withLock { () -> Task<Void, Never>? in
+        let (task, watcher) = lock.withLock { () -> (Task<Void, Never>?, Task<Void, Never>?) in
             cancelled = true
-            return windowTask
+            modelLoading = false
+            let snapshot = (windowTask, loadWatcher)
+            loadWatcher = nil
+            return snapshot
         }
         task?.cancel()
+        watcher?.cancel()
         partialsContinuation.finish()
+        modelLoadingContinuation.finish()
+    }
+
+    deinit {
+        loadWatcher?.cancel()
+        partialsContinuation.finish()
+        modelLoadingContinuation.finish()
     }
 }
 

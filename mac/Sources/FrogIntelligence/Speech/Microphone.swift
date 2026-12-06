@@ -6,7 +6,7 @@ import FrogCore
 /// Opens the microphone and delivers 16 kHz mono Float32 samples. `CaptureMicrophone` is the real one; tests pass a fake.
 protocol AudioCaptureEngine: AnyObject, Sendable {
     /// `deviceUID` is a `Microphone.uid`; nil opens the macOS default input. `receive` runs on a capture queue.
-    func start(deviceUID: String?, receive: @escaping @Sendable ([Float]) -> Void) throws
+    func start(deviceUID: String?, receive: @escaping @Sendable ([Float]) -> Void) async throws
     /// Stops and waits until the last buffers were delivered.
     func stop() async
 }
@@ -20,19 +20,30 @@ final class CaptureMicrophone: AudioCaptureEngine, @unchecked Sendable {
     private let lock = NSLock()
     private var capture: Capture?
 
-    func start(deviceUID: String?, receive: @escaping @Sendable ([Float]) -> Void) throws {
-        let device = deviceUID.flatMap { AVCaptureDevice(uniqueID: $0) } ?? (deviceUID == nil ? AVCaptureDevice.default(for: .audio) : nil)
-        guard let device else {
-            throw IntelligenceError("The chosen microphone isn't connected. Choose another microphone in Dictation.")
-        }
-        let capture = try Capture(device: device, queue: Self.queue, receive: receive)
-        let previous = lock.withLock { () -> Capture? in
-            defer { self.capture = capture }
-            return self.capture
-        }
-        Self.queue.async {
-            previous?.stop()
-            capture.start()
+    func start(deviceUID: String?, receive: @escaping @Sendable ([Float]) -> Void) async throws {
+        try Task.checkCancellation()
+        // Run AVCaptureDevice lookup and AVCaptureSession setup on the dedicated microphone queue so @MainActor
+        // never stalls when opening the mic, and teardown of any previous capture stays serialized before start.
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            Self.queue.async {
+                do {
+                    let device = deviceUID.flatMap { AVCaptureDevice(uniqueID: $0) }
+                        ?? (deviceUID == nil ? AVCaptureDevice.default(for: .audio) : nil)
+                    guard let device else {
+                        throw IntelligenceError("The chosen microphone isn't connected. Choose another microphone in Dictation.")
+                    }
+                    let capture = try Capture(device: device, queue: Self.queue, receive: receive)
+                    let previous = self.lock.withLock { () -> Capture? in
+                        defer { self.capture = capture }
+                        return self.capture
+                    }
+                    continuation.resume()
+                    previous?.stop()
+                    capture.start()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
         }
     }
 

@@ -60,9 +60,17 @@ struct ThinkFilter {
 /// Runs downloaded models in FrogInference: builds their specs from the model folder, streams answers and
 /// transcribes, and keeps models loaded for the unload delay.
 final class LocalInference: Sendable {
+    private struct PrewarmState {
+        var prewarming: [String: Task<Void, Never>] = [:]
+        var loading: Set<String> = []
+        var warm: Set<String> = []
+        var warmConnection = 0
+    }
+
     let client: InferenceClient
     let folder: ModelFolder
     let residency: ResidencyScheduler
+    private let state = Mutex(PrewarmState())
     private let log = Log(category: "local-models")
 
     init(client: InferenceClient, folder: ModelFolder, residency: ResidencyScheduler) {
@@ -91,6 +99,7 @@ final class LocalInference: Sendable {
                     let spec = try spec(modelID)
                     try await residency.holding(.language) {
                         try await self.run(spec, messages: messages, instructions: instructions, options: options, into: continuation)
+                        await self.markWarm(spec)
                     }
                     continuation.finish()
                 } catch let error as InferenceError {
@@ -131,15 +140,106 @@ final class LocalInference: Sendable {
         }
     }
 
-    /// Loads a model ahead of use; failures are left to the request that needs it.
+    /// Whether `id` is currently believed warm in `FrogInference` (loaded and not since unloaded).
+    func isModelWarm(_ id: String) -> Bool {
+        state.withLock { $0.warm.contains(id) }
+    }
+
+    /// Whether a prewarm `.load` request for `id` is currently in flight.
+    func hasInFlightLoad(_ id: String) -> Bool {
+        state.withLock { $0.loading.contains(id) }
+    }
+
+    /// Waits for an in-flight `prewarm(id)` task to finish. Cancelling the caller stops waiting without cancelling the
+    /// shared model load so subsequent dictations still benefit from it.
+    func waitForPrewarm(_ id: String) async {
+        guard let task = state.withLock({ $0.prewarming[id] }) else { return }
+        struct WaitState {
+            var done = false
+            var continuation: CheckedContinuation<Void, Never>?
+        }
+        let wait = Mutex(WaitState())
+        let finish: @Sendable () -> Void = {
+            let cont = wait.withLock { s -> CheckedContinuation<Void, Never>? in
+                s.done = true
+                defer { s.continuation = nil }
+                return s.continuation
+            }
+            cont?.resume()
+        }
+        let bridge = Task {
+            await task.value
+            finish()
+        }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let immediate = wait.withLock { s -> Bool in
+                    if s.done || Task.isCancelled {
+                        s.done = true
+                        return true
+                    }
+                    s.continuation = continuation
+                    return false
+                }
+                if immediate { continuation.resume() }
+            }
+        } onCancel: {
+            bridge.cancel()
+            finish()
+        }
+    }
+
+    /// Loads a model ahead of use; coalesced per model ID so rapid callers (`prepare` + `startRecording`) never send
+    /// duplicate `.load` XPC requests. Failures are left to the request that needs the model.
     func prewarm(_ id: String) {
         guard let spec = try? spec(id) else { return }
-        Task {
-            do {
-                _ = try await residency.holding(spec.kind) { try await self.client.load(spec) }
-            } catch {
-                log.info("Prewarming \(id) failed: \(error)")
+        state.withLock { state in
+            guard state.prewarming[id] == nil else { return }
+            if !state.warm.contains(id) {
+                state.loading.insert(id)
             }
+            state.prewarming[id] = Task { [weak self] in
+                guard let self else { return }
+                await self.runPrewarm(spec)
+            }
+        }
+    }
+
+    private func runPrewarm(_ spec: ModelSpec) async {
+        defer {
+            state.withLock { state in
+                state.prewarming.removeValue(forKey: spec.id)
+                state.loading.remove(spec.id)
+            }
+        }
+        let currentConn = await client.connections
+        let isResident = await residency.residentKinds.contains(spec.kind)
+        let alreadyWarm = state.withLock { state -> Bool in
+            if !isResident {
+                state.warm = state.warm.filter { Self.kind(of: $0) != spec.kind }
+            }
+            if state.warmConnection != currentConn {
+                state.warm.removeAll()
+            }
+            if state.warm.contains(spec.id) {
+                return true
+            }
+            state.loading.insert(spec.id)
+            return false
+        }
+        if alreadyWarm { return }
+
+        do {
+            let loaded = try await residency.holding(spec.kind) {
+                try await self.client.load(spec)
+            }
+            let connAfter = await client.connections
+            state.withLock { state in
+                state.warm = Set(loaded)
+                state.warmConnection = connAfter
+            }
+        } catch {
+            log.info("Prewarming \(spec.id) failed: \(error)")
         }
     }
 
@@ -147,7 +247,11 @@ final class LocalInference: Sendable {
         let spec = try spec(modelID)
         do {
             return try await residency.holding(.speech) {
-                try await self.client.transcribe(samples, language: language, model: spec)
+                await self.waitForPrewarm(modelID)
+                try Task.checkCancellation()
+                let text = try await self.client.transcribe(samples, language: language, model: spec)
+                await self.markWarm(spec)
+                return text
             }
         } catch let error as InferenceError {
             throw error.userFacing
@@ -155,6 +259,49 @@ final class LocalInference: Sendable {
     }
 
     func unload(_ kinds: [ModelSpec.Kind]? = nil) async {
-        do { try await client.unload(kinds) } catch { log.info("Unloading failed: \(error)") }
+        do {
+            let remaining = try await client.unload(kinds)
+            let conn = await client.connections
+            state.withLock { state in
+                state.warm = Set(remaining)
+                state.warmConnection = conn
+            }
+        } catch {
+            didUnload(kinds)
+            log.info("Unloading failed: \(error)")
+        }
+    }
+
+    /// Updates cached warm state when the residency scheduler unloads models directly.
+    func didUnload(_ kinds: [ModelSpec.Kind]? = nil) {
+        state.withLock { state in
+            guard let kinds else {
+                state.warm.removeAll()
+                return
+            }
+            let unloadedKinds = Set(kinds)
+            state.warm = state.warm.filter { id in
+                guard let kind = Self.kind(of: id) else { return false }
+                return !unloadedKinds.contains(kind)
+            }
+        }
+    }
+
+    private func markWarm(_ spec: ModelSpec) async {
+        let conn = await client.connections
+        state.withLock { state in
+            if state.warmConnection != conn {
+                state.warm.removeAll()
+            }
+            // FrogInference keeps at most one model per kind loaded at a time.
+            state.warm = state.warm.filter { Self.kind(of: $0) != spec.kind }
+            state.warm.insert(spec.id)
+            state.warmConnection = conn
+        }
+    }
+
+    private static func kind(of modelID: String) -> ModelSpec.Kind? {
+        guard let model = LocalModel.find(modelID) else { return nil }
+        return model.kind == .language ? .language : .speech
     }
 }

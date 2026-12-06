@@ -24,20 +24,28 @@ final class FakeRecordingSession: RecordingSession, @unchecked Sendable {
         var holdTranscribe = false
         var cancelDelay: Duration = .zero
         var cancelCompleted = 0
+        var isModelLoading = false
     }
 
     let updates: AsyncStream<RecordingUpdate>
+    let modelLoadingUpdates: AsyncStream<Bool>
     private let continuation: AsyncStream<RecordingUpdate>.Continuation
+    private let modelLoadingContinuation: AsyncStream<Bool>.Continuation
     private let state: Mutex<State>
     private let transcribeGate: Mutex<CheckedContinuation<Void, any Error>?> = Mutex(nil)
 
     init(
         durationSeconds: Double = 3.5,
         results: [Result<String, any Error>] = [.success("Hello world")],
-        holdTranscribe: Bool = false
+        holdTranscribe: Bool = false,
+        isModelLoading: Bool = false
     ) {
         (updates, continuation) = AsyncStream.makeStream(of: RecordingUpdate.self)
-        state = Mutex(State(durationSeconds: durationSeconds, transcribeResults: results, holdTranscribe: holdTranscribe))
+        (modelLoadingUpdates, modelLoadingContinuation) = AsyncStream.makeStream(of: Bool.self)
+        state = Mutex(State(durationSeconds: durationSeconds, transcribeResults: results, holdTranscribe: holdTranscribe, isModelLoading: isModelLoading))
+        if isModelLoading {
+            modelLoadingContinuation.yield(true)
+        }
     }
 
     var stopCount: Int { state.withLock { $0.stopCount } }
@@ -45,6 +53,12 @@ final class FakeRecordingSession: RecordingSession, @unchecked Sendable {
     var cancelCompleted: Int { state.withLock { $0.cancelCompleted } }
     var transcribeCalls: Int { state.withLock { $0.transcribeCalls } }
     var isMicOpen: Bool { state.withLock { $0.isMicOpen } }
+    var isModelLoading: Bool { state.withLock { $0.isModelLoading } }
+
+    func setModelLoading(_ loading: Bool) {
+        state.withLock { $0.isModelLoading = loading }
+        modelLoadingContinuation.yield(loading)
+    }
 
     func setCancelDelay(_ delay: Duration) {
         state.withLock { $0.cancelDelay = delay }
@@ -115,6 +129,7 @@ final class FakeRecordingSession: RecordingSession, @unchecked Sendable {
             return state.cancelDelay
         }
         continuation.finish()
+        modelLoadingContinuation.finish()
         let waiter = transcribeGate.withLock { gate -> CheckedContinuation<Void, any Error>? in
             defer { gate = nil }
             return gate

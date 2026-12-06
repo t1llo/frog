@@ -119,8 +119,8 @@ final class LiveSpeechService: SpeechService {
         }
         let transcriber = try transcriber(for: resolve(options.model).ref, language: options.language)
         do {
-            return try LiveRecordingSession(engine: engine(), muting: options.muteOutput ? mute() : nil,
-                                            transcriber: transcriber, microphoneUID: options.microphoneUID)
+            return try await LiveRecordingSession(engine: engine(), muting: options.muteOutput ? mute() : nil,
+                                                  transcriber: transcriber, microphoneUID: options.microphoneUID)
         } catch {
             await transcriber.cancel()
             throw error
@@ -137,7 +137,16 @@ final class LiveSpeechService: SpeechService {
             guard local.folder.isInstalled(id) else { throw IntelligenceError("Download \(model.name) in Models first.") }
             let local = local
             local.prewarm(id)
-            return WindowedTranscriber { samples in
+            let coldLoading = !local.isModelWarm(id)
+            let waitForLoad: (@Sendable () async -> Void)? = if coldLoading {
+                { await local.waitForPrewarm(id) }
+            } else {
+                nil
+            }
+            return WindowedTranscriber(
+                isInitiallyLoading: coldLoading,
+                waitForLoad: waitForLoad
+            ) { samples in
                 try await local.transcribe(samples, language: model.englishOnly ? "en" : language, modelID: id)
             }
         case .provider(let id, let name):

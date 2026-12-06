@@ -200,6 +200,7 @@ struct DictationBeanView: View {
     let model: DictationModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pulsing = false
+    @State private var loadingPulsing = false
 
     var body: some View {
         HStack(spacing: FrogStyle.space8) {
@@ -267,6 +268,17 @@ struct DictationBeanView: View {
                         pulsing = true
                     }
                 }
+        case .transcribing where model.modelLoading:
+            FrogSpinner(size: .mini, label: model.statusText)
+                .opacity(loadingPulsing ? 0.5 : 1)
+                .onAppear {
+                    guard !reduceMotion else { return }
+                    loadingPulsing = false
+                    withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                        loadingPulsing = true
+                    }
+                }
+                .onDisappear { loadingPulsing = false }
         default:
             FrogSpinner(size: .mini, label: model.statusText)
         }

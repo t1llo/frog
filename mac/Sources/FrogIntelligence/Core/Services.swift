@@ -63,8 +63,8 @@ public struct ResolvedModel: Equatable, Sendable {
 /// What Dictation uses: the microphone and speech-to-text. Register under `(any SpeechService).self`.
 ///
 /// The microphone stays closed until `startRecording`. A recording streams its audio to the transcriber while it
-/// runs (SpeechAnalyzer in process; Parakeet windows of 30 seconds in FrogInference), so stopping leaves only the
-/// last moments to recognise.
+/// runs (SpeechAnalyzer in process; Parakeet chunks at natural speech pauses or 30-second bounds in FrogInference),
+/// so stopping leaves only the last moments to recognise.
 public protocol SpeechService: AnyObject, Sendable {
     /// The inputs the person can choose, sorted by name.
     func microphones() -> [Microphone]
@@ -133,12 +133,18 @@ public enum RecordingUpdate: Equatable, Sendable {
     case level(Float)
     /// The text recognised so far. It may still change.
     case partial(String)
+    /// Whether transcription is waiting on a cold speech model load.
+    case modelLoading(Bool)
 }
 
 /// One recording, from the microphone opening to its transcript.
 public protocol RecordingSession: AnyObject, Sendable {
     /// Levels and partial text until the recording stops. Ends after `stop()` or `cancel()`.
     var updates: AsyncStream<RecordingUpdate> { get }
+    /// Whether transcription is currently waiting on a cold speech model load.
+    var isModelLoading: Bool { get }
+    /// Reports cold model-loading transitions across recording and transcription until finished or cancelled.
+    var modelLoadingUpdates: AsyncStream<Bool> { get }
     /// Closes the microphone and keeps the audio. Safe to call twice. Returns the seconds recorded.
     @discardableResult func stop() async -> Double
     /// The transcript. Stops first when still recording. After a failure that can pass (a network drop, a busy
@@ -149,6 +155,12 @@ public protocol RecordingSession: AnyObject, Sendable {
 }
 
 extension RecordingSession {
+    public var isModelLoading: Bool { false }
+
+    public var modelLoadingUpdates: AsyncStream<Bool> {
+        AsyncStream { $0.finish() }
+    }
+
     /// Stops and transcribes: the dictation key's release.
     public func finish() async throws -> String {
         await stop()

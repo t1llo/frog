@@ -35,7 +35,7 @@ private final class FakeCaptureEngine: AudioCaptureEngine {
     let trailingChunkOnStop = Mutex<[Float]>([])
     private let receiver = Mutex<(@Sendable ([Float]) -> Void)?>(nil)
 
-    func start(deviceUID: String?, receive: @escaping @Sendable ([Float]) -> Void) throws {
+    func start(deviceUID: String?, receive: @escaping @Sendable ([Float]) -> Void) async throws {
         if let err = startError.withLock({ $0 }) { throw err }
         started.withLock { $0 = true }
         receiver.withLock { $0 = receive }
@@ -288,7 +288,7 @@ struct ServicesRoutingTests {
             if n == 1 { throw IntelligenceError("Transient", transient: true) }
             return "recovered"
         }
-        let session = try LiveRecordingSession(engine: engine, muting: mute, transcriber: transcriber, microphoneUID: nil)
+        let session = try await LiveRecordingSession(engine: engine, muting: mute, transcriber: transcriber, microphoneUID: nil)
         engine.emit([Float](repeating: 0.1, count: LiveRecordingSession.minimumSamples))
         let duration = await session.stop()
         #expect(duration >= 0.2)
@@ -301,8 +301,8 @@ struct ServicesRoutingTests {
 
         // Too short recording throws
         let shortEngine = FakeCaptureEngine()
-        let shortSession = try LiveRecordingSession(engine: shortEngine, muting: nil,
-                                                    transcriber: FakeStreamingTranscriber { _ in "x" }, microphoneUID: nil)
+        let shortSession = try await LiveRecordingSession(engine: shortEngine, muting: nil,
+                                                          transcriber: FakeStreamingTranscriber { _ in "x" }, microphoneUID: nil)
         shortEngine.emit([Float](repeating: 0.1, count: 100))
         await #expect(throws: IntelligenceError.self) { _ = try await shortSession.finish() }
 
@@ -310,9 +310,9 @@ struct ServicesRoutingTests {
         let failEngine = FakeCaptureEngine()
         failEngine.startError.withLock { $0 = IntelligenceError("No mic") }
         let failMute = FakeOutputMute()
-        #expect(throws: IntelligenceError.self) {
-            _ = try LiveRecordingSession(engine: failEngine, muting: failMute,
-                                         transcriber: FakeStreamingTranscriber { _ in "" }, microphoneUID: nil)
+        await #expect(throws: IntelligenceError.self) {
+            _ = try await LiveRecordingSession(engine: failEngine, muting: failMute,
+                                               transcriber: FakeStreamingTranscriber { _ in "" }, microphoneUID: nil)
         }
         #expect(failMute.restored.withLock { $0 })
 
@@ -369,7 +369,7 @@ struct ServicesRoutingTests {
             return "drained ok"
         }
 
-        let session = try LiveRecordingSession(engine: engine, muting: mute, transcriber: transcriber, microphoneUID: nil)
+        let session = try await LiveRecordingSession(engine: engine, muting: mute, transcriber: transcriber, microphoneUID: nil)
         #expect(mute.muted.withLock { $0 })
 
         // Start stop() and transcribe() concurrently while engine.stop() is draining.
