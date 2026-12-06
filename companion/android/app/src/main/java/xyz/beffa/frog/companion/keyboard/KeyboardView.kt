@@ -100,7 +100,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
-        val height = (layout.rows.size * theme.rowHeight + theme.gapY * 2).toInt()
+        val height = (layout.rows.size * theme.rowHeight + theme.dp(4f)).toInt()
         setMeasuredDimension(width, height)
     }
 
@@ -108,11 +108,13 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
 
     private fun computeRects() {
         if (width == 0) return
-        val unit = width / layout.units
-        val gapX = if (layout.units > 10.5f) theme.dp(2.2f) else theme.gapX
-        val top = theme.gapY
+        val side = theme.sidePadding
+        val usable = (width - side * 2f).coerceAtLeast(1f)
+        val unit = usable / layout.units
+        val gapX = if (layout.units > 10.5f) theme.dp(2.0f) else theme.gapX
+        val top = theme.dp(2f)
         slots = layout.rows.mapIndexed { r, row ->
-            var x = layout.indent[r] * unit
+            var x = side + layout.indent[r] * unit
             val y = top + r * theme.rowHeight
             row.mapIndexed { i, key ->
                 val w = key.width * unit
@@ -130,41 +132,43 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         }
     }
 
+    private fun isBottomPunctuation(key: Key, rowIndex: Int): Boolean =
+        rowIndex == slots.lastIndex && key.type == KeyType.CHAR && key.text in setOf(",", ".", "@", "/")
+
+    private fun isPill(key: Key): Boolean =
+        key.type == KeyType.ENTER || key.type == KeyType.TO_SYMBOLS || key.type == KeyType.TO_LETTERS
+
+    private fun isSpecial(key: Key, rowIndex: Int): Boolean =
+        (key.type != KeyType.CHAR && key.type != KeyType.SPACE && key.type != KeyType.EMOJI && key.type != KeyType.LANGUAGE) ||
+            isBottomPunctuation(key, rowIndex)
+
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(theme.background)
-        for (row in slots) for (slot in row) drawKey(canvas, slot)
+        slots.forEachIndexed { rowIndex, row ->
+            for (slot in row) drawKey(canvas, slot, rowIndex)
+        }
     }
 
-    private fun isSpecial(key: Key) = key.type != KeyType.CHAR && key.type != KeyType.SPACE && key.type != KeyType.EMOJI && key.type != KeyType.LANGUAGE
-
-    private fun drawKey(canvas: Canvas, slot: Slot) {
+    private fun drawKey(canvas: Canvas, slot: Slot, rowIndex: Int) {
         val key = slot.key
         val face = slot.face
         val isEnter = key.type == KeyType.ENTER
         val isShiftActive = key.type == KeyType.SHIFT && shift != ShiftState.OFF
-        val radius = if (isEnter) face.height() / 2f else theme.radius
+        val radius = if (isPill(key)) face.height() / 2f else theme.radius
         val isPressed = key in pressed
 
-        if (!isPressed) {
-            shadowRect.set(face.left, face.top + theme.shadowOffset, face.right, face.bottom + theme.shadowOffset)
-            shadowPaint.color = theme.keyShadow
-            canvas.drawRoundRect(shadowRect, radius, radius, shadowPaint)
-        }
-
         keyPaint.color = when {
-            isPressed && !isEnter -> theme.pressedKey
-            isEnter -> theme.accent
-            isShiftActive -> theme.accentSoft
-            isSpecial(key) -> theme.specialKey
+            isPressed -> theme.pressedKey
+            isEnter -> theme.enterKey
+            isShiftActive -> theme.accent
+            isSpecial(key, rowIndex) -> theme.specialKey
             else -> theme.key
         }
-        if (isEnter && isPressed) keyPaint.alpha = 215
         canvas.drawRoundRect(face, radius, radius, keyPaint)
-        keyPaint.alpha = 255
 
         val cx = face.centerX()
         val cy = face.centerY()
-        val icon = min(face.height() * 0.5f, theme.dp(24f))
+        val icon = min(face.height() * 0.50f, theme.dp(23f))
         when (key.type) {
             KeyType.CHAR -> {
                 val text = display(key.text)
@@ -172,15 +176,16 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                 labelPaint.typeface = Typeface.DEFAULT
                 val charSp = when {
                     text.length > 1 -> 15.5f
-                    layout.units > 10.5f -> 20f
-                    else -> 22f
+                    isBottomPunctuation(key, rowIndex) -> 21f
+                    layout.units > 10.5f -> 20.5f
+                    else -> 23f
                 }
                 labelPaint.textSize = theme.sp(charSp)
                 drawCentered(canvas, text, cx, cy, labelPaint)
                 key.hint?.let { hint ->
-                    hintPaint.color = theme.muted
-                    hintPaint.textSize = theme.sp(9.5f)
-                    canvas.drawText(hint, face.right - theme.dp(6.5f), face.top + theme.sp(11.5f), hintPaint)
+                    hintPaint.color = theme.hintInk
+                    hintPaint.textSize = theme.sp(10.5f)
+                    canvas.drawText(hint, face.right - theme.dp(5.5f), face.top + theme.sp(12f), hintPaint)
                 }
             }
             KeyType.SHIFT -> Icons.draw(
@@ -190,11 +195,11 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                     ShiftState.ON -> Icons.Kind.SHIFT_ON
                     ShiftState.LOCKED -> Icons.Kind.SHIFT_LOCKED
                 },
-                cx, cy, icon, if (isShiftActive) theme.accent else theme.ink, iconPaint,
+                cx, cy, icon, if (isShiftActive) theme.onAccent else theme.ink, iconPaint,
             )
             KeyType.DELETE -> Icons.draw(canvas, Icons.Kind.DELETE, cx, cy, icon, theme.ink, iconPaint)
-            KeyType.EMOJI -> Icons.draw(canvas, Icons.Kind.EMOJI, cx, cy, icon * 0.9f, theme.ink, iconPaint)
-            KeyType.LANGUAGE -> Icons.draw(canvas, Icons.Kind.GLOBE, cx, cy, icon * 0.9f, theme.ink, iconPaint)
+            KeyType.EMOJI -> Icons.draw(canvas, Icons.Kind.EMOJI, cx, cy, icon * 0.92f, theme.ink, iconPaint)
+            KeyType.LANGUAGE -> Icons.draw(canvas, Icons.Kind.GLOBE, cx, cy, icon * 0.92f, theme.ink, iconPaint)
             KeyType.ENTER -> {
                 val kind = when (enterLook) {
                     EnterLook.NEWLINE -> Icons.Kind.ENTER
@@ -203,7 +208,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                     EnterLook.NEXT, EnterLook.GO -> Icons.Kind.NEXT
                     EnterLook.DONE -> Icons.Kind.DONE
                 }
-                Icons.draw(canvas, kind, cx, cy, icon, theme.onAccent, iconPaint)
+                Icons.draw(canvas, kind, cx, cy, icon, theme.onEnterKey, iconPaint)
             }
             KeyType.SPACE -> if (spaceLabel.isNotEmpty() && face.width() > theme.dp(90f)) {
                 labelPaint.color = theme.muted
@@ -214,7 +219,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             else -> {
                 labelPaint.color = theme.ink
                 labelPaint.typeface = mediumFace
-                labelPaint.textSize = theme.sp(14f)
+                labelPaint.textSize = theme.sp(14.5f)
                 drawCentered(canvas, key.text, cx, cy, labelPaint)
             }
         }

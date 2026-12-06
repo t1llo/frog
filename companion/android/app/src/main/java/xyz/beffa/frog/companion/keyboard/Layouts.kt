@@ -206,8 +206,7 @@ enum class SuggestionLanguage(
         }
 
         fun spaceLabel(languages: List<SuggestionLanguage>): String = when {
-            languages.isEmpty() -> EN.label
-            languages.size == 1 -> languages[0].label
+            languages.size <= 1 -> ""
             else -> languages.joinToString(" · ") { it.shortCode }
         }
     }
@@ -244,7 +243,7 @@ object Layouts {
         }
         val period = when (field) {
             FieldKind.EMAIL, FieldKind.URL -> Key.char(".", more = ".com .org .net - _")
-            else -> Key.char(".", hint = "!", more = "? , ' \" - : ; …")
+            else -> Key.char(".", more = "! ? , ' \" - : ; …")
         }
         // Passwords get no emoji key: the space bar takes its room.
         val hasEmoji = field != FieldKind.PASSWORD

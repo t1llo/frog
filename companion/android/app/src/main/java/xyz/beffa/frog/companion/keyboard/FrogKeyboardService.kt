@@ -173,13 +173,14 @@ class FrogKeyboardService :
             addView(quick, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(emojiPanel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        // Password-manager chips sit over the strip, right of the clipboard button.
+        // Password-manager chips sit over the center of the strip between the left grid and right clipboard pill.
         val stripBox = FrameLayout(this).apply {
             addView(stripView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(
                 autofillRow,
                 FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, theme.stripHeight.toInt()).apply {
-                    marginStart = theme.dp(48f).toInt()
+                    marginStart = theme.dp(50f).toInt()
+                    marginEnd = theme.dp(50f).toInt()
                 },
             )
         }
@@ -384,6 +385,7 @@ class FrogKeyboardService :
 
     override fun onText(text: String) {
         val ic = currentInputConnection ?: return
+        strip?.toolbarForced = false
         correction = null
         val isWord = text.length == 1 && TextRules.isWordChar(text[0]) && field != FieldKind.NUMBER && field != FieldKind.PHONE
         if (isWord && !suggestionsOff && field != FieldKind.PASSWORD) {
@@ -803,6 +805,10 @@ class FrogKeyboardService :
         refreshStrip()
     }
 
+    override fun onMenuButton() {
+        if (strip?.activePanel == Strip.ActivePanel.APPEARANCE) onBackFromPanel() else openQuickPanel(QuickPanel.Mode.APPEARANCE)
+    }
+
     override fun onClipboardButton() {
         if (strip?.activePanel == Strip.ActivePanel.CLIPBOARD) onBackFromPanel() else openClipPanel()
     }
@@ -971,6 +977,7 @@ class FrogKeyboardService :
         hideSubPanels()
         keys?.visibility = View.VISIBLE
         strip?.activePanel = Strip.ActivePanel.NONE
+        strip?.toolbarForced = false
     }
 
     private fun openEmoji() {
