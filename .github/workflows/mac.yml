@@ -46,10 +46,10 @@ jobs:
       - name: Verify packaged app launches
         # A shared runner's memory and CPU numbers are too noisy to gate on; they are printed, and the launch,
         # menu-bar-only and XPC checks still fail the run.
-        run: python3 scripts/check-launch.py "dist/Frog Next.app" --advisory cpu,memory
+        run: python3 scripts/check-launch.py "dist/Frog.app" --advisory cpu,memory
       - uses: actions/upload-artifact@v4
         with:
-          name: Frog-Next-macOS
+          name: Frog-macOS
           path: |
-            mac/dist/Frog-Next-macOS.zip
+            mac/dist/Frog-macOS.zip
             mac/dist/SHA256SUMS
