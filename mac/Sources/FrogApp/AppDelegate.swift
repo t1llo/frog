@@ -208,7 +208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         log.info("Menu bar item after \(Int(launch)) ms")
 
         _ = LegacySettingsImporter.importIfNeeded(
-            from: LegacySettingsImporter.legacySupportDirectory,
+            from: LegacySettingsImporter.legacyConfigDirectory,
             to: FileSettingsPersistence.standard().url
         )
 

@@ -8,6 +8,7 @@ import FrogIntelligence
 import FrogKit
 import FrogWindows
 import HiddenBarFeature
+import PhoneFeature
 import ScreenshotsFeature
 import ShortcutsFeature
 import StayAwakeFeature
@@ -24,7 +25,7 @@ enum LegacySettingsImporter {
     private static let maxLegacyFileBytes = 16 * 1024 * 1024
     private static let log = Log(category: "legacy-import")
 
-    /// Where the old Frog app kept its configuration files (`~/Library/Application Support/Frog`), or
+    /// Where the old Frog app kept its data files (`~/Library/Application Support/Frog`), or
     /// `FROG_SUPPORT_DIR` when set so tests and launch checks never read a real user's files.
     static var legacySupportDirectory: URL {
         if let override = ProcessInfo.processInfo.environment["FROG_SUPPORT_DIR"], !override.isEmpty {
@@ -34,8 +35,22 @@ enum LegacySettingsImporter {
         return base.appendingPathComponent("Frog", isDirectory: true)
     }
 
-    /// Imports legacy `config.toml` and/or `config.json` from `legacyDirectory` into `settingsURL` if `settingsURL`
-    /// does not already exist. Returns `true` when `settings.json` was written, `false` when skipped or unavailable.
+    /// Where the old Frog app kept `config.toml`, `config.json`, and `config` (`~/.config/frog`), falling back to
+    /// `legacySupportDirectory` when `FROG_SUPPORT_DIR` is set or `~/.config/frog` has no config files.
+    static var legacyConfigDirectory: URL {
+        if let override = ProcessInfo.processInfo.environment["FROG_SUPPORT_DIR"], !override.isEmpty {
+            return URL(fileURLWithPath: override, isDirectory: true)
+        }
+        let xdg = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/frog", isDirectory: true)
+        let files = FileManager.default
+        if ["config.toml", "config.json", "config"].contains(where: { files.fileExists(atPath: xdg.appendingPathComponent($0).path) }) {
+            return xdg
+        }
+        return legacySupportDirectory
+    }
+
+    /// Imports legacy `config.toml`, `config.json`, and/or v1 `config` from `legacyDirectory` into `settingsURL` if
+    /// `settingsURL` does not already exist. Returns `true` when `settings.json` was written.
     @discardableResult
     static func importIfNeeded(from legacyDirectory: URL, to settingsURL: URL) -> Bool {
         let files = FileManager.default
@@ -43,18 +58,22 @@ enum LegacySettingsImporter {
 
         let tomlURL = legacyDirectory.appendingPathComponent("config.toml")
         let jsonURL = legacyDirectory.appendingPathComponent("config.json")
+        let textURL = legacyDirectory.appendingPathComponent("config")
         let hasTOML = files.fileExists(atPath: tomlURL.path)
         let hasJSON = files.fileExists(atPath: jsonURL.path)
-        guard hasTOML || hasJSON else { return false }
+        let hasText = files.fileExists(atPath: textURL.path)
+        guard hasTOML || hasJSON || hasText else { return false }
 
         let toml: [String: TOMLValue]? = hasTOML ? readTOML(from: tomlURL) : nil
         let json: [String: JSONValue]? = hasJSON ? readJSON(from: jsonURL) : nil
-        guard toml != nil || json != nil else {
+        let textConfig: [String: TOMLValue]? = hasText ? readTextConfig(from: textURL) : nil
+        guard toml != nil || json != nil || textConfig != nil else {
             log.error("Legacy config files could not be read; starting from defaults")
             return false
         }
 
-        let payload = convert(toml: toml ?? [:], json: json)
+        let mergedTOML = mergeTextConfig(textConfig ?? [:], under: toml ?? [:])
+        let payload = convert(toml: mergedTOML, json: json)
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -81,6 +100,72 @@ enum LegacySettingsImporter {
     private static func readTOML(from url: URL) -> [String: TOMLValue]? {
         guard let data = readBounded(url), let text = String(data: data, encoding: .utf8) else { return nil }
         return LegacyTOMLReader.parse(text)
+    }
+
+    /// Parses Frog's v1 `~/.config/frog/config` (`key = value`) text file into TOML-shaped values for keys that
+    /// were not duplicated into `config.toml` (such as appearance, theme, transparency, and idle unload delays).
+    private static func readTextConfig(from url: URL) -> [String: TOMLValue]? {
+        guard let data = readBounded(url), let text = String(data: data, encoding: .utf8) else { return nil }
+        var result: [String: TOMLValue] = [:]
+        var hiddenBar: [String: TOMLValue] = [:]
+        var dictation: [String: TOMLValue] = [:]
+
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty, !line.hasPrefix("#"), let eq = line.firstIndex(of: "=") else { continue }
+            let key = line[..<eq].trimmingCharacters(in: .whitespaces)
+            var rawValue = String(line[line.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+            guard !key.isEmpty, !rawValue.isEmpty else { continue }
+            if !rawValue.hasPrefix("\""), let comment = rawValue.firstIndex(of: "#") {
+                // Keep hex colors like `#A3D8AF` intact; only strip `#` preceded by whitespace.
+                if comment > rawValue.startIndex, rawValue[rawValue.index(before: comment)].isWhitespace {
+                    rawValue = String(rawValue[..<comment]).trimmingCharacters(in: .whitespaces)
+                }
+            }
+            guard let parsed = parseTextConfigValue(rawValue) else { continue }
+            switch key {
+            case "appearance", "theme", "accent", "theme-accent", "transparency", "popup-transparency",
+                 "glow", "glow-strength", "glow-motion", "model-idle-seconds", "speech-model-idle-seconds",
+                 "history-enabled", "history-limit":
+                result[key] = parsed
+            case "menubar.auto-hide-seconds":
+                hiddenBar["auto-hide-seconds"] = parsed
+            case "recording-mode":
+                dictation["recording-mode"] = parsed
+            default:
+                break
+            }
+        }
+        if !hiddenBar.isEmpty { result["hidden-bar"] = .table(hiddenBar) }
+        if !dictation.isEmpty { result["dictation"] = .table(dictation) }
+        return result
+    }
+
+    private static func parseTextConfigValue(_ raw: String) -> TOMLValue? {
+        if raw.hasPrefix("\""), let data = raw.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(String.self, from: data) {
+            return .string(decoded)
+        }
+        if raw == "true" { return .bool(true) }
+        if raw == "false" { return .bool(false) }
+        if let int = Int(raw) { return .integer(int) }
+        if let double = Double(raw), double.isFinite { return .float(double) }
+        return .string(raw)
+    }
+
+    private static func mergeTextConfig(_ fallback: [String: TOMLValue], under primary: [String: TOMLValue]) -> [String: TOMLValue] {
+        var merged = primary
+        for (key, value) in fallback {
+            if case .table(let fbTable) = value, case .table(var pTable) = merged[key] {
+                for (subKey, subVal) in fbTable where pTable[subKey] == nil {
+                    pTable[subKey] = subVal
+                }
+                merged[key] = .table(pTable)
+            } else if merged[key] == nil {
+                merged[key] = value
+            }
+        }
+        return merged
     }
 
     private static func readJSON(from url: URL) -> [String: JSONValue]? {
@@ -162,6 +247,7 @@ enum LegacySettingsImporter {
         let hiddenBar = importHiddenBar(toml: toml, toolkit: toolkit)
         let screenshots = importScreenshots(toml: toml)
         let appCleaner = importAppCleaner(toml: toml, toolkit: toolkit)
+        let phone = importPhone(toml: toml, toolkit: toolkit)
 
         var features: [String: JSONValue] = [:]
         func store<T: Encodable>(_ key: String, _ value: T) {
@@ -185,14 +271,15 @@ enum LegacySettingsImporter {
         store("hidden-bar", hiddenBar)
         store("screenshots", screenshots)
         features["app-cleaner"] = appCleaner
+        store("phone", phone)
 
         return SettingsFilePayload(enabled: enabled, features: features)
     }
 
     // MARK: Enabled features
 
-    /// Maps both v2 kebab-case plugin IDs and v1 camelCase FeatureIDs to the 14 rebuilt FeatureIDs.
-    /// Retired features (notes, phone, scripts, documents, onboarding, agent, plugins, snippets, shelf, quickActions)
+    /// Maps both v2 kebab-case plugin IDs and v1 camelCase FeatureIDs to the 15 rebuilt FeatureIDs.
+    /// Retired features (notes, scripts, documents, onboarding, agent, plugins, snippets, shelf, quickActions)
     /// are intentionally omitted.
     private static let legacyFeatureIDMap: [String: String] = [
         "writing": "writing",
@@ -219,6 +306,7 @@ enum LegacySettingsImporter {
         "screenshots": "screenshots",
         "app-cleaner": "app-cleaner",
         "cleaner": "app-cleaner",
+        "phone": "phone",
     ]
 
     private static func importEnabled(
@@ -250,6 +338,7 @@ enum LegacySettingsImporter {
             result["hidden-bar"] = toolkitEnabled["menuBar"]?.boolValue ?? false
             result["screenshots"] = toolkitEnabled["screenshots"]?.boolValue ?? false
             result["app-cleaner"] = toolkitEnabled["cleaner"]?.boolValue ?? false
+            result["phone"] = toolkitEnabled["phone"]?.boolValue ?? false
 
             // Also honor `disabledFeatures` if an older config.json carried it.
             if let disabled = preferences["disabledFeatures"]?.arrayValue {
@@ -734,7 +823,7 @@ enum LegacySettingsImporter {
             settings.model = resolveSpeechModel(from: primaryRule, providersByID: providersByID)
         }
 
-        if let modeRaw = action?["recordingMode"]?.stringValue ?? workflows?["recordingMode"]?.stringValue,
+        if let modeRaw = action?["recordingMode"]?.stringValue ?? tomlDict?["recording-mode"]?.stringValue ?? workflows?["recordingMode"]?.stringValue,
            let mode = DictationSettings.RecordingMode(rawValue: modeRaw) {
             settings.recordingMode = mode
         }
@@ -1344,6 +1433,18 @@ enum LegacySettingsImporter {
             ?? toolkit?["cleaner"]?.objectValue?["possibleMatches"]?.boolValue
             ?? false
         return .object(["possibleMatches": .bool(possible)])
+    }
+
+    // MARK: Phone
+
+    private static func importPhone(
+        toml: [String: TOMLValue],
+        toolkit: [String: JSONValue]?
+    ) -> PhoneSettings {
+        let autoSend = toml["phone"]?.tableValue?["auto-send"]?.boolValue
+            ?? toolkit?["phoneAutoSend"]?.boolValue
+            ?? true
+        return PhoneSettings(autoSend: autoSend)
     }
 
     // MARK: Shortcut & Hotkey conversion

@@ -43,7 +43,7 @@ let services = ["FrogInput", "FrogAccessibility", "FrogWindows", "FrogPasteboard
 let features = ["WritingFeature", "ExplainFeature", "DictationFeature", "CommandBarFeature", "ShortcutsFeature",
                 "ClipboardFeature", "WindowSwitcherFeature", "WindowManagementFeature",
                 "SystemMonitorFeature", "LLMUsageFeature", "StayAwakeFeature", "HiddenBarFeature",
-                "ScreenshotsFeature", "AppCleanerFeature"]
+                "ScreenshotsFeature", "AppCleanerFeature", "PhoneFeature"]
 
 let package = Package(
     name: "Frog",
@@ -102,6 +102,7 @@ let package = Package(
         feature("HiddenBarFeature", ["FrogMenuBar", "FrogAccessibility", "FrogInput"]),
         feature("ScreenshotsFeature", ["FrogCapture", "FrogPasteboard"]),
         feature("AppCleanerFeature", ["FrogApps"]),
+        feature("PhoneFeature", ["FrogPasteboard"]),
 
         // The composition root: builds the services, registers the features, owns the settings window.
         .executableTarget(

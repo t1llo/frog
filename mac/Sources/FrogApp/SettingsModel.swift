@@ -130,6 +130,7 @@ enum FeatureTints {
         case "hidden-bar": .blue
         case "screenshots": .teal
         case "app-cleaner": .red
+        case "phone": .green
         default: .gray
         }
     }

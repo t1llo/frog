@@ -458,8 +458,8 @@ struct LegacySettingsImporterTests {
         // Load through the real SettingsStore and verify every feature's actual Codable Settings struct!
         let store = SettingsStore(persistence: FileSettingsPersistence(url: settingsURL))
 
-        // Enabled map: 14 rebuilt features only, retired ones dropped.
-        #expect(store.enabled.count == 14)
+        // Enabled map: 15 rebuilt features only, retired ones dropped.
+        #expect(store.enabled.count == 15)
         #expect(store.enabled["writing"] == true)
         #expect(store.enabled["explain"] == true)
         #expect(store.enabled["dictation"] == true)
@@ -474,9 +474,10 @@ struct LegacySettingsImporterTests {
         #expect(store.enabled["hidden-bar"] == true)
         #expect(store.enabled["screenshots"] == true)
         #expect(store.enabled["app-cleaner"] == false)
-        for retired in ["notes", "phone", "scripts", "documents", "onboarding", "agent", "plugins"] {
+        for retired in ["notes", "scripts", "documents", "onboarding", "agent", "plugins"] {
             #expect(store.enabled[FeatureID(rawValue: retired)] == nil)
         }
+        #expect(store.enabled["phone"] == true)
 
         // Appearance
         let appearance = store.box(for: Appearance.id, Appearance.self).value

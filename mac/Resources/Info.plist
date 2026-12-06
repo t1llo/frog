@@ -40,6 +40,10 @@
     <key>NSSpeechRecognitionUsageDescription</key><string>Frog uses the speech recognition built into macOS to turn your dictation into text.</string>
     <!-- Writing, Explain and the window switcher; the system shows this in Privacy &amp; Security > Accessibility. -->
     <key>NSAccessibilityUsageDescription</key><string>Frog reads and replaces the text you select for Writing and Explain, pastes dictation and clipboard history, and lists, switches and arranges your windows.</string>
+    <!-- Phone companion over Wi-Fi (Bonjour) and Bluetooth LE. -->
+    <key>NSBluetoothAlwaysUsageDescription</key><string>Frog connects to your paired Android phone over Bluetooth when Phone is on, to share the clipboard and files.</string>
+    <key>NSLocalNetworkUsageDescription</key><string>Frog lets your paired Android phone find and reach this Mac on your Wi-Fi when Phone is on, to share the clipboard and files.</string>
+    <key>NSBonjourServices</key><array><string>_frogcompanion._tcp</string></array>
     <!-- App cleaner. -->
     <key>NSAppleEventsUsageDescription</key><string>Frog asks Finder to move apps and their leftovers to the Trash when you remove them. Finder asks for your password; Frog never sees it.</string>
     <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Tillo Beffa</string>

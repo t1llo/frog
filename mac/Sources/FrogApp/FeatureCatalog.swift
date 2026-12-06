@@ -13,6 +13,7 @@ import StayAwakeFeature
 import HiddenBarFeature
 import ScreenshotsFeature
 import AppCleanerFeature
+import PhoneFeature
 
 /// Every feature in this build, in sidebar order within each group.
 @MainActor
@@ -22,6 +23,6 @@ enum FeatureCatalog {
         CommandBarFeature.self, ShortcutsFeature.self, ClipboardFeature.self,
         WindowSwitcherFeature.self, WindowManagementFeature.self,
         SystemMonitorFeature.self, LLMUsageFeature.self, StayAwakeFeature.self, HiddenBarFeature.self,
-        ScreenshotsFeature.self, AppCleanerFeature.self,
+        ScreenshotsFeature.self, AppCleanerFeature.self, PhoneFeature.self,
     ]
 }
