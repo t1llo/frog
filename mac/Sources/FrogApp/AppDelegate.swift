@@ -4,6 +4,7 @@ import FrogCore
 import FrogIntelligence
 import FrogKit
 import FrogPower
+import FrogStorage
 
 /// App-level flags persisted in `settings.json` under `"app"`.
 struct FrogAppState: FeatureSettings {
@@ -104,6 +105,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Perf.event("menu bar item shown")
         log.info("Menu bar item after \(Int(launch)) ms")
 
+        _ = LegacySettingsImporter.importIfNeeded(
+            from: LegacySettingsImporter.legacySupportDirectory,
+            to: FileSettingsPersistence.standard().url
+        )
+
         let environment = AppEnvironment()
         self.environment = environment
         environment.connectShortcutDirectory()
@@ -121,7 +127,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         NSApp.mainMenu = MainMenu.build(target: self)
         runChromiumReset(using: environment)
+        importLegacyRunHistoryIfNeeded(using: environment)
         Task { await environment.features.startEnabled() }
+    }
+
+    private func importLegacyRunHistoryIfNeeded(using environment: AppEnvironment) {
+        let legacyDirectory = LegacySettingsImporter.legacySupportDirectory
+        let historyURL = legacyDirectory.appendingPathComponent(LegacyImporter.runHistoryFileName)
+        guard FileManager.default.fileExists(atPath: historyURL.path),
+              let storage = environment.services.resolveIfPresent(StorageProvider.self) else {
+            return
+        }
+        Task.detached(priority: .utility) {
+            _ = try? await LegacyImporter(database: try await storage.database()).importRunHistory(from: legacyDirectory)
+        }
     }
 
     private func runChromiumReset(using environment: AppEnvironment) {
