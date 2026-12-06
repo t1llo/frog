@@ -90,6 +90,9 @@ struct PendingReply: @unchecked Sendable {
     func send(_ reply: InferenceReply) { message.reply(reply) }
 }
 
+/// Serial queue handed to `XPCReceivedMessage.handoffReply(to:)`; replies are dispatched asynchronously from Swift tasks.
+let replyQueue = DispatchQueue(label: "xyz.beffa.frog.inference.reply", qos: .userInitiated, attributes: .concurrent)
+
 do {
     // TODO(switch-over): add `requirement: .isFromSameTeam()` once release builds are Developer ID signed; an ad-hoc
     // signed build has no team, and an embedded XPC service is only reachable from its own app anyway.
@@ -97,7 +100,6 @@ do {
         sessions.opened()
         return request.accept(incomingMessageHandler: { (message: XPCReceivedMessage) -> (any Encodable)? in
             idle.touch()
-            let pending = PendingReply(message: message)
             let decoded: InferenceRequest
             do {
                 decoded = try message.decode(as: InferenceRequest.self)
@@ -105,12 +107,14 @@ do {
                 return InferenceReply(error: "FrogInference could not read the request. Update Frog.")
             }
             idle.beginMessage()
-            // Model work takes seconds: answer from a task, so the session keeps taking messages (polls, cancels).
-            Task {
-                defer { idle.endMessage() }
-                pending.send(await responder.reply(to: decoded))
+            let pending = PendingReply(message: message)
+            // Hand off the reply so sync and async XPC messages stay open while model work runs on Swift concurrency.
+            return message.handoffReply(to: replyQueue) {
+                Task {
+                    defer { idle.endMessage() }
+                    pending.send(await responder.reply(to: decoded))
+                }
             }
-            return nil
         }, cancellationHandler: { _ in sessions.closed() })
     }
     log.info("Listening as \(name)")

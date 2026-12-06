@@ -45,4 +45,8 @@ final class XPCInferenceTransport: InferenceTransport {
         }
         if wasConnected { session.cancel(reason: "Frog closed the connection") }
     }
+
+    deinit {
+        close()
+    }
 }

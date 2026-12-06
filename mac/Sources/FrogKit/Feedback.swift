@@ -146,6 +146,7 @@ extension FrogEmptyState where Actions == EmptyView {
 public struct FrogSpinner: View {
     var size: ControlSize
     var label: String
+    @Environment(PanelPresentation.self) private var presentation: PanelPresentation?
     private static let rate = 10.0
     private static let spokes = 8
 
@@ -161,7 +162,7 @@ public struct FrogSpinner: View {
     }
 
     public var body: some View {
-        TimelineView(.periodic(from: .now, by: 1 / Self.rate)) { context in
+        TimelineView(.animation(minimumInterval: 1 / Self.rate, paused: !(presentation?.isPresented ?? true))) { context in
             let step = Int(context.date.timeIntervalSinceReferenceDate * Self.rate) % Self.spokes
             ZStack {
                 ForEach(0..<Self.spokes, id: \.self) { index in

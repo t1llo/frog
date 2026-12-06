@@ -186,11 +186,13 @@ final class TokenModel {
     func setShown(_ shown: Bool) {
         guard shown != self.shown else { return }
         self.shown = shown
-        guard shown, readingOlder else { return }
-        for task in [scanTask, aggregationTask].compactMap({ $0 }) {
-            Task(priority: .userInitiated) { await task.value }
+        guard shown else { return }
+        if readingOlder {
+            for task in [scanTask, aggregationTask].compactMap({ $0 }) {
+                Task(priority: .userInitiated) { await task.value }
+            }
         }
-        refresh(forceLocal: true)
+        refresh(forceLocal: readingOlder)
     }
 
     private var workPriority: TaskPriority { shown && readingOlder ? .userInitiated : .utility }
@@ -217,10 +219,12 @@ final class TokenModel {
     }
 
     /// Reads the logs again unless that happened less than a minute ago; `forceLocal` reads them now. The ChatGPT
-    /// limits follow their own schedule.
+    /// limits follow their own schedule. Local log scanning runs only while the popup or page is visible (or forced)
+    /// so idle CPU stays near zero when only the menu bar limits readout is shown.
     func refresh(forceLocal: Bool = false) {
         guard active else { return }
         if live != nil { fetchLive() }
+        guard shown || forceLocal else { return }
         if scanning { pendingScan = pendingScan || forceLocal; return }
         guard forceLocal || scheduleClock() >= nextScanAt else { return }
         scanning = true

@@ -28,6 +28,7 @@ guard CommandLine.arguments.count == 2 else { fail("usage: probe <service name>"
 let name = CommandLine.arguments[1]
 do {
     let session = try XPCSession(xpcService: name)
+    defer { session.cancel(reason: "probe done") }
     let clock = ContinuousClock()
     func ms(_ duration: Duration) -> Double {
         Double(duration.components.seconds) * 1000 + Double(duration.components.attoseconds) / 1e15
@@ -39,7 +40,6 @@ do {
     let _: InferenceReply = try session.sendSync(InferenceRequest(command: "ping"))
     let ping = ms(clock.now - start)
     let reply: InferenceReply = try session.sendSync(InferenceRequest(command: "status"))
-    session.cancel(reason: "probe done")
     guard first.error == nil, let status = reply.status else { fail(first.error ?? reply.error ?? "no status") }
     let result: [String: Any] = ["ok": true, "firstPingMs": firstPing, "pingMs": ping,
                                  "footprint": status.memoryFootprint, "pid": status.processID, "version": status.version]

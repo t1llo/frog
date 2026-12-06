@@ -311,6 +311,7 @@ import Testing
         let failing = TokenModel(openLog: { throw CocoaError(.fileReadCorruptFile) }, folders: .fixture(root),
                                  claudeDirectory: root.appendingPathComponent("claude"), scanPersistence: ScanStateMemory(),
                                  live: nil, clock: { clock.now })
+        failing.setShown(true)
         failing.start()
         await failing.settle()
         #expect(failing.storageError == "The usage log could not be opened.")
@@ -327,6 +328,7 @@ import Testing
 
         let model = TokenModel(openLog: { try await storage.usage() }, folders: .fixture(root),
                                claudeDirectory: claudeDir, scanPersistence: ScanStateMemory(), live: nil, clock: { clock.now })
+        model.setShown(true)
         model.start()
         defer { model.stop() }
         await model.settle()
@@ -485,6 +487,7 @@ import Testing
         let storage = StorageProvider.inMemory()
         let model = TokenModel(openLog: { try await storage.usage() }, folders: .fixture(root),
                                claudeDirectory: claudeDir, scanPersistence: ScanStateMemory(), live: nil, scanSlice: 0)
+        model.setShown(true)
         model.start()
         defer { model.stop() }
         await model.settle()
