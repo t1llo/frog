@@ -255,7 +255,10 @@ import Testing
         model.attach(fixture.organizer)
 
         model.setPageVisible(true)
-        try await Task.sleep(for: .milliseconds(30))
+        let deadline = ContinuousClock.now + .seconds(2)
+        while model.liveElements == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
         #expect(model.liveElements != nil, "Showing the page starts refreshing the preview")
         fixture.time = 20; fixture.organizer.tick()
         #expect(fixture.organizer.isExpanded, "Auto-hide waits while the settings page is visible")

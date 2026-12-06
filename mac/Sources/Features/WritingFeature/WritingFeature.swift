@@ -76,33 +76,19 @@ public final class WritingFeature: Feature {
         guard !running else { return }
         running = true
 
-        let bubblePanel = makeBubble()
         let indicatorPanel = makeIndicator()
-        bubble = bubblePanel
         indicator = indicatorPanel
-        model.bubble = bubblePanel
         model.indicator = indicatorPanel
         model.onDismissBubble = { [weak self] in self?.dismissBubble() }
 
-        bubblePanel.onSelect = { [weak self] ruleID in
-            self?.runFromBubble(ruleID)
-        }
-        bubblePanel.onDismiss = { [weak self] in
-            self?.clearBubbleEscape()
-            self?.model.currentBubbleSelection = nil
-        }
-        bubblePanel.onEditRules = { [weak self, context] in
-            self?.dismissBubble()
-            context.showOwnPage()
-        }
         indicatorPanel.onShowDetails = { [context] in
             context.showOwnPage()
         }
 
-        prewarming = Task { [weak bubblePanel, weak indicatorPanel] in
+        prewarming = Task { [weak self, weak indicatorPanel] in
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled else { return }
-            bubblePanel?.prewarm()
+            self?.bubble?.prewarm()
             indicatorPanel?.prewarm()
         }
 
@@ -159,8 +145,38 @@ public final class WritingFeature: Feature {
         }
         if bubbleChanged {
             appliedBubble = value.bubble
+            if value.bubble.enabled {
+                ensureBubblePanel()
+            } else {
+                tearDownBubblePanel()
+            }
             syncBubbleWatcher(value.bubble)
         }
+    }
+
+    private func ensureBubblePanel() {
+        guard bubble == nil else { return }
+        let bubblePanel = makeBubble()
+        bubble = bubblePanel
+        model.bubble = bubblePanel
+        bubblePanel.onSelect = { [weak self] ruleID in
+            self?.runFromBubble(ruleID)
+        }
+        bubblePanel.onDismiss = { [weak self] in
+            self?.clearBubbleEscape()
+            self?.model.currentBubbleSelection = nil
+        }
+        bubblePanel.onEditRules = { [weak self, context] in
+            self?.dismissBubble()
+            context.showOwnPage()
+        }
+    }
+
+    private func tearDownBubblePanel() {
+        dismissBubble()
+        bubble?.tearDown()
+        bubble = nil
+        model.bubble = nil
     }
 
     private func syncActionsAndShortcuts(_ value: WritingSettings) {

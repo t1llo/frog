@@ -370,25 +370,25 @@ private actor StubAccessibilityService: AccessibilityService {
         let source = AXWindowSource(accessibility: ax)
         await source.watch(pid: 42)
 
-        // First consumer iterates, then stops (cancels).
+        // First consumer iterates, then stops (cancels). Create the stream before emitting so it is subscribed.
+        let firstStream = source.events
         let firstTask = Task {
-            for await _ in source.events { break }
+            for await _ in firstStream { break }
         }
         await ax.emit(AXEvent(notification: .applicationHidden, element: ax.application(42), pid: 42), to: 1)
         await firstTask.value
 
         // Second consumer after first stopped gets a fresh live stream.
         let received = Mutex<[pid_t]>([])
+        let secondStream = source.events
         let secondTask = Task {
-            for await event in source.events {
+            for await event in secondStream {
                 if case .appShown(let pid) = event {
                     received.withLock { $0.append(pid) }
                     break
                 }
             }
         }
-        // Yield briefly so second subscriber registers before emit.
-        try? await Task.sleep(for: .milliseconds(10))
         await ax.emit(AXEvent(notification: .applicationShown, element: ax.application(42), pid: 42), to: 1)
         await secondTask.value
         #expect(received.withLock { $0 } == [42])

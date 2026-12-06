@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import FrogPasteboard
 @testable import FrogSelection
+import Synchronization
 import Testing
 
 /// Capture: Accessibility first, then Copy with the clipboard put back.
@@ -240,13 +241,27 @@ import Testing
 
     @Test func aLateChangeAfterThePersonTypedIsTheirs() async throws {
         clipboard.answer = .text("late", after: 80)
-        let copier = copier()
+        // Fire user typing deterministically on tick 65 (after the 60 copy polls, before the late write at tick 80).
+        let ticks = Mutex(0)
+        let clipboard = clipboard
+        let system = system
+        let copier = SelectionCopier(clipboard: clipboard, system: system,
+                                     sleep: { _ in
+                                         let count = ticks.withLock { value -> Int in
+                                             value += 1
+                                             return value
+                                         }
+                                         if count == 65 { system.typeSomething() }
+                                         clipboard.tick()
+                                     })
         #expect(await copy(copier) == .failure(.nothingCopied))
-        system.typeSomething()
         let watch = try #require(await copier.pendingLateCopyWatch)
         #expect(await watch.value == false)
         // Advance the fake clock so the scheduled write lands after the watch stopped early on user input.
-        for _ in 0..<20 { clipboard.tick() }
+        while clipboard.text() != "late" && ticks.withLock({ $0 }) < 100 {
+            ticks.withLock { $0 += 1 }
+            clipboard.tick()
+        }
         #expect(clipboard.text() == "late")
         #expect(clipboard.historyPaused == clipboard.historyResumed)
     }

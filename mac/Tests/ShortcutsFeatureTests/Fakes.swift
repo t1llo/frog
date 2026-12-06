@@ -147,8 +147,8 @@ final class Recorder {
     private(set) var runs: [ActionInput.Source] = []
     func action(_ id: ActionID, title: String = "Open history", surfaces: Set<ActionSurface> = [.commandBar, .shortcut],
                 defaultShortcut: KeyCombo? = nil, fails: Bool = false) -> Action {
-        Action(id: id, title: title, symbol: "doc.on.clipboard", surfaces: surfaces, defaultShortcut: defaultShortcut) { [weak self] input in
-            self?.runs.append(input.source)
+        Action(id: id, title: title, symbol: "doc.on.clipboard", surfaces: surfaces, defaultShortcut: defaultShortcut) { input in
+            self.runs.append(input.source)
             if fails { throw TestFailure.boom }
         }
     }
