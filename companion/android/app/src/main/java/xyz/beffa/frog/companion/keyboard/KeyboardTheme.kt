@@ -1,0 +1,126 @@
+package xyz.beffa.frog.companion.keyboard
+
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+
+/** Frog's keyboard colors (docs/design.md tokens, light and dark) and sizes in pixels. */
+class KeyboardTheme(context: Context) {
+    val dark = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+    private val density = context.resources.displayMetrics.density
+    private val scaled = context.resources.displayMetrics.scaledDensity
+
+    fun dp(v: Float) = v * density
+    fun sp(v: Float) = v * scaled
+
+    val background = if (dark) 0xFF141516.toInt() else 0xFFECEEF1.toInt()
+    val key = if (dark) 0xFF2B2D31.toInt() else 0xFFFFFFFF.toInt()
+    val specialKey = if (dark) 0xFF1F2124.toInt() else 0xFFD5D9DF.toInt()
+    val pressedKey = if (dark) 0xFF3D4046.toInt() else 0xFFC4C9D1.toInt()
+    val ink = if (dark) 0xFFECECEE.toInt() else 0xFF23252A.toInt()
+    val muted = if (dark) 0xFF9A9DA3.toInt() else 0xFF6B6F76.toInt()
+    val separator = if (dark) 0x26FFFFFF else 0x17000000
+    /** Frog green, the app icon's tile: the Enter key and selections. */
+    val accent = 0xFF5E8F5F.toInt()
+    val onAccent = 0xFFFFFFFF.toInt()
+    val good = if (dark) 0xFF4CC38A.toInt() else 0xFF2B8A57.toInt()
+    val warning = if (dark) 0xFFE0A84A.toInt() else 0xFFB7791F.toInt()
+    val popup = if (dark) 0xFF34373C.toInt() else 0xFFFFFFFF.toInt()
+
+    val rowHeight = dp(54f)
+    val stripHeight = dp(46f)
+    val gapX = dp(3f)
+    val gapY = dp(5f)
+    val radius = dp(7f)
+}
+
+/** Keyboard glyphs drawn as strokes in a 24-unit box, so they stay sharp at every size and theme. */
+object Icons {
+    enum class Kind { SHIFT, SHIFT_ON, SHIFT_LOCKED, DELETE, ENTER, SEARCH, SEND, NEXT, DONE, CLIPBOARD, GEAR, BACK }
+
+    private val path = Path()
+
+    fun draw(canvas: Canvas, kind: Kind, cx: Float, cy: Float, size: Float, color: Int, paint: Paint) {
+        val s = size / 24f
+        canvas.save()
+        canvas.translate(cx - size / 2, cy - size / 2)
+        canvas.scale(s, s)
+        paint.color = color
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1.8f
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.strokeJoin = Paint.Join.ROUND
+        path.reset()
+        when (kind) {
+            Kind.SHIFT, Kind.SHIFT_ON, Kind.SHIFT_LOCKED -> {
+                path.moveTo(12f, 4f); path.lineTo(20f, 12.5f); path.lineTo(15.5f, 12.5f); path.lineTo(15.5f, 18f)
+                path.lineTo(8.5f, 18f); path.lineTo(8.5f, 12.5f); path.lineTo(4f, 12.5f); path.close()
+                if (kind != Kind.SHIFT) paint.style = Paint.Style.FILL_AND_STROKE
+                canvas.drawPath(path, paint)
+                if (kind == Kind.SHIFT_LOCKED) {
+                    paint.style = Paint.Style.STROKE
+                    canvas.drawLine(8.5f, 21f, 15.5f, 21f, paint)
+                }
+            }
+            Kind.DELETE -> {
+                path.moveTo(8f, 5.5f); path.lineTo(20.5f, 5.5f); path.lineTo(20.5f, 18.5f); path.lineTo(8f, 18.5f)
+                path.lineTo(2.5f, 12f); path.close()
+                canvas.drawPath(path, paint)
+                canvas.drawLine(11f, 9f, 17f, 15f, paint)
+                canvas.drawLine(17f, 9f, 11f, 15f, paint)
+            }
+            Kind.ENTER -> {
+                path.moveTo(19f, 5f); path.lineTo(19f, 13f); path.lineTo(5f, 13f)
+                path.moveTo(9f, 9f); path.lineTo(5f, 13f); path.lineTo(9f, 17f)
+                canvas.drawPath(path, paint)
+            }
+            Kind.SEARCH -> {
+                canvas.drawCircle(10.5f, 10.5f, 5.5f, paint)
+                canvas.drawLine(14.5f, 14.5f, 19.5f, 19.5f, paint)
+            }
+            Kind.SEND -> {
+                path.moveTo(4f, 5f); path.lineTo(20f, 12f); path.lineTo(4f, 19f); path.lineTo(6.5f, 12f); path.close()
+                path.moveTo(6.5f, 12f); path.lineTo(12f, 12f)
+                canvas.drawPath(path, paint)
+            }
+            Kind.NEXT, Kind.BACK -> {
+                if (kind == Kind.BACK) canvas.scale(-1f, 1f, 12f, 12f)
+                path.moveTo(5f, 12f); path.lineTo(19f, 12f)
+                path.moveTo(13f, 6f); path.lineTo(19f, 12f); path.lineTo(13f, 18f)
+                canvas.drawPath(path, paint)
+            }
+            Kind.DONE -> {
+                path.moveTo(5f, 12.5f); path.lineTo(10f, 17.5f); path.lineTo(19.5f, 7f)
+                canvas.drawPath(path, paint)
+            }
+            Kind.CLIPBOARD -> {
+                canvas.drawRoundRect(RectF(5.5f, 5f, 18.5f, 21f), 2f, 2f, paint)
+                canvas.drawRoundRect(RectF(9f, 3f, 15f, 7f), 1.2f, 1.2f, paint)
+                canvas.drawLine(9f, 12f, 15f, 12f, paint)
+                canvas.drawLine(9f, 16f, 13f, 16f, paint)
+            }
+            Kind.GEAR -> {
+                // A cog: eight square teeth around a ring, with a hole.
+                paint.style = Paint.Style.FILL
+                path.fillType = Path.FillType.EVEN_ODD
+                val teeth = 8
+                for (i in 0 until teeth * 4) {
+                    val a = Math.toRadians(i * 360.0 / (teeth * 4) - 90 + 360.0 / (teeth * 8))
+                    val r = if ((i / 2) % 2 == 0) 10f else 7.6f
+                    val x = 12f + r * Math.cos(a).toFloat()
+                    val y = 12f + r * Math.sin(a).toFloat()
+                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                path.close()
+                path.addCircle(12f, 12f, 3.2f, Path.Direction.CW)
+                canvas.drawPath(path, paint)
+                path.fillType = Path.FillType.WINDING
+            }
+        }
+        canvas.restore()
+        paint.style = Paint.Style.FILL
+    }
+}

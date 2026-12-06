@@ -3,17 +3,27 @@
 Frog Companion is the Android side of Frog's **Phone** feature. It keeps one Android phone and Frog on your Mac in sync:
 
 - What you copy on the Mac lands on the phone's clipboard. Files are saved to Downloads.
-- What you copy on the phone lands on the Mac's clipboard, including codes you tap in an authenticator app, once **Automatic copy** is on.
+- What you copy on the phone lands on the Mac's clipboard on its own while **Frog Keyboard** is your keyboard, including codes you tap in an authenticator app. Without it, **Automatic copy** does the same through an accessibility service.
 - Shared text, photos and files go to the Mac from the share sheet; the notification, a Quick Settings tile and the launcher shortcut send the clipboard with one tap.
 - The history keeps recent clips in both directions; tap one to copy it again.
 
+### Frog Keyboard
+
+Android 10+ lets only the app on screen and the keyboard in use read the clipboard. So Frog Companion includes a full keyboard, and while it is the keyboard in use it sees every copy, in every app, and sends it to the Mac. Nothing flashes on screen and no accessibility access is needed.
+
+- Typing: QWERTY with digits and accents on long-press, two symbol pages, number pad for number and phone fields, `@` and `/` keys in email and URL fields, an Enter key that follows the field (Search, Send, Next, Done), two-thumb rollover, slide on the space bar to move the cursor, hold delete to delete words, double-tap Shift for caps lock, optional number row.
+- Suggestions and auto-correction come from Android's spell checker (the system language) plus words you type often, which stay on the phone. Delete right after an auto-correction to undo it; tap the word you typed in the strip to keep it from then on.
+- The strip shows the newest clip, from the Mac or copied here, for a few minutes: one tap pastes it. The clipboard button lists recent clips from both sides.
+- Clips an app marks sensitive (password managers) stay on the phone, except short numeric one-time codes.
+- Long-press the space bar to switch keyboards. Settings → Frog Keyboard has its switches.
+
+Turn it on from the card in the app: **Turn on Frog Keyboard** (Android's keyboard list), then **Switch to Frog Keyboard**. Not there yet: swipe typing, voice typing, emoji and next-word prediction.
+
 ### Automatic copy
 
-Android 10+ lets only the app on screen, or the keyboard, read the clipboard. Automatic copy is an accessibility service that notices *that* you copied something: a Copy button or menu item, a "Copied" message, or the clipboard preview Android 13+ shows after every copy. It then opens an invisible window for a fraction of a second, reads the clip while that window has focus, and sends it. It doesn't read anything else on screen and keeps nothing.
+For people who keep another keyboard. Automatic copy is an accessibility service that notices *that* you copied something: a Copy button or menu item, a "Copied" message, or the clipboard preview Android 13+ shows after every copy. It then opens an invisible window for a fraction of a second, reads the clip while that window has focus, and sends it. It doesn't read anything else on screen and keeps nothing. It stays out of the way while Frog Keyboard is in use.
 
-Turn it on from the card in the app, or Settings → Accessibility → Frog Companion. On Android 13+ an app installed outside the Play Store needs one extra step first: App info → ⋮ → **Allow restricted settings**.
-
-Gboard has no add-on API, so a keyboard extension isn't possible. Automatic copy covers the same ground for every keyboard.
+Turn it on from Settings in the app, or Settings → Accessibility → Frog Companion. On Android 13+ an app installed outside the Play Store needs one extra step first: App info → ⋮ → **Allow restricted settings**.
 
 Once paired, the app reconnects on its own: it tries the Mac's last addresses, then Bonjour, then Bluetooth LE, retries at most every 15 seconds, and connects within moments when Wi-Fi comes back or the Mac's Bonjour service appears.
 
@@ -69,6 +79,7 @@ app/src/main/java/xyz/beffa/frog/companion/
   transport/  TCP, Bluetooth LE GATT pipe, NSD discovery, the session
   service/    foreground service, connection controller, notifications
   clipboard/  reading and writing the clipboard, share target, tile, sender activity
+  keyboard/   Frog Keyboard: input method service, key view, strip, clip panel, text rules, clip sync
   data/       pairing store (secret wrapped by an Android Keystore key), history
   ui/         Compose screens and Frog's design tokens (Theme.kt)
 app/src/test/ protocol tests, including the cross-platform vector

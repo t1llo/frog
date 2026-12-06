@@ -106,7 +106,7 @@ fun RestrictedSettingsHint(onOpenAppInfo: () -> Unit, modifier: Modifier = Modif
 @Composable
 fun AutoCopySection(state: AutoCopyState, onOpenSettings: () -> Unit, onOpenAppInfo: () -> Unit) {
     val frog = frogColors
-    FrogSection("Automatic copy") {
+    FrogSection("Automatic copy", footer = "For when you keep another keyboard. Not needed with Frog Keyboard.") {
         row {
             FrogSwitchRow(
                 title = "Send copies to your Mac",

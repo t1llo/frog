@@ -33,6 +33,8 @@ fun SettingsScreen(controller: CompanionController, status: CompanionStatus, onB
         status = status,
         deviceName = controller.deviceName(),
         autoCopy = rememberAutoCopyState(),
+        keyboard = rememberKeyboardState(),
+        onKeyboardNext = { keyboardNextStep(context, it) },
         backgroundReady = rememberBackgroundReady(),
         onBack = onBack,
         onUnpair = { confirmUnpair = true },
@@ -73,6 +75,8 @@ fun SettingsContent(
     onOpenBatterySettings: () -> Unit,
     onAddTile: () -> Unit,
     showAddTile: Boolean = canRequestTile,
+    keyboard: KeyboardState = KeyboardState(enabled = false, selected = false),
+    onKeyboardNext: (KeyboardState) -> Unit = {},
 ) {
     val frog = frogColors
     FrogScreen(title = "Settings", navigation = { FrogBackButton(onBack) }) { padding ->
@@ -99,6 +103,7 @@ fun SettingsContent(
                     }
                 }
             }
+            item { KeyboardSection(keyboard) { onKeyboardNext(keyboard) } }
             item { AutoCopySection(autoCopy, onOpenAutoCopy, onOpenAppInfo) }
             item {
                 FrogSection("Background") {

@@ -143,6 +143,7 @@ fun HomeScreen(controller: CompanionController, status: CompanionStatus, onOpenS
         openedAt = openedAt,
         copiedId = copied,
         autoCopy = rememberAutoCopyState(),
+        keyboard = rememberKeyboardState(),
         onSend = {
             // The app has window focus here, so it may read the clipboard directly.
             val snapshot = runCatching { ContentReader.primaryClip(context) }.getOrNull()
@@ -171,6 +172,7 @@ fun HomeScreen(controller: CompanionController, status: CompanionStatus, onOpenS
         onOpenBatterySettings = { openBatterySettings(context) },
         onOpenAutoCopy = { openAutoCopySettings(context) },
         onOpenAppInfo = { openAutoCopyAppInfo(context) },
+        onKeyboardNext = { state -> keyboardNextStep(context, state) },
     )
 }
 
@@ -202,6 +204,8 @@ fun HomeContent(
     onOpenAppInfo: () -> Unit,
     copiedId: String? = null,
     showAddTile: Boolean = canRequestTile,
+    keyboard: KeyboardState = KeyboardState(enabled = false, selected = false),
+    onKeyboardNext: (KeyboardState) -> Unit = {},
 ) {
     val frog = frogColors
     var filter by rememberSaveable { mutableStateOf(HistoryFilter.ALL) }
@@ -233,13 +237,13 @@ fun HomeContent(
             item(key = "background") {
                 BackgroundAccess(backgroundReady, onOpenBatterySettings, Modifier.padding(top = 12.dp))
             }
-            if (!autoCopy.on) {
-                item(key = "autocopy") {
-                    AutoCopyCard(autoCopy, onOpenAutoCopy, onOpenAppInfo, Modifier.padding(top = 12.dp))
+            if (!keyboard.selected && !autoCopy.on) {
+                item(key = "keyboard") {
+                    KeyboardCard(keyboard, { onKeyboardNext(keyboard) }, onOpenAutoCopy, Modifier.padding(top = 12.dp))
                 }
             }
             item(key = "how") {
-                HowToSend(autoCopy.on, showAddTile, onAddTile, Modifier.padding(top = FrogSize.sectionSpacing))
+                HowToSend(autoCopy.on || keyboard.selected, showAddTile, onAddTile, Modifier.padding(top = FrogSize.sectionSpacing))
             }
             item(key = "recent-title") { RecentHeader(history.size, Modifier.padding(top = FrogSize.sectionSpacing)) }
             if (history.isNotEmpty()) {
@@ -362,7 +366,7 @@ private fun HowToSend(autoCopyOn: Boolean, showAddTile: Boolean, onAddTile: () -
             FrogRow(
                 "Codes and links",
                 caption = if (autoCopyOn) {
-                    "Sent on their own while automatic copy is on."
+                    "Sent to your Mac the moment you copy them."
                 } else {
                     "The Send to Mac tile, or Send clipboard in the notification."
                 },

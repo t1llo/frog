@@ -121,7 +121,13 @@ private fun OnboardingContent(
             }
         }
         Spacer(Modifier.height(FrogSize.sectionSpacing))
-        AutoCopyCard(autoCopy, onOpenAutoCopy, onOpenAppInfo)
+        if (autoCopy.on) {
+            AutoCopyCard(autoCopy, onOpenAutoCopy, onOpenAppInfo)
+        } else {
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val keyboard = rememberKeyboardState()
+            KeyboardCard(keyboard, { keyboardNextStep(context, keyboard) }, onOpenAutoCopy)
+        }
     }
 }
 

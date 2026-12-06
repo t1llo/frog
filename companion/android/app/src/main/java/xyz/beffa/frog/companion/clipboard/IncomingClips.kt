@@ -7,6 +7,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import xyz.beffa.frog.companion.keyboard.ClipSync
 import xyz.beffa.frog.companion.protocol.ClipKind
 import xyz.beffa.frog.companion.protocol.Message
 import java.io.File
@@ -23,12 +24,12 @@ class IncomingClips(private val context: Context) {
     fun store(clip: Message.Clip): Stored = when (clip.kind) {
         ClipKind.TEXT -> {
             val text = clip.body.toString(Charsets.UTF_8)
-            clipboard()?.setPrimaryClip(ClipData.newPlainText("From Mac", text))
+            clipboard()?.setPrimaryClip(ClipData.newPlainText(ClipSync.FROM_MAC_LABEL, text))
             Stored.Text(text)
         }
         ClipKind.IMAGE -> {
             val uri = saveImage(clip.id, clip.mime, clip.body)
-            clipboard()?.setPrimaryClip(ClipData.newUri(context.contentResolver, "Image from Mac", uri))
+            clipboard()?.setPrimaryClip(ClipData.newUri(context.contentResolver, ClipSync.FROM_MAC_IMAGE_LABEL, uri))
             Stored.Image(uri)
         }
         ClipKind.FILE -> {

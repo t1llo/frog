@@ -106,6 +106,8 @@ class CopyWatcherService : AccessibilityService() {
         val now = SystemClock.elapsedRealtime()
         if (now - lastGrabAt < MIN_GAP_MS || now < AutoCopy.quietUntil) return
         if (!CompanionApp.controller(this).status.value.paired) return
+        // Frog Keyboard reads every copy itself, without the invisible window.
+        if (runCatching { xyz.beffa.frog.companion.keyboard.FrogKeyboard.isSelected(this) }.getOrDefault(false)) return
         lastGrabAt = now
         runCatching { startActivity(SendClipboardActivity.intent(this, automatic = true)) }
     }

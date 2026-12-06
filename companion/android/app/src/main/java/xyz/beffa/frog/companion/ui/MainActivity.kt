@@ -24,8 +24,21 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContent {
-            FrogTheme { CompanionRoot() }
+            FrogTheme { CompanionRoot(openSettings = intent?.getBooleanExtra(EXTRA_OPEN_SETTINGS, false) == true) }
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_OPEN_SETTINGS, false)) {
+            setContent { FrogTheme { CompanionRoot(openSettings = true) } }
+        }
+    }
+
+    companion object {
+        /** Set by Frog Keyboard's gear button and the system keyboard settings. */
+        const val EXTRA_OPEN_SETTINGS = "open_settings"
     }
 
     override fun onStart() {
@@ -38,12 +51,12 @@ class MainActivity : ComponentActivity() {
 private enum class Screen { ONBOARDING, PAIR, HOME, SETTINGS }
 
 @Composable
-private fun CompanionRoot() {
+private fun CompanionRoot(openSettings: Boolean = false) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val controller = remember { CompanionApp.controller(context) }
     val status by controller.status.collectAsStateWithLifecycle()
     var onboarded by remember { mutableStateOf(controller.store.onboardingDone) }
-    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(openSettings) }
     val reduced = LocalReducedMotion.current
 
     val screen = when {

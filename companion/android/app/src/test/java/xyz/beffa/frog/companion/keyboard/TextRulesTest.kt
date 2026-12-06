@@ -1,0 +1,94 @@
+package xyz.beffa.frog.companion.keyboard
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Locale
+
+class TextRulesTest {
+    private fun check(word: String, inDict: Boolean = false, typo: Boolean = true, recommended: Boolean = true, vararg s: String) =
+        TextRules.Check(word, inDict, typo, recommended, s.toList())
+
+    @Test fun wordBeforeStopsAtSpacesAndPunctuation() {
+        assertEquals("wor", TextRules.wordBefore("hello wor"))
+        assertEquals("", TextRules.wordBefore("hello "))
+        assertEquals("don't", TextRules.wordBefore("I don't"))
+        assertEquals("b", TextRules.wordBefore("a,b"))
+        assertEquals("", TextRules.wordBefore(""))
+    }
+
+    @Test fun matchCaseFollowsTheTypedWord() {
+        assertEquals("The", TextRules.matchCase("the", "Teh", Locale.ENGLISH))
+        assertEquals("THE", TextRules.matchCase("the", "TEH", Locale.ENGLISH))
+        assertEquals("the", TextRules.matchCase("the", "teh", Locale.ENGLISH))
+    }
+
+    @Test fun doubleSpaceAfterAWordOnly() {
+        assertTrue(TextRules.doubleSpaceMakesPeriod("hello "))
+        assertFalse(TextRules.doubleSpaceMakesPeriod("hello. "))
+        assertFalse(TextRules.doubleSpaceMakesPeriod(" "))
+        assertFalse(TextRules.doubleSpaceMakesPeriod("hello"))
+    }
+
+    @Test fun autocorrectsOnlyConfidentTypos() {
+        assertEquals("the", TextRules.autocorrection("teh", check("teh", s = arrayOf("the")), 0))
+        assertEquals("The", TextRules.autocorrection("Teh", check("Teh", s = arrayOf("the")), 0))
+        // In the dictionary, not recommended, learned, stale or a number: leave it.
+        assertNull(TextRules.autocorrection("teh", check("teh", inDict = true, s = arrayOf("the")), 0))
+        assertNull(TextRules.autocorrection("teh", check("teh", recommended = false, s = arrayOf("the")), 0))
+        assertNull(TextRules.autocorrection("teh", check("teh", s = arrayOf("the")), 2))
+        assertNull(TextRules.autocorrection("teh", check("te", s = arrayOf("the")), 0))
+        assertNull(TextRules.autocorrection("4u", check("4u", s = arrayOf("you")), 0))
+        assertNull(TextRules.autocorrection("teh", null, 0))
+    }
+
+    @Test fun stripKeepsTypedWordFirst() {
+        assertEquals(listOf("teh", "the", "tea"), TextRules.stripSuggestions("teh", check("teh", s = arrayOf("the", "tea")), emptyList()))
+        assertEquals(listOf("fr", "frog", ""), TextRules.stripSuggestions("fr", null, listOf("frog")))
+        assertEquals(emptyList<String>(), TextRules.stripSuggestions("", null, listOf("frog")))
+    }
+
+    @Test fun learnedWordsCompleteAndRoundTrip() {
+        val words = LearnedWords()
+        repeat(3) { words.learn("Frogger") }
+        repeat(2) { words.learn("frog") }
+        words.learn("from") // once: not offered yet
+        assertEquals(listOf("frogger", "frog"), words.completions("fr"))
+        assertEquals(listOf("frogger"), words.completions("frog"))
+        val back = LearnedWords.decode(words.encode())
+        assertEquals(3, back.count("frogger"))
+        assertEquals(1, back.count("FROM"))
+    }
+
+    @Test fun learnedWordsStayBounded() {
+        val words = LearnedWords(max = 100)
+        repeat(150) { words.learn("word${'a' + it % 26}${'a' + it / 26}") }
+        assertTrue(words.encode().lines().size <= 100)
+    }
+
+    @Test fun layoutsAddUpToTenUnits() {
+        for (field in FieldKind.entries) {
+            for (layout in listOf(Layouts.letters(field, false), Layouts.letters(field, true), Layouts.symbols(field), Layouts.moreSymbols(field))) {
+                layout.rows.forEachIndexed { i, row ->
+                    assertEquals("${layout.name} row $i", 10f, row.sumOf { it.width.toDouble() }.toFloat() + 2 * layout.indent[i], 0.001f)
+                }
+            }
+        }
+        // Long-press "e": its digit first, then the accents.
+        assertEquals(listOf("3", "è", "é", "ê", "ë", "ē", "ę", "ė"), Layouts.letters(FieldKind.TEXT, false).rows[0][2].popup)
+        assertEquals(emptyList<String>(), Layouts.letters(FieldKind.TEXT, true).rows[1][1].popup)
+    }
+}
+
+class ClipRulesTest {
+    @Test fun oneTimeCodesPassPasswordsDont() {
+        assertTrue(ClipRules.isOneTimeCode("123456"))
+        assertTrue(ClipRules.isOneTimeCode(" 123 456 "))
+        assertTrue(ClipRules.isOneTimeCode("1234-5678"))
+        assertFalse(ClipRules.isOneTimeCode("hunter2"))
+        assertFalse(ClipRules.isOneTimeCode("12"))
+        assertFalse(ClipRules.isOneTimeCode("4111 1111 1111 1111"))
+    }
+}

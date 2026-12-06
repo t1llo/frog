@@ -112,6 +112,20 @@
                 android:value="false" />
         </service>
 
+        <!-- Frog Keyboard: a full keyboard that, while in use, sends every copy to the Mac. -->
+        <service
+            android:name=".keyboard.FrogKeyboardService"
+            android:exported="true"
+            android:label="@string/keyboard_label"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/method" />
+        </service>
+
         <!-- Automatic copy: notices copies and briefly opens SendClipboardActivity to read and send them. -->
         <service
             android:name=".clipboard.CopyWatcherService"

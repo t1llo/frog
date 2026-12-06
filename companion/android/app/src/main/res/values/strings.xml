@@ -7,4 +7,6 @@
     <string name="tile_label">Send to Mac</string>
     <string name="shortcut_send_short">Send clipboard</string>
     <string name="shortcut_send_long">Send clipboard to Mac</string>
+    <string name="keyboard_label">Frog Keyboard</string>
+    <string name="keyboard_subtype">Frog Keyboard</string>
 </resources>
