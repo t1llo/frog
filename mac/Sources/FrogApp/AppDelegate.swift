@@ -221,9 +221,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return host.catalog.map { $0.info }.filter { host.running[$0.id] != nil }
         }
         statusItem.menu.openSettings = { [weak self] route in self?.showSettings(route) }
+        statusItem.menu.readyUpdateVersion = { UpdateService.shared.readyVersion }
+        statusItem.menu.installReadyUpdate = { UpdateService.shared.installReadyUpdate() }
         environment.services.register((any AppNavigation).self, WeakAppNavigation(self))
         installOpenFeatureObserver()
         NSApp.mainMenu = MainMenu.build(target: self)
+        UpdateService.shared.start()
         runChromiumReset(using: environment)
         importLegacyRunHistoryIfNeeded(using: environment)
         startupTask = Task { [weak self] in
@@ -346,6 +349,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func showSettingsAction(_ sender: Any?) { showSettings(nil as SettingsRoute?) }
+    @objc func checkForUpdatesAction(_ sender: Any?) { UpdateService.shared.check() }
 }
 
 extension AppDelegate: AppNavigation {
@@ -368,6 +372,9 @@ enum MainMenu {
 
         let app = NSMenu(title: "Frog")
         app.addItem(withTitle: "About Frog", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let updates = app.addItem(withTitle: "Check for Updates…", action: #selector(AppDelegate.checkForUpdatesAction(_:)), keyEquivalent: "")
+        updates.target = target
+        app.addItem(.separator())
         let settings = app.addItem(withTitle: "Settings…", action: #selector(AppDelegate.showSettingsAction(_:)), keyEquivalent: ",")
         settings.target = target
         app.addItem(.separator())
@@ -389,7 +396,7 @@ enum MainMenu {
         window.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         main.addItem(submenu(window))
-        NSApp.windowsMenu = window
+        NSApp?.windowsMenu = window
         return main
     }
 

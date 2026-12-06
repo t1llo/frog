@@ -29,6 +29,36 @@ struct GeneralPage: View {
                     }
                 }
             }
+            FrogSection("Updates") {
+                if let version = UpdateService.shared.readyVersion {
+                    FrogRow("Version \(version) is ready", caption: "Frog installs it when it quits.") {
+                        Button("Install and Relaunch…") {
+                            UpdateService.shared.check()
+                        }
+                        .buttonStyle(.frog(.primary))
+                    }
+                }
+                FrogRow("Check automatically", caption: "Check for new Frog releases in the background.") {
+                    Toggle("Check automatically", isOn: Binding(
+                        get: { UpdateService.shared.automaticChecks },
+                        set: { UpdateService.shared.setAutomaticChecks($0) }
+                    ))
+                    .disabled(!UpdateService.shared.isStarted)
+                }
+                FrogRow("Download updates automatically", caption: "Prepare updates in the background and install on quit.") {
+                    Toggle("Download updates automatically", isOn: Binding(
+                        get: { UpdateService.shared.automaticDownloads },
+                        set: { UpdateService.shared.setAutomaticDownloads($0) }
+                    ))
+                    .disabled(!UpdateService.shared.isStarted || !UpdateService.shared.automaticChecks)
+                }
+                FrogRow("Software updates", caption: "Current version: \(Self.version)") {
+                    Button("Check for Updates") {
+                        UpdateService.shared.check()
+                    }
+                    .disabled(!UpdateService.shared.canCheck)
+                }
+            }
             FrogSection("About") {
                 FrogRow("Version", caption: Self.version) {
                     FrogMark(size: 24)

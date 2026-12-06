@@ -1,27 +1,40 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- The app's Info.plist. scripts/build-app.sh fills in the identity (bundle id, name, support folder) and version, so
-     the same file builds "Frog Next" beside the installed Frog now and Frog itself at the switch-over. -->
+<!-- The app's Info.plist. scripts/build-app.sh fills in the identity (bundle id, name, support folder) and version. -->
 <plist version="1.0">
 <dict>
-    <key>CFBundleIdentifier</key><string>xyz.beffa.frog.next</string>
-    <key>CFBundleName</key><string>Frog Next</string>
-    <key>CFBundleDisplayName</key><string>Frog Next</string>
+    <key>CFBundleIdentifier</key><string>xyz.beffa.frog</string>
+    <key>CFBundleName</key><string>Frog</string>
+    <key>CFBundleDisplayName</key><string>Frog</string>
     <key>CFBundleExecutable</key><string>Frog</string>
     <key>CFBundleIconFile</key><string>Frog</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>2.0.0</string>
+    <key>CFBundleVersion</key><string>20261206210000</string>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleLocalizations</key><array><string>en</string></array>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+    <!-- Sparkle 2 automatic updates (same feed and EdDSA key as native/Info.plist). -->
+    <key>SUFeedURL</key><string>https://github.com/t1llo/frog/releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key><string>htCFiLHv2aTGt5JIloQzqA7A7s6bUOOQmcW3ry3rW+s=</string>
+    <key>SUEnableAutomaticChecks</key><true/>
+    <key>SUAutomaticallyUpdate</key><true/>
+    <key>SUScheduledCheckInterval</key><integer>3600</integer>
+    <key>SUEnableSystemProfiling</key><false/>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key><string>xyz.beffa.frog</string>
+            <key>CFBundleURLSchemes</key><array><string>frog</string></array>
+        </dict>
+    </array>
     <!-- A menu bar app: no Dock icon, no main window. -->
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <!-- The folder in Application Support that holds settings and the database (FrogCore's AppDirectories). -->
-    <key>FrogSupportFolder</key><string>Frog Next</string>
+    <key>FrogSupportFolder</key><string>Frog</string>
     <!-- Dictation. -->
     <key>NSMicrophoneUsageDescription</key><string>Frog listens only while you hold or toggle the dictation shortcut, and turns your speech into text on this Mac or with the speech provider you chose.</string>
     <key>NSSpeechRecognitionUsageDescription</key><string>Frog uses the speech recognition built into macOS to turn your dictation into text.</string>
@@ -30,6 +43,5 @@
     <!-- App cleaner. -->
     <key>NSAppleEventsUsageDescription</key><string>Frog asks Finder to move apps and their leftovers to the Trash when you remove them. Finder asks for your password; Frog never sees it.</string>
     <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Tillo Beffa</string>
-    <!-- TODO(switch-over): Sparkle keys (SUFeedURL, SUPublicEDKey, SUEnableAutomaticChecks, ...) as in native/Info.plist. -->
 </dict>
 </plist>

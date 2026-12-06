@@ -189,7 +189,7 @@ def ping_service(app: Path, scratch: Path) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("app", nargs="?", default=str(MAC / "dist/Frog Next.app"))
+    parser.add_argument("app", nargs="?", default=str(MAC / "dist/Frog.app"))
     parser.add_argument("--launches", type=int, default=3,
                         help="launches to time; the budget applies to the median of the warm ones (default 3)")
     parser.add_argument("--settle", type=float, default=3, help="seconds after launch before idle is measured")

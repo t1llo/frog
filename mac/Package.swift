@@ -54,6 +54,7 @@ let package = Package(
         .executable(name: "FrogInference", targets: ["FrogInference"]),
     ],
     dependencies: [
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.0"),
         .package(url: "https://github.com/groue/GRDB.swift", from: "7.12.1"),
         .package(url: "https://github.com/sindresorhus/KeyboardShortcuts", from: "1.10.0"),
         // Only the FrogInference XPC service links the heavy model runtimes; the app stays small.
@@ -105,9 +106,12 @@ let package = Package(
         // The composition root: builds the services, registers the features, owns the settings window.
         .executableTarget(
             name: "FrogApp",
-            dependencies: ["FrogCore", "FrogKit", "FrogStorage", "FrogIntelligence"]
+            dependencies: ["FrogCore", "FrogKit", "FrogStorage", "FrogIntelligence",
+                           .product(name: "Sparkle", package: "Sparkle")]
                 + services.map { .target(name: $0) } + features.map { .target(name: $0) },
-            path: "Sources/FrogApp", swiftSettings: strict),
+            path: "Sources/FrogApp",
+            swiftSettings: strict,
+            linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]),
         // The XPC service that loads and runs speech and language models outside the app.
         .executableTarget(name: "FrogInference", dependencies: [
             "FrogIntelligence",

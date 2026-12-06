@@ -26,6 +26,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     /// The features to list, read when the menu opens. Nil until the app's environment is built.
     var runningFeatures: (() -> [FeatureInfo])?
     var openSettings: (SettingsRoute?) -> Void = { _ in }
+    var readyUpdateVersion: (() -> String?)?
+    var installReadyUpdate: () -> Void = {}
 
     override init() {
         super.init()
@@ -37,6 +39,18 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     func rebuild() {
         menu.removeAllItems()
+        if let version = readyUpdateVersion?(), !version.isEmpty {
+            let update = NSMenuItem(
+                title: "Update to \(version) is ready…",
+                action: #selector(installReadyUpdateItem(_:)),
+                keyEquivalent: ""
+            )
+            update.target = self
+            update.image = NSImage(systemSymbolName: "arrow.down.circle", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
+            menu.addItem(update)
+            menu.addItem(.separator())
+        }
         let settings = NSMenuItem(title: "Settings…", action: #selector(openSettingsItem(_:)), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
@@ -65,6 +79,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     }
 
     @objc private func openSettingsItem(_ sender: Any?) { openSettings(nil) }
+
+    @objc private func installReadyUpdateItem(_ sender: Any?) { installReadyUpdate() }
 
     @objc func openFeature(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String else { return }

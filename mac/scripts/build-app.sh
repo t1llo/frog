@@ -5,9 +5,8 @@
 #   CONFIGURATION        release (default) or debug
 #   FROG_BUILD_PATH      SwiftPM scratch path (default mac/.build)
 #   FROG_UNIVERSAL=1     arm64 + x86_64
-#   FROG_APP_NAME        bundle name, default "Frog Next"; "Frog" at the switch-over
-#   FROG_BUNDLE_ID       default xyz.beffa.frog.next, so it runs beside the installed Frog with its own permissions;
-#                        the XPC service gets "<id>.inference"
+#   FROG_APP_NAME        bundle name, default "Frog"
+#   FROG_BUNDLE_ID       default xyz.beffa.frog; the XPC service gets "<id>.inference"
 #   FROG_SUPPORT_FOLDER  folder in Application Support, default the app name (FrogCore's AppDirectories reads it)
 #   FROG_VERSION         marketing version, such as 1.2.3
 #   FROG_BUILD_NUMBER    CFBundleVersion, digits only
@@ -20,8 +19,8 @@ cd "$mac"
 
 configuration="${CONFIGURATION:-release}"
 build_path="${FROG_BUILD_PATH:-$mac/.build}"
-name="${FROG_APP_NAME:-Frog Next}"
-bundle_id="${FROG_BUNDLE_ID:-xyz.beffa.frog.next}"
+name="${FROG_APP_NAME:-Frog}"
+bundle_id="${FROG_BUNDLE_ID:-xyz.beffa.frog}"
 support_folder="${FROG_SUPPORT_FOLDER:-$name}"
 identity="${FROG_SIGN_IDENTITY:--}"
 [[ "$bundle_id" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "FROG_BUNDLE_ID must be a reverse-DNS identifier." >&2; exit 1; }
@@ -94,13 +93,26 @@ fi
 plutil -lint -s "$plist" "$service_plist"
 chmod +x "$app/Contents/MacOS/Frog" "$service/Contents/MacOS/FrogInference"
 
-# TODO(switch-over): embed Sparkle.framework (Contents/Frameworks) and sign its Downloader.xpc, Installer.xpc,
-# Autoupdate and Updater.app before the app, as the old scripts/build-app.sh does; add the SU* keys to Info.plist.
+# Embed Sparkle.framework from SwiftPM's resolved binary artifact.
+sparkle_src="$build_path/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
+if [[ ! -d "$sparkle_src" ]]; then
+    echo "Sparkle.framework is missing at $sparkle_src" >&2
+    exit 1
+fi
+mkdir -p "$app/Contents/Frameworks"
+ditto "$sparkle_src" "$app/Contents/Frameworks/Sparkle.framework"
 
-# Sign from the inside out: the XPC service, then the app. A Developer ID build gets the hardened runtime and a secure
-# timestamp (needed for notarization); an ad-hoc build has no team, so it skips both.
+# Sign from the inside out: nested Sparkle helpers, Sparkle.framework, the XPC service, then the app.
+# A Developer ID build gets the hardened runtime and a secure timestamp (needed for notarization);
+# an ad-hoc build has no team, so it skips both.
 sign=(--force --sign "$identity")
 if [[ "$identity" != "-" ]]; then sign+=(--options runtime --timestamp); fi
+sparkle="$app/Contents/Frameworks/Sparkle.framework/Versions/B"
+codesign "${sign[@]}" "$sparkle/XPCServices/Downloader.xpc"
+codesign "${sign[@]}" "$sparkle/XPCServices/Installer.xpc"
+codesign "${sign[@]}" "$sparkle/Autoupdate"
+codesign "${sign[@]}" "$sparkle/Updater.app"
+codesign "${sign[@]}" "$app/Contents/Frameworks/Sparkle.framework"
 codesign "${sign[@]}" --identifier "$bundle_id.inference" --entitlements "$mac/Resources/FrogInference.entitlements" "$service"
 codesign "${sign[@]}" --identifier "$bundle_id" --entitlements "$mac/Resources/Frog.entitlements" "$app"
 codesign --verify --deep --strict "$app"
