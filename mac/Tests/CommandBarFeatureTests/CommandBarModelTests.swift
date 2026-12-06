@@ -220,14 +220,30 @@ import Testing
         bar.model.warm()
         await bar.model.settled()
         bar.model.open()
+        var expectedStarted = 1
+        let waitStarted: (Int) async -> Void = { target in
+            let deadline = ContinuousClock.now + .seconds(2)
+            while bar.files.searches.count < target && ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        await waitStarted(expectedStarted)
         for text in ["sa", "saf", "safa"] {
             bar.model.query = text
-            try? await Task.sleep(for: .milliseconds(30))
+            expectedStarted += 1
+            await waitStarted(expectedStarted)
+        }
+        let waitCancelled: (Int) async -> Void = { target in
+            let deadline = ContinuousClock.now + .seconds(2)
+            while bar.files.cancelled < target && ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
         }
         // The opening search and the first two typed ones were dropped for the next.
+        await waitCancelled(3)
         #expect(bar.files.cancelled == 3)
         bar.model.close()
-        try? await Task.sleep(for: .milliseconds(30))
+        await waitCancelled(4)
         #expect(bar.files.cancelled == 4)
     }
 

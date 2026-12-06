@@ -88,7 +88,7 @@ let package = Package(
                 swiftSettings: strict),
 
         feature("WritingFeature", ["FrogInput", "FrogSelection", "FrogPasteboard", "FrogIntelligence", "FrogStorage"]),
-        feature("ExplainFeature", ["FrogInput", "FrogSelection", "FrogIntelligence"]),
+        feature("ExplainFeature", ["FrogInput", "FrogSelection", "FrogPasteboard", "FrogIntelligence", "FrogStorage"]),
         feature("DictationFeature", ["FrogInput", "FrogPasteboard", "FrogIntelligence", "FrogStorage"]),
         feature("CommandBarFeature", ["FrogInput", "FrogApps", "FrogStorage"]),
         feature("ShortcutsFeature", ["FrogInput", "FrogApps"]),
@@ -130,7 +130,7 @@ let package = Package(
         tests("FrogMenuBar"),
         tests("FrogApps"),
         tests("FrogIntelligence"),
-    ] + features.map { tests($0, ["FrogInput", "FrogPasteboard", "FrogStorage", "FrogWindows"]) } + [
+    ] + features.map { tests($0, ["FrogInput", "FrogPasteboard", "FrogSelection", "FrogIntelligence", "FrogStorage", "FrogWindows"]) } + [
         tests("FrogApp"),
         .testTarget(name: "FrogPerfTests", dependencies: ["FrogApp", "FrogCore"], path: "Tests/FrogPerfTests",
                     swiftSettings: strict),

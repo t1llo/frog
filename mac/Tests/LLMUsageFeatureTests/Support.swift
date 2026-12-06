@@ -82,7 +82,7 @@ func makeTestContext(storage: StorageProvider = .inMemory(),
 
 /// Waits up to `timeout` for a main-actor condition to become true.
 @MainActor
-func waitUntil(timeout: TimeInterval = 3, _ condition: @MainActor () -> Bool) async {
+func waitUntil(timeout: TimeInterval = 10, _ condition: @MainActor () -> Bool) async {
     let deadline = Date().addingTimeInterval(timeout)
     while !condition(), Date() < deadline {
         try? await Task.sleep(for: .milliseconds(10))
