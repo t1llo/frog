@@ -408,6 +408,86 @@ private func settings(_ change: (inout HiddenBarSettings) -> Void = { _ in }) ->
         #expect(fixture.items.lengths[.permanentDivider] == 2880)
         fixture.organizer.stop()
     }
+
+    @Test func exitingArrangingOnAutoHiddenBarOrSettlingSpacerDoesNotGetStuck() {
+        let fixture = OrganizerFixture()
+        fixture.organizer.configure(enabled: true, settings: settings { $0.alwaysHiddenSection = true; $0.autoHide = false })
+        fixture.organizer.tick()
+
+        // 1. Auto-hidden bar (no frames): exiting arranging must not get stuck or publish a spurious issue.
+        fixture.time = 5
+        fixture.organizer.setEditingArrangement(true)
+        #expect(fixture.organizer.isEditingArrangement)
+        fixture.time = 7
+        fixture.items.framesAvailable = false
+        fixture.organizer.setEditingArrangement(false)
+        #expect(!fixture.organizer.isEditingArrangement, "Exiting arranging on an auto-hidden bar must not get stuck")
+        #expect(fixture.organizer.issue == nil)
+        #expect(fixture.organizer.scheduledTickInterval == 0.5, "Validation stays due until frames return")
+        #expect(fixture.items.lengths[.permanentDivider] == 18, "Permanent divider stays safe until validated")
+        // Once frames return, tick validates and collapses the permanent divider.
+        fixture.items.framesAvailable = true
+        fixture.time = 8
+        fixture.organizer.tick()
+        #expect(fixture.organizer.issue == nil)
+        #expect(fixture.items.lengths[.permanentDivider] == 2880)
+
+        // 2. Settling spacer (now < layoutSettlesAt): immediate Done after Arrange must not get stuck.
+        fixture.items.delaysLayout = true
+        fixture.time = 10
+        fixture.organizer.setEditingArrangement(true)
+        #expect(fixture.organizer.isEditingArrangement)
+        // layoutSettlesAt is now 11; call Done immediately at t=10 while frames are still unsettled.
+        fixture.items.permanentReversed = true
+        fixture.organizer.setEditingArrangement(false)
+        #expect(!fixture.organizer.isEditingArrangement, "Must not block exit while spacer is still settling")
+        #expect(fixture.organizer.issue == nil)
+        #expect(fixture.organizer.scheduledTickInterval == 0.5)
+        // Once settled and still reversed, tick() surfaces the real arrangement issue.
+        fixture.items.settleLayout(); fixture.items.delaysLayout = false
+        fixture.time = 12
+        fixture.organizer.tick()
+        #expect(fixture.organizer.issue?.contains("double divider") == true)
+        fixture.organizer.stop()
+    }
+
+    @Test func collapsedBarDoesNotRequirePermanentDividerFrameForHoverOrChecks() {
+        let fixture = OrganizerFixture()
+        fixture.organizer.configure(enabled: true,
+                                    settings: settings { $0.alwaysHiddenSection = true; $0.showOnHover = true; $0.autoHide = false })
+        fixture.organizer.tick()
+        fixture.time = 2
+        fixture.organizer.toggle()
+        #expect(!fixture.organizer.isExpanded)
+
+        // Simulate macOS dropping the pushed-off-screen permanent divider's frame while collapsed.
+        fixture.items.permanentDividerDropsFrame = true
+        fixture.time = 4; fixture.organizer.tick()
+        #expect(!fixture.organizer.isExpanded)
+        #expect(fixture.organizer.issue == nil)
+
+        // Hover-to-reveal still works even without a permanent divider frame while collapsed.
+        fixture.env.pointerInMenuBar = true
+        fixture.time = 5; fixture.organizer.tick()
+        fixture.time = 5.6; fixture.organizer.tick()
+        #expect(fixture.organizer.isExpanded, "Hover must still reveal when permanentDivider has no frame while collapsed")
+
+        // Re-collapse and test a bogus/repositioned permanent divider frame while collapsed is ignored until expanded.
+        fixture.env.pointerInMenuBar = false
+        fixture.items.permanentDividerDropsFrame = false
+        fixture.time = 7; fixture.organizer.toggle()
+        #expect(!fixture.organizer.isExpanded)
+        fixture.items.permanentReversed = true
+        fixture.time = 9; fixture.organizer.tick()
+        #expect(!fixture.organizer.isExpanded, "Collapsed bar skips permanentDivider frame check")
+        #expect(fixture.organizer.issue == nil)
+
+        // Once expanded, the reversed permanent divider IS caught.
+        fixture.organizer.reveal()
+        fixture.time = 11; fixture.organizer.tick()
+        #expect(fixture.organizer.issue?.contains("double divider") == true)
+        fixture.organizer.stop()
+    }
 }
 
 @MainActor

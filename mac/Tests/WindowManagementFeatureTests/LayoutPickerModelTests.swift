@@ -1,8 +1,9 @@
+import CoreGraphics
+import FrogCore
+import FrogWindows
+import SwiftUI
 import XCTest
 @testable import WindowManagementFeature
-import FrogWindows
-import FrogCore
-import CoreGraphics
 
 final class LayoutPickerModelTests: XCTestCase {
     func testSectionsComeInTheCheatSheetOrderWithFourTilesToARow() {
@@ -111,5 +112,23 @@ final class LayoutPickerModelTests: XCTestCase {
         XCTAssertEqual(tiles.first { $0.action == .rightHalf }?.combo, key)
         XCTAssertEqual(tiles.first { $0.action == .rightHalf }?.title, WindowAction.rightHalf.title)
         XCTAssertNil(tiles.first { $0.action == .leftHalf }?.combo)
+    }
+
+    @MainActor func testLayoutPickerKeyHandlerIgnoresKeysWhileComposingIME() {
+        let state = LayoutPickerState()
+        var applied: [WindowAction] = []
+        state.onApply = { applied.append($0) }
+        let initial = state.picker.selection
+
+        XCTAssertEqual(LayoutPickerView.handleKey(.rightArrow, composing: true, state: state), .ignored)
+        XCTAssertEqual(LayoutPickerView.handleKey(.downArrow, composing: true, state: state), .ignored)
+        XCTAssertEqual(LayoutPickerView.handleKey(.return, composing: true, state: state), .ignored)
+        XCTAssertEqual(state.picker.selection, initial)
+        XCTAssertTrue(applied.isEmpty)
+
+        XCTAssertEqual(LayoutPickerView.handleKey(.rightArrow, composing: false, state: state), .handled)
+        XCTAssertNotEqual(state.picker.selection, initial)
+        XCTAssertEqual(LayoutPickerView.handleKey(.return, composing: false, state: state), .handled)
+        XCTAssertEqual(applied, [state.picker.selection!])
     }
 }

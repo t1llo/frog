@@ -211,4 +211,25 @@ import Testing
                 "Hidden icons come back before the process exits")
         await harness.feature.stop()
     }
+
+    @Test func pageVisibilityDoesNotLeakTrueAfterDeallocButDeliversFalse() async throws {
+        var events: [Bool] = []
+        do {
+            var view: PageVisibility.VisibilityView? = PageVisibility.VisibilityView { events.append($0) }
+            view?.deliver(true)
+            view = nil
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(events.isEmpty, "A deallocated VisibilityView must not deliver a stale true")
+
+        var events2: [Bool] = []
+        var view2: PageVisibility.VisibilityView? = PageVisibility.VisibilityView { events2.append($0) }
+        view2?.deliver(true)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(events2 == [true])
+        view2?.deliver(false)
+        view2 = nil
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(events2 == [true, false], "A queued false still delivers after dealloc")
+    }
 }

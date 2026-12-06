@@ -77,15 +77,7 @@ struct LayoutPickerView: View {
                         .textFieldStyle(.plain).font(FrogType.query).focused($focused)
                         .accessibilityLabel("Filter layouts")
                         .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow, .return]) { press in
-                            guard press.modifiers.isDisjoint(with: [.command, .option, .control, .shift]) else { return .ignored }
-                            switch press.key {
-                            case .upArrow: state.move(.up)
-                            case .downArrow: state.move(.down)
-                            case .leftArrow: state.move(.left)
-                            case .rightArrow: state.move(.right)
-                            default: state.apply()
-                            }
-                            return .handled
+                            Self.handleKey(press, composing: Self.isComposing(), state: state)
                         }
                     if let name = state.appName {
                         Text(name).font(FrogType.small).foregroundStyle(FrogStyle.muted).lineLimit(1).fixedSize()
@@ -113,6 +105,28 @@ struct LayoutPickerView: View {
         .environment(\.frogKeyboardSurface, true)
         .onAppear { focused = true }
         .onChange(of: presentation.count) { focused = true }
+    }
+
+    static func isComposing() -> Bool {
+        (NSApp?.keyWindow?.firstResponder as? (any NSTextInputClient))?.hasMarkedText() == true
+    }
+
+    static func handleKey(_ press: KeyPress, composing: Bool, state: LayoutPickerState) -> KeyPress.Result {
+        guard !composing, press.modifiers.isDisjoint(with: [.command, .option, .control, .shift]) else { return .ignored }
+        return handleKey(press.key, composing: composing, state: state)
+    }
+
+    static func handleKey(_ key: KeyEquivalent, composing: Bool, state: LayoutPickerState) -> KeyPress.Result {
+        guard !composing else { return .ignored }
+        switch key {
+        case .upArrow: state.move(.up)
+        case .downArrow: state.move(.down)
+        case .leftArrow: state.move(.left)
+        case .rightArrow: state.move(.right)
+        case .return: state.apply()
+        default: return .ignored
+        }
+        return .handled
     }
 
     private var grid: some View {
@@ -246,5 +260,81 @@ struct CheatSheetView: View {
         .padding(FrogStyle.sheetPadding)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .frogPanel()
+    }
+}
+
+// MARK: Panel presenters
+
+@MainActor
+protocol WindowPanelPresenting: AnyObject {
+    var isShown: Bool { get }
+    var onHide: (() -> Void)? { get set }
+    var nativePanel: NSPanel? { get }
+    func show()
+    func hide()
+    func tearDown()
+}
+
+@MainActor
+final class LivePickerPanel: WindowPanelPresenting {
+    private let panel: PrebuiltPanel<LayoutPickerView>
+
+    init(state: LayoutPickerState) {
+        panel = PrebuiltPanel(size: LayoutPickerView.size, placement: .center, perfName: "shortcut to layout picker") {
+            LayoutPickerView(state: state)
+        }
+    }
+
+    var isShown: Bool { panel.isShown }
+    var onHide: (() -> Void)? {
+        get { panel.onHide }
+        set { panel.onHide = newValue }
+    }
+    var nativePanel: NSPanel? { panel.panel }
+
+    func show() { panel.show() }
+    func hide() { panel.hide() }
+    func tearDown() {
+        panel.hide()
+        panel.panel.close()
+        panel.panel.contentView = nil
+    }
+}
+
+@MainActor
+protocol CheatSheetPanelPresenting: AnyObject {
+    var isShown: Bool { get }
+    func show(sections: [WindowCheatSheet.Section])
+    func hide()
+    func tearDown()
+}
+
+@MainActor
+final class LiveCheatSheetPanel: CheatSheetPanelPresenting {
+    private let panel: PrebuiltPanel<CheatSheetView>
+    private let state: CheatSheetState
+
+    init(state: CheatSheetState) {
+        self.state = state
+        panel = PrebuiltPanel(size: CGSize(width: CheatSheetView.width, height: 400), placement: .center, allowsKey: false,
+                              perfName: "shortcut to window cheat sheet") { CheatSheetView(state: state) }
+    }
+
+    var isShown: Bool { panel.isShown }
+
+    func show(sections: [WindowCheatSheet.Section]) {
+        if state.sections != sections { state.sections = sections }
+        // As tall as the display allows, so a long list is seen whole while the key is held.
+        let screen = PanelPlacement.activeScreen()
+        let limit = max(320, (screen?.visibleFrame.height ?? 720) - 80)
+        panel.resize(to: CGSize(width: CheatSheetView.width, height: min(limit, CheatSheetView.height(for: sections)).rounded()))
+        panel.show(on: screen)
+    }
+
+    func hide() { panel.hide() }
+    func tearDown() {
+        panel.hide()
+        panel.panel.close()
+        panel.panel.contentView = nil
     }
 }

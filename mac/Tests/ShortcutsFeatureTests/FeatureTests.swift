@@ -1,6 +1,8 @@
+import AppKit
 import Foundation
 import FrogCore
 import FrogInput
+import Synchronization
 import Testing
 @testable import ShortcutsFeature
 
@@ -326,5 +328,43 @@ import Testing
         harness.input.refusals[Keys.controlOptionL] = .reservedBySystem
         #expect(recorder.validate(Keys.controlOptionL, for: secondID) == .reservedBySystem)
         other.cancel()
+    }
+
+    @Test func stopTearsDownPanelCancelsAppsTaskAndPrunesCompletedRuns() async {
+        let recorder = Recorder()
+        let binding = bound(.action("clipboard.open"), Keys.optionS)
+        let harness = Harness(settings: ShortcutsSettings(bindings: [binding]))
+        harness.actions.register([recorder.action("clipboard.open")], owner: "clipboard")
+        await harness.feature.start()
+
+        // Completed binding runs are pruned from the active runs map.
+        harness.input.press(Keys.optionS)
+        await harness.settle()
+        #expect(recorder.runs == [.shortcut])
+        #expect(harness.feature.activeRunCount == 0)
+
+        // stop() tears down the panel and cancels any in-flight appsTask.
+        harness.feature.model.appsTask = Task { try? await Task.sleep(for: .seconds(60)) }
+        await harness.feature.stop()
+        #expect(harness.panel.tearDowns == 1)
+        #expect(harness.feature.model.appsTask == nil)
+    }
+
+    @Test func shortcutIconCacheLoadsAsynchronouslyAndCachesResults() async {
+        let loads = Mutex(0)
+        let cache = ShortcutIconCache { path in
+            loads.withLock { $0 += 1 }
+            return path == "/Applications/Safari.app" ? NSImage(size: NSSize(width: 20, height: 20)) : nil
+        }
+        cache.request("/Applications/Safari.app")
+        cache.request("/Applications/Safari.app")
+        let deadline = ContinuousClock.now + .seconds(2)
+        while cache.image(for: "/Applications/Safari.app") == nil && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(cache.image(for: "/Applications/Safari.app") != nil)
+        #expect(loads.withLock { $0 } == 1)
+        cache.clear()
+        #expect(cache.image(for: "/Applications/Safari.app") == nil)
     }
 }

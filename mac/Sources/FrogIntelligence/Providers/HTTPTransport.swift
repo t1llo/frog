@@ -27,23 +27,55 @@ public final class URLSessionTransport: HTTPTransport {
             bytes.task.cancel()
             throw URLError(.badServerResponse)
         }
-        let task = bytes.task
-        let stream = AsyncThrowingStream<String, any Error> { continuation in
-            let reader = Task {
-                do {
-                    for try await line in bytes.lines { continuation.yield(line) }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in
-                reader.cancel()
-                // Ends the connection when the answer is complete, fails or is cancelled before the server closes it.
-                task.cancel()
-            }
+        guard !Task.isCancelled, (200...299).contains(http.statusCode) else {
+            bytes.task.cancel()
+            return (http, AsyncThrowingStream { $0.finish() })
         }
+        let reader = LineReader(bytes: bytes)
+        let stream = AsyncThrowingStream<String, any Error>(unfolding: {
+            try await withTaskCancellationHandler {
+                try await reader.next()
+            } onCancel: {
+                reader.cancel()
+            }
+        })
         return (http, stream)
+    }
+}
+
+private actor LineReader {
+    private var iterator: AsyncLineSequence<URLSession.AsyncBytes>.AsyncIterator?
+    private let task: URLSessionTask
+
+    init(bytes: URLSession.AsyncBytes) {
+        self.iterator = bytes.lines.makeAsyncIterator()
+        self.task = bytes.task
+    }
+
+    deinit {
+        task.cancel()
+    }
+
+    func next() async throws -> String? {
+        guard var current = iterator else { return nil }
+        do {
+            let line = try await current.next()
+            if line == nil {
+                iterator = nil
+                task.cancel()
+            } else {
+                iterator = current
+            }
+            return line
+        } catch {
+            iterator = nil
+            task.cancel()
+            throw error
+        }
+    }
+
+    nonisolated func cancel() {
+        task.cancel()
     }
 }
 

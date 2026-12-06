@@ -10,12 +10,69 @@ import FrogStorage
 struct FrogAppState: FeatureSettings {
     static let id = FeatureID(rawValue: "app")
     var chromiumAccessibilityResetDone = false
+    var legacyHistoryImportDone = false
 
     init() {}
 
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         chromiumAccessibilityResetDone = (try? container.decodeIfPresent(Bool.self, forKey: .chromiumAccessibilityResetDone)) ?? false
+        legacyHistoryImportDone = (try? container.decodeIfPresent(Bool.self, forKey: .legacyHistoryImportDone)) ?? false
+    }
+}
+
+/// Runs the one-time import of legacy `history.json` into SQLite without opening the database when no legacy file
+/// exists or after the import has already run.
+@MainActor
+enum LegacyRunHistoryImportRunner {
+    static func runIfNeeded(
+        settings: SettingsStore,
+        legacyDirectory: URL,
+        storage: StorageProvider?,
+        log: Log = Log(category: "app")
+    ) -> Task<Void, Never>? {
+        let box = settings.box(for: FrogAppState.id, FrogAppState.self)
+        guard !box.value.legacyHistoryImportDone else { return nil }
+
+        let historyURL = legacyDirectory.appendingPathComponent(LegacyImporter.runHistoryFileName)
+        guard FileManager.default.fileExists(atPath: historyURL.path) else {
+            box.value.legacyHistoryImportDone = true
+            return nil
+        }
+
+        guard let storage else { return nil }
+
+        return Task.detached(priority: .utility) {
+            let database: FrogDatabase
+            do {
+                database = try await storage.database()
+            } catch {
+                log.error("Could not open database for legacy run history import: \(error)")
+                return
+            }
+
+            do {
+                let count = try await LegacyImporter(database: database).importRunHistory(from: legacyDirectory)
+                if let count {
+                    log.info("Imported \(count) legacy run history entries")
+                }
+                await MainActor.run {
+                    box.value.legacyHistoryImportDone = true
+                }
+            } catch let error as LegacyImporter.ImportError {
+                log.error("Legacy run history unreadable; skipping future attempts: \(error)")
+                await MainActor.run {
+                    box.value.legacyHistoryImportDone = true
+                }
+            } catch let error as CocoaError where error.isFileError {
+                log.error("Legacy run history file unreadable; skipping future attempts: \(error)")
+                await MainActor.run {
+                    box.value.legacyHistoryImportDone = true
+                }
+            } catch {
+                log.error("Legacy run history import failed: \(error)")
+            }
+        }
     }
 }
 
@@ -39,50 +96,74 @@ enum ChromiumResetRunner {
         let box = settings.box(for: FrogAppState.id, FrogAppState.self)
         // Without Accessibility no earlier Frog could have switched an app either; try again on a later launch.
         guard !box.value.chromiumAccessibilityResetDone, isTrusted else { return nil }
-        box.value.chromiumAccessibilityResetDone = true
-        guard !isVoiceOverEnabled else { return nil }
-        let pids = runningApps().compactMap { app -> pid_t? in
-            ChromiumAccessibility.needsReset(bundleURL: app.bundleURL, bundleID: app.bundleID) ? app.pid : nil
+        if isVoiceOverEnabled {
+            box.value.chromiumAccessibilityResetDone = true
+            return nil
         }
-        guard !pids.isEmpty else { return nil }
+        let candidates = runningApps()
+        guard !candidates.isEmpty else {
+            box.value.chromiumAccessibilityResetDone = true
+            return nil
+        }
         return Task.detached(priority: .utility) {
-            for pid in pids { await reset(pid) }
+            for app in candidates {
+                if Task.isCancelled { return }
+                guard ChromiumAccessibility.needsReset(bundleURL: app.bundleURL, bundleID: app.bundleID) else { continue }
+                await reset(app.pid)
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                box.value.chromiumAccessibilityResetDone = true
+            }
         }
     }
 }
 
-/// Coordinates safe termination: stops all running features, flushes settings, then calls `PowerService.prepareToQuit()`.
-/// If macOS sleep cannot be restored, asks the user whether to quit anyway or cancel (restarting features on cancel).
+/// Forwards `AppNavigation` weakly so `AppEnvironment.services` does not retain `AppDelegate`.
+@MainActor
+final class WeakAppNavigation: AppNavigation {
+    private weak var target: (any AppNavigation)?
+
+    init(_ target: any AppNavigation) {
+        self.target = target
+    }
+
+    func showSettings(_ feature: FeatureID?) {
+        target?.showSettings(feature)
+    }
+}
+
+/// Coordinates safe termination: checks `PowerService.prepareToQuit()` first so cancelling leaves running features
+/// (including an active Stay awake session) intact. Once quit is confirmed, awaits/cancels startup, stops all
+/// features, and flushes settings.
 @MainActor
 final class QuitCoordinator {
     private var inFlight = false
 
     func shouldTerminate(
-        stopAll: @escaping @MainActor () async -> Void,
-        restartEnabled: @escaping @MainActor () async -> Void,
-        flushSettings: @escaping @MainActor () -> Void,
         prepareToQuit: @escaping @MainActor () async -> (restored: Bool, detail: String?),
         confirmQuitAnyway: @escaping @MainActor (String?) -> Bool,
+        finishStartup: @escaping @MainActor () async -> Void = {},
+        stopAll: @escaping @MainActor () async -> Void,
+        flushSettings: @escaping @MainActor () -> Void,
         reply: @escaping @MainActor (Bool) -> Void
     ) {
         guard !inFlight else { return }
         inFlight = true
         Task { @MainActor [weak self] in
+            let (restored, detail) = await prepareToQuit()
+            if !restored {
+                let quitAnyway = confirmQuitAnyway(detail)
+                if !quitAnyway {
+                    self?.inFlight = false
+                    reply(false)
+                    return
+                }
+            }
+            await finishStartup()
             await stopAll()
             flushSettings()
-            let (restored, detail) = await prepareToQuit()
-            if restored {
-                reply(true)
-                return
-            }
-            let quitAnyway = confirmQuitAnyway(detail)
-            if quitAnyway {
-                reply(true)
-            } else {
-                await restartEnabled()
-                self?.inFlight = false
-                reply(false)
-            }
+            reply(true)
         }
     }
 }
@@ -91,10 +172,31 @@ final class QuitCoordinator {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) var environment: AppEnvironment?
     private(set) var statusItem: StatusItemController?
-    /// Built the first time Settings opens, never at launch.
-    private var settingsWindow: SettingsWindowController?
+    /// Built the first time Settings opens, never at launch; torn down on close while preserving `lastSettingsRoute`.
+    private(set) var settingsWindow: SettingsWindowController?
+    private(set) var lastSettingsRoute: SettingsRoute = .general
+    private var startupTask: Task<Void, Never>?
+    private var chromiumResetTask: Task<Void, Never>?
+    private var openFeatureObserver: (any NSObjectProtocol)?
     private let quitCoordinator = QuitCoordinator()
     private let log = Log(category: "app")
+
+    override init() {
+        super.init()
+    }
+
+    init(environment: AppEnvironment) {
+        self.environment = environment
+        super.init()
+    }
+
+    isolated deinit {
+        startupTask?.cancel()
+        chromiumResetTask?.cancel()
+        if let openFeatureObserver {
+            NotificationCenter.default.removeObserver(openFeatureObserver)
+        }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // The menu bar item first, before anything else is built.
@@ -119,33 +221,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return host.catalog.map { $0.info }.filter { host.running[$0.id] != nil }
         }
         statusItem.menu.openSettings = { [weak self] route in self?.showSettings(route) }
-        environment.services.register((any AppNavigation).self, self)
-        // Features that predate `AppNavigation` ask for their page with this notification.
-        NotificationCenter.default.addObserver(forName: .frogOpenFeaturePage, object: nil, queue: .main) { [weak self] note in
-            let id = note.userInfo?["feature"] as? String
-            MainActor.assumeIsolated { self?.showSettings(id.map { FeatureID(rawValue: $0) }) }
-        }
+        environment.services.register((any AppNavigation).self, WeakAppNavigation(self))
+        installOpenFeatureObserver()
         NSApp.mainMenu = MainMenu.build(target: self)
         runChromiumReset(using: environment)
         importLegacyRunHistoryIfNeeded(using: environment)
-        Task { await environment.features.startEnabled() }
+        startupTask = Task { [weak self] in
+            await environment.features.startEnabled()
+            self?.startupTask = nil
+        }
+    }
+
+    /// Features that predate `AppNavigation` ask for their page with `.frogOpenFeaturePage`.
+    func installOpenFeatureObserver() {
+        if let openFeatureObserver {
+            NotificationCenter.default.removeObserver(openFeatureObserver)
+        }
+        openFeatureObserver = NotificationCenter.default.addObserver(
+            forName: .frogOpenFeaturePage, object: nil, queue: .main
+        ) { [weak self] note in
+            let id = note.userInfo?["feature"] as? String
+            MainActor.assumeIsolated { self?.showSettings(id.map { FeatureID(rawValue: $0) }) }
+        }
     }
 
     private func importLegacyRunHistoryIfNeeded(using environment: AppEnvironment) {
-        let legacyDirectory = LegacySettingsImporter.legacySupportDirectory
-        let historyURL = legacyDirectory.appendingPathComponent(LegacyImporter.runHistoryFileName)
-        guard FileManager.default.fileExists(atPath: historyURL.path),
-              let storage = environment.services.resolveIfPresent(StorageProvider.self) else {
-            return
-        }
-        Task.detached(priority: .utility) {
-            _ = try? await LegacyImporter(database: try await storage.database()).importRunHistory(from: legacyDirectory)
-        }
+        _ = LegacyRunHistoryImportRunner.runIfNeeded(
+            settings: environment.settings,
+            legacyDirectory: LegacySettingsImporter.legacySupportDirectory,
+            storage: environment.services.resolveIfPresent(StorageProvider.self),
+            log: log
+        )
     }
 
     private func runChromiumReset(using environment: AppEnvironment) {
         guard let ax = environment.services.resolveIfPresent((any AccessibilityService).self) else { return }
-        _ = ChromiumResetRunner.runIfNeeded(
+        chromiumResetTask = ChromiumResetRunner.runIfNeeded(
             settings: environment.settings,
             isTrusted: ax.isTrusted,
             isVoiceOverEnabled: NSWorkspace.shared.isVoiceOverEnabled,
@@ -163,9 +274,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let environment else { return .terminateNow }
         quitCoordinator.shouldTerminate(
-            stopAll: { await environment.features.stopAll() },
-            restartEnabled: { await environment.features.startEnabled() },
-            flushSettings: { environment.settings.flush() },
             prepareToQuit: {
                 guard let power = environment.services.resolveIfPresent((any PowerService).self) else {
                     return (true, nil)
@@ -174,6 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return (restored, power.lidClosedSleep.error)
             },
             confirmQuitAnyway: { detail in
+                NSApp?.activate()
                 let alert = NSAlert()
                 alert.alertStyle = .warning
                 alert.messageText = "Restore sleep before quitting"
@@ -182,12 +291,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 alert.addButton(withTitle: "Quit Anyway")
                 return alert.runModal() == .alertSecondButtonReturn
             },
+            finishStartup: { [weak self] in
+                if let task = self?.startupTask {
+                    task.cancel()
+                    await task.value
+                    self?.startupTask = nil
+                }
+            },
+            stopAll: { await environment.features.stopAll() },
+            flushSettings: { environment.settings.flush() },
             reply: { allow in sender.reply(toApplicationShouldTerminate: allow) }
         )
         return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        startupTask?.cancel()
+        startupTask = nil
+        chromiumResetTask?.cancel()
+        chromiumResetTask = nil
+        if let openFeatureObserver {
+            NotificationCenter.default.removeObserver(openFeatureObserver)
+            self.openFeatureObserver = nil
+        }
         environment?.settings.flush()
     }
 
@@ -199,13 +325,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func showSettings(_ route: SettingsRoute?) {
         guard let environment else { return }
-        let controller = settingsWindow ?? Perf.measureSync("build settings window") {
+        if let existing = settingsWindow {
+            existing.show(route)
+            return
+        }
+        let targetRoute = route ?? lastSettingsRoute
+        let controller = Perf.measureSync("build settings window") {
             let manager = environment.services.resolveIfPresent(ModelManager.self)
-            return SettingsWindowController(
-                model: SettingsModel(host: environment.features, settings: environment.settings, modelManager: manager))
+            let model = SettingsModel(host: environment.features, settings: environment.settings, modelManager: manager)
+            model.route = targetRoute
+            let created = SettingsWindowController(model: model)
+            created.onClose = { [weak self] closedRoute in
+                self?.lastSettingsRoute = closedRoute
+                self?.settingsWindow = nil
+            }
+            return created
         }
         settingsWindow = controller
-        controller.show(route)
+        controller.show(targetRoute)
     }
 
     @objc func showSettingsAction(_ sender: Any?) { showSettings(nil as SettingsRoute?) }

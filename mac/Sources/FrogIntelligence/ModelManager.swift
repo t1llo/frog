@@ -34,6 +34,8 @@ public final class ModelManager {
     public private(set) var serviceMemory: UInt64?
     public private(set) var systemLanguage: ModelAvailability = .available
     public private(set) var systemSpeech: ModelAvailability = .available
+    /// Providers that currently have a saved API key in Keychain (cached in memory so `hasKey` never blocks `@MainActor`).
+    public private(set) var providersWithKeys: Set<UUID> = []
 
     @ObservationIgnored let state: IntelligenceState
     @ObservationIgnored let credentials: any CredentialStore
@@ -45,7 +47,10 @@ public final class ModelManager {
     @ObservationIgnored private let systemSpeechAvailability: @Sendable () async -> ModelAvailability
     @ObservationIgnored private var downloads: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var discarding: Set<String> = []
+    @ObservationIgnored private var repairing: Set<String> = []
     @ObservationIgnored private var inventoryTask: Task<Void, Never>?
+    @ObservationIgnored private var keyCacheTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingKeyChanges: [UUID: Bool] = [:]
     @ObservationIgnored private let log = Log(category: "models")
 
     init(settings: SettingsBox<ModelsSettings>, state: IntelligenceState, credentials: any CredentialStore,
@@ -66,6 +71,7 @@ public final class ModelManager {
         state.update(settings.value)
         observeSettings()
         refreshInventory()
+        refreshKeyStatus()
     }
 
     // MARK: Settings
@@ -219,8 +225,13 @@ public final class ModelManager {
 
     /// Deletes a downloaded model after unloading it from FrogInference. Choices that used it go back to the default.
     public func delete(_ id: String) async {
-        guard downloads[id] == nil else { return }
-        if let kind = LocalModel.find(id).map({ $0.kind == .language ? ModelSpec.Kind.language : .speech }) {
+        guard downloads[id] == nil, !repairing.contains(id) else { return }
+        if let model = LocalModel.find(id) {
+            let kind: ModelSpec.Kind = model.kind == .language ? .language : .speech
+            if await local.residency.isHeld(kind) {
+                errors[id] = "\(model.name) is in use right now. Wait for it to finish, then delete it."
+                return
+            }
             await local.residency.unloadNow([kind])
         }
         await Self.remove(folder.directory(id))
@@ -260,10 +271,19 @@ public final class ModelManager {
 
     /// Fetches again what a check found missing or damaged; the rest is kept.
     public func repair(_ id: String) async {
-        guard case .finished(let check) = checks[id], !check.passed, downloads[id] == nil else { return }
-        if let kind = LocalModel.find(id).map({ $0.kind == .language ? ModelSpec.Kind.language : .speech }) {
+        guard case .finished(let check) = checks[id], !check.passed,
+              downloads[id] == nil, !repairing.contains(id) else { return }
+        repairing.insert(id)
+        defer { repairing.remove(id) }
+        if let model = LocalModel.find(id) {
+            let kind: ModelSpec.Kind = model.kind == .language ? .language : .speech
+            if await local.residency.isHeld(kind) {
+                errors[id] = "\(model.name) is in use right now. Wait for it to finish, then try again."
+                return
+            }
             await local.residency.unloadNow([kind])
         }
+        checks[id] = nil
         let directory = folder.directory(id)
         let marker = folder.markerURL(id)
         let manifest = folder.manifestURL(id)
@@ -273,7 +293,6 @@ public final class ModelManager {
             for path in check.damaged { try? FileManager.default.removeItem(at: directory.appendingPathComponent(path)) }
         }.value
         installed.remove(id)
-        checks[id] = nil
         download(id)
     }
 
@@ -319,7 +338,47 @@ public final class ModelManager {
 
     public var providers: [ProviderConfiguration] { settings.value.providers }
 
-    public func hasKey(_ provider: UUID) -> Bool { ((try? credentials.read(provider)) ?? nil) != nil }
+    public func hasKey(_ provider: UUID) -> Bool { providersWithKeys.contains(provider) }
+
+    /// Loads which saved providers have a Keychain key off `@MainActor` so `hasKey(_:)` stays O(1) in memory.
+    public func refreshKeyStatus() {
+        let credentials = credentials
+        let ids = settings.value.providers.map(\.id)
+        keyCacheTask?.cancel()
+        pendingKeyChanges = [:]
+        keyCacheTask = Task {
+            let found = await Task.detached(priority: .utility) {
+                var result: Set<UUID> = []
+                for id in ids {
+                    if ((try? credentials.read(id)) ?? nil) != nil {
+                        result.insert(id)
+                    }
+                }
+                return result
+            }.value
+            guard !Task.isCancelled else { return }
+            var merged = found
+            for (id, present) in self.pendingKeyChanges {
+                if present { merged.insert(id) } else { merged.remove(id) }
+            }
+            self.providersWithKeys = merged
+            self.pendingKeyChanges = [:]
+            self.keyCacheTask = nil
+        }
+    }
+
+    func waitForKeys() async { await keyCacheTask?.value }
+
+    private func recordKeyPresence(_ present: Bool, for id: UUID) {
+        if present {
+            providersWithKeys.insert(id)
+        } else {
+            providersWithKeys.remove(id)
+        }
+        if keyCacheTask != nil {
+            pendingKeyChanges[id] = present
+        }
+    }
 
     /// Saves a provider and its key. `key` nil keeps the saved key; an empty key removes it.
     public func save(_ provider: ProviderConfiguration, key: String?) throws {
@@ -327,8 +386,10 @@ public final class ModelManager {
         if let key {
             if key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 try credentials.delete(provider.id)
+                recordKeyPresence(false, for: provider.id)
             } else {
                 try credentials.save(key, for: provider.id)
+                recordKeyPresence(true, for: provider.id)
             }
         }
         if let index = settings.value.providers.firstIndex(where: { $0.id == provider.id }) {
@@ -342,6 +403,7 @@ public final class ModelManager {
     /// Removes a provider and its key. Choices that used it go back to the default.
     public func delete(provider id: UUID) throws {
         try credentials.delete(id)
+        recordKeyPresence(false, for: id)
         var value = settings.value
         value.providers.removeAll { $0.id == id }
         for use in [ModelUse.writing, .explain] {
@@ -352,16 +414,28 @@ public final class ModelManager {
         applySettings()
     }
 
-    /// Sends a short request with these settings. `key` nil uses the saved key.
+    /// Sends a short request with these settings. `key` nil uses the saved key; an empty/whitespace key sends no key.
     public func test(_ provider: ProviderConfiguration, key: String?) async throws -> String {
-        let key = try key.flatMap { $0.isEmpty ? nil : $0 } ?? credentials.read(provider.id)
-        return try await cloud.test(provider: provider, apiKey: key)
+        let resolvedKey = try await resolvedAPIKey(for: provider.id, override: key)
+        return try await cloud.test(provider: provider, apiKey: resolvedKey)
     }
 
     /// Lists a server's models (Ollama, LM Studio, OpenRouter, compatible servers).
+    /// `key` nil uses the saved key; an empty/whitespace key sends no key.
     public func discoverModels(_ provider: ProviderConfiguration, key: String?) async throws -> [ProviderModel] {
-        let key = try key.flatMap { $0.isEmpty ? nil : $0 } ?? credentials.read(provider.id)
-        return try await cloud.models(provider: provider, apiKey: key)
+        let resolvedKey = try await resolvedAPIKey(for: provider.id, override: key)
+        return try await cloud.models(provider: provider, apiKey: resolvedKey)
+    }
+
+    private func resolvedAPIKey(for providerID: UUID, override key: String?) async throws -> String? {
+        if let key {
+            let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        let credentials = credentials
+        return try await Task.detached(priority: .userInitiated) {
+            try credentials.read(providerID)
+        }.value
     }
 
     /// The language models to choose from, by source.

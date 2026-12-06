@@ -18,6 +18,7 @@ final class FakeWindowService: WindowService, @unchecked Sendable {
         var focused: [WindowID] = []
         var focusResult = true
         var focusDelay: Duration = .zero
+        var stopDelay: Duration = .zero
     }
 
     init(_ snapshot: WindowListSnapshot = .empty) { state.withLock { $0.snapshot = snapshot } }
@@ -30,6 +31,10 @@ final class FakeWindowService: WindowService, @unchecked Sendable {
 
     func set(focusResult: Bool, delay: Duration = .zero) {
         state.withLock { $0.focusResult = focusResult; $0.focusDelay = delay }
+    }
+
+    func set(stopDelay: Duration) {
+        state.withLock { $0.stopDelay = stopDelay }
     }
 
     /// Publishes a new list to every reader.
@@ -54,7 +59,11 @@ final class FakeWindowService: WindowService, @unchecked Sendable {
     }
 
     func start() async { state.withLock { $0.starts += 1 } }
-    func stop() async { state.withLock { $0.stops += 1 } }
+    func stop() async {
+        let delay = state.withLock { $0.stopDelay }
+        if delay > .zero { try? await Task.sleep(for: delay) }
+        state.withLock { $0.stops += 1 }
+    }
     func refresh(ifOlderThan maxAge: Duration) async {}
 
     func focus(_ id: WindowID, isCurrent: @escaping @Sendable () -> Bool) async -> Bool {

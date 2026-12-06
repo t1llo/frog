@@ -189,7 +189,8 @@ public struct SnapDragSession: Sendable {
         self.pointer = pointer
         self.mouseDown = mouseDown
         origins = [pointer] + readAt.suffix(63)
-        grab = CGPoint(x: pointer.x - window.minX, y: pointer.y - window.minY)
+        let initialGrabY = (mouseDown != nil && pointer.y < window.minY) ? mouseDown!.y - window.minY : pointer.y - window.minY
+        grab = CGPoint(x: pointer.x - window.minX, y: initialGrabY)
         self.edgesPaused = edgesPaused
         self.topEdgePaused = topEdgePaused
         self.travel = travel
@@ -238,7 +239,7 @@ public struct SnapDragSession: Sendable {
                 finished = true
                 return []
             }
-            guard let grab = grab(followedTo: windowFrame) else { path = [point]; return [] }
+            guard let grab = grab(followedTo: windowFrame, displays: displays) else { path = [point]; return [] }
             self.grab = grab
             confirmed = true
             effects.append(.confirmDrag)
@@ -319,13 +320,26 @@ public struct SnapDragSession: Sendable {
     /// Where the pointer holds the window, when its origin moved as far as the pointer did: from
     /// one of the positions the first frame was read at to one of those since the frame was last
     /// read. Nil when the window did not follow the pointer.
-    private func grab(followedTo frame: CGRect) -> CGPoint? {
+    private func grab(followedTo frame: CGRect, displays: [DisplayInfo]) -> CGPoint? {
         let dx = frame.minX - window.minX, dy = frame.minY - window.minY
         guard abs(dx) > 1 || abs(dy) > 1 else { return nil }
-        for point in path.reversed() where origins.contains(where: { origin in
-            abs(point.x - origin.x - dx) <= Self.followTolerance && abs(point.y - origin.y - dy) <= Self.followTolerance
-        }) {
-            return CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)
+        for point in path.reversed() {
+            if origins.contains(where: { origin in
+                abs(point.x - origin.x - dx) <= Self.followTolerance && abs(point.y - origin.y - dy) <= Self.followTolerance
+            }) {
+                return CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)
+            }
+            // When dragged up into the menu bar, macOS clamps frame.minY at visibleFrame.minY while the pointer
+            // continues upward: confirm from horizontal tracking and non-downward window motion, keeping the
+            // unclamped vertical grab offset so Restore does not record a skewed frame.
+            if let display = SnapZoneResolver.display(at: point, in: displays),
+               abs(frame.minY - display.visibleFrame.minY) <= 1,
+               dy <= 1,
+               origins.contains(where: { origin in
+                   point.y < origin.y && abs(point.x - origin.x - dx) <= Self.followTolerance
+               }) {
+                return CGPoint(x: point.x - frame.minX, y: grab.y)
+            }
         }
         return nil
     }

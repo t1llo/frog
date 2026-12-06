@@ -184,4 +184,39 @@ final class CleanerSafetyTests: XCTestCase {
         XCTAssertNil(safety.refusal(for: fixture.home.appendingPathComponent("Library/Application Support/Frogger"), purpose: .leftover))
         XCTAssertNil(safety.refusal(for: fixture.system.appendingPathComponent("Applications/Frogger.app"), purpose: .application))
     }
+
+    func testCaseInsensitivePathsCannotBypassSafetyGuards() throws {
+        let fixture = try CleanerFixture()
+        defer { fixture.remove() }
+        let frogData = fixture.home.appendingPathComponent("Library/Application Support/Frog")
+        let safety = CleanerSafety(roots: fixture.roots, protectedPaths: [frogData])
+        let home = fixture.home, system = fixture.system
+
+        XCTAssertEqual(safety.refusal(for: home.appendingPathComponent(".TRASH/Old.app"), purpose: .junk), trash)
+        XCTAssertEqual(safety.refusal(for: home.appendingPathComponent("library/application support/FROG/history.json"), purpose: .leftover), own)
+        XCTAssertEqual(safety.refusal(for: system.appendingPathComponent("SYSTEM/Library/Caches/x"), purpose: .disk), apple)
+        XCTAssertEqual(safety.refusal(for: system.appendingPathComponent("library/apple/usr/x"), purpose: .disk), apple)
+        XCTAssertEqual(safety.refusal(for: home.appendingPathComponent("library/application support/CLOUDDOCS"), purpose: .leftover), apple)
+        XCTAssertEqual(safety.refusal(for: home.appendingPathComponent("library/mobile documents/com~example"), purpose: .junk), synced)
+        XCTAssertEqual(safety.refusal(for: home.appendingPathComponent("library/cloudstorage/Dropbox"), purpose: .junk), synced)
+        XCTAssertEqual(safety.refusal(for: home.appendingPathComponent("library/keychains/login.keychain-db"), purpose: .junk), personal)
+        XCTAssertEqual(safety.refusal(for: home.appendingPathComponent("library/safari/History.db"), purpose: .junk), personal)
+        XCTAssertEqual(safety.refusal(for: system.appendingPathComponent("library/keychains/System.keychain"), purpose: .leftover), personal)
+        XCTAssertEqual(safety.refusal(for: home.appendingPathComponent("library/caches"), purpose: .leftover), library)
+        XCTAssertEqual(safety.refusal(for: home.appendingPathComponent("LIBRARY"), purpose: .junk), library)
+    }
+
+    func testSymlinkCheckFailsClosedWhenParentDirectoryIsUnreadable() throws {
+        let fixture = try CleanerFixture()
+        defer { fixture.remove() }
+        let safety = CleanerSafety(roots: fixture.roots)
+        let locked = fixture.home.appendingPathComponent("Library/Caches/locked", isDirectory: true)
+        let inner = locked.appendingPathComponent("inner", isDirectory: true)
+        try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked.path) }
+
+        // lstat on locked/inner fails with EACCES for a non-root user; goesThroughLink must fail closed.
+        XCTAssertEqual(safety.refusal(for: inner.appendingPathComponent("file"), purpose: .leftover), link)
+    }
 }

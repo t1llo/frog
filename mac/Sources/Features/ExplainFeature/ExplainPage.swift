@@ -172,6 +172,8 @@ struct ExplainPage: View {
             }
             if !controller.historyLoaded {
                 FrogLoadingNote("Loading history…")
+            } else if let historyError = controller.historyError, controller.history.isEmpty {
+                FrogRowNote(historyError, tone: FrogStyle.warning)
             } else if items.isEmpty {
                 FrogRowNote(controller.history.isEmpty
                             ? "No explanations yet. Select text in any app and trigger Explain."

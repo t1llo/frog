@@ -14,7 +14,15 @@ public enum StayAwakeLength: Equatable, Sendable {
     public init?(_ text: String) {
         var text = text.trimmingCharacters(in: .whitespaces).lowercased()
         if ["", "off", "until-off", "until off", "forever"].contains(text) { self = .untilOff; return }
-        if text.hasPrefix("until") { text = String(text.dropFirst(5)).trimmingCharacters(in: .whitespaces) }
+        let requiresClock: Bool
+        if text.hasPrefix("until") {
+            let rest = text.dropFirst(5)
+            guard let first = rest.first, first.isWhitespace else { return nil }
+            text = rest.trimmingCharacters(in: .whitespaces)
+            requiresClock = true
+        } else {
+            requiresClock = false
+        }
         let clock = text.split(separator: ":", omittingEmptySubsequences: false)
         if clock.count == 2 {
             guard clock.allSatisfy({ !$0.isEmpty && $0.count <= 2 && $0.allSatisfy(\.isASCIIDigit) }),
@@ -23,6 +31,7 @@ public enum StayAwakeLength: Equatable, Sendable {
             self = .until(hour: hour, minute: minute)
             return
         }
+        guard !requiresClock else { return nil }
         // At most a week; every part is checked against that before it is added, so a huge number cannot overflow.
         let cap = Self.maxMinutes
         var minutes = 0

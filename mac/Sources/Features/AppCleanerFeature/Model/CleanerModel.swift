@@ -73,6 +73,8 @@ final class CleanerModel {
     @ObservationIgnored private var forceQuitAnswer: CheckedContinuation<Bool, Never>?
     /// Changes with `stop`, so work that started before never publishes after it.
     @ObservationIgnored private var generation = 0
+    /// Increments for each `reloadApps` run so a cancelled load cannot clobber a newer one's state.
+    @ObservationIgnored private var loadToken = 0
 
     init(dependencies: CleanerDependencies) { self.dependencies = dependencies }
 
@@ -104,7 +106,9 @@ final class CleanerModel {
     func loadApps() async {
         if let loadTask { return await loadTask.value }
         loadingApps = true
-        let task = Task { await reloadApps() }
+        loadToken += 1
+        let token = loadToken
+        let task = Task { await reloadApps(token: token) }
         loadTask = task
         await task.value
     }
@@ -137,23 +141,23 @@ final class CleanerModel {
         await task.value
     }
 
-    private func reloadApps() async {
+    private func reloadApps(token: Int) async {
         let generation = self.generation
         defer {
-            if generation == self.generation {
+            if generation == self.generation, token == self.loadToken {
                 loadingApps = false
                 foundAppCount = nil
                 loadTask = nil
             }
         }
         let urls = await dependencies.applications()
-        guard !Task.isCancelled, generation == self.generation else { return }
+        guard !Task.isCancelled, generation == self.generation, token == self.loadToken else { return }
         foundAppCount = urls.count
         let context = ListContext(roots: dependencies.roots, safety: dependencies.safety, inspector: dependencies.inspector,
                                   displayName: dependencies.displayName, ownBundleID: dependencies.ownBundleID)
         let cache = identityCache
         guard let found = try? await Self.offMain(.utility, { try Self.inspect(urls, context: context, cache: cache) }),
-              !Task.isCancelled, generation == self.generation else { return }
+              !Task.isCancelled, generation == self.generation, token == self.loadToken else { return }
         // A bundle whose Info.plist changed was updated: its size is measured again.
         for (path, entry) in identityCache where found.cache[path]?.stamp != entry.stamp { appSizes[path] = nil }
         identityCache = found.cache
@@ -391,6 +395,7 @@ final class CleanerModel {
     private func isInstalledAgain(_ app: AppIdentity) async -> Bool {
         let gone = key(app.path)
         identitiesLoaded = false
+        loadTask?.cancel()
         loadTask = nil
         await loadApps()
         return identities.contains { $0.bundleID.caseInsensitiveCompare(app.bundleID) == .orderedSame || key($0.path) == gone }
@@ -589,6 +594,7 @@ final class CleanerModel {
     /// Called when the feature is turned off: nothing keeps running and nothing stays in memory.
     func stop() {
         generation += 1
+        loadToken += 1
         for task in [loadTask, appSizeTask, scanTask, sizeTask] { task?.cancel() }
         loadTask = nil; appSizeTask = nil; scanTask = nil; sizeTask = nil
         answerForceQuit(false)
@@ -641,7 +647,7 @@ final class CleanerModel {
         if app.isAppleApp || CleanerSafety.isAppleName(app.bundleID) { return appleApp }
         if isFrog(app.bundleID, ownBundleID: ownBundleID) { return frogItself }
         let path = roots.resolved(app.url).path
-        guard roots.applicationFolders.contains(where: { path.hasPrefix($0.path + "/") }) else { return outsideApplications }
+        guard roots.applicationFolders.contains(where: { CleanerRoots.isInside(path, $0.path, orEqual: false) }) else { return outsideApplications }
         return safety.refusal(for: app.url, purpose: .application)
     }
 

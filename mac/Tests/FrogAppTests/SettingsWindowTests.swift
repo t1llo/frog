@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ServiceManagement
 import SwiftUI
 import Testing
 import FrogCore
@@ -119,6 +120,24 @@ struct SettingsModelTests {
         for _ in 0..<100 where model.isRunning(id) { await Task.yield() }
         #expect(!model.isRunning(id))
     }
+
+    @Test func rapidTogglesSettleOnFinalRequestedState() async {
+        let (_, model) = makeModel(catalog: [PageCountingFeature.self], enabled: false)
+        let id = PageCountingFeature.info.id
+        model.setEnabled(true, id)
+        model.setEnabled(false, id)
+        model.setEnabled(true, id)
+        for _ in 0..<100 where !model.isRunning(id) { await Task.yield() }
+        #expect(model.isEnabled(id))
+        #expect(model.isRunning(id))
+
+        model.setEnabled(false, id)
+        model.setEnabled(true, id)
+        model.setEnabled(false, id)
+        for _ in 0..<100 where model.isRunning(id) { await Task.yield() }
+        #expect(!model.isEnabled(id))
+        #expect(!model.isRunning(id))
+    }
 }
 
 @MainActor
@@ -165,7 +184,51 @@ struct SettingsWindowTests {
         #expect(controller.window.frameAutosaveName == SettingsWindowController.frameName)
         #expect(controller.window.contentMinSize.width >= SettingsRootView.minimumSize.width)
         #expect(controller.window.styleMask.contains(.fullSizeContentView))
+        #expect(!controller.window.collectionBehavior.contains(.fullScreenPrimary))
+        #expect(controller.window.collectionBehavior.contains(.fullScreenNone))
         #expect(controller.window.contentViewController != nil)
+    }
+
+    @Test func windowWillCloseReleasesContentAndPreservesRouteAcrossReopen() {
+        let (environment, _) = makeModel(catalog: [PageCountingFeature.self], enabled: false)
+        let delegate = AppDelegate(environment: environment)
+        delegate.showSettings(.appearance)
+        let firstController = delegate.settingsWindow
+        #expect(firstController != nil)
+        #expect(firstController?.model.route == .appearance)
+        #expect(firstController?.window.contentViewController != nil)
+
+        firstController?.model.route = .models
+        firstController?.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: firstController?.window))
+
+        #expect(firstController?.window.contentViewController == nil)
+        #expect(delegate.settingsWindow == nil)
+        #expect(delegate.lastSettingsRoute == .models)
+
+        // Reopening without an explicit route restores the preserved route on a fresh window controller.
+        delegate.showSettings(nil as SettingsRoute?)
+        let secondController = delegate.settingsWindow
+        #expect(secondController != nil)
+        #expect(secondController !== firstController)
+        #expect(secondController?.model.route == .models)
+        #expect(secondController?.window.contentViewController != nil)
+        secondController?.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: secondController?.window))
+    }
+
+    @Test func loginItemRefreshReflectsExternalStatusChanges() {
+        var status: SMAppService.Status = .notRegistered
+        let login = LoginItem(
+            readStatus: { status },
+            register: { status = .enabled },
+            unregister: { status = .notRegistered }
+        )
+        #expect(!login.enabled)
+        status = .enabled
+        login.refresh()
+        #expect(login.enabled)
+        status = .notRegistered
+        login.refresh()
+        #expect(!login.enabled)
     }
 }
 

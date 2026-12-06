@@ -135,6 +135,24 @@ struct LegacyTOMLReaderTests {
         #expect(TOMLValue.table(parsed).value(at: ["clipboard", "items"])?.intValue == 450)
         #expect(TOMLValue.table(parsed).value(at: ["clipboard", "shortcut"])?.stringValue == "cmd+shift+v")
     }
+
+    @Test func rejectsTrailingGarbageWithoutMutatingRootOrCurrentTable() {
+        let toml = """
+        [clipboard]
+        items = 450
+        [broken] trailing-garbage
+        [[broken-array]] trailing-garbage
+        bad-key = 123 extra-tokens
+        shortcut = "cmd+shift+v"
+        """
+
+        let parsed = LegacyTOMLReader.parse(toml)
+        #expect(parsed["broken"] == nil)
+        #expect(parsed["broken-array"] == nil)
+        #expect(TOMLValue.table(parsed).value(at: ["clipboard", "bad-key"]) == nil)
+        #expect(TOMLValue.table(parsed).value(at: ["clipboard", "items"])?.intValue == 450)
+        #expect(TOMLValue.table(parsed).value(at: ["clipboard", "shortcut"])?.stringValue == "cmd+shift+v")
+    }
 }
 
 // MARK: - LegacySettingsImporter tests
@@ -930,5 +948,119 @@ struct LegacySettingsImporterTests {
         // Carbon bits: cmd=256, shift=512, option=2048, control=4096
         let carbon = JSONValue.object(["keyCode": .number(49), "modifiers": .number(Double(256 | 512 | 2048 | 4096))])
         #expect(LegacySettingsImporter.parseCarbonHotkey(carbon) == KeyCombo(keyCode: 49, modifiers: [.command, .option, .control, .shift]))
+
+        // Out-of-range modifiers / keyCodes return nil without trapping on integer overflow.
+        let overflowMods = JSONValue.object(["keyCode": .number(49), "modifiers": .number(Double(UInt32.max) + 1)])
+        #expect(LegacySettingsImporter.parseCarbonHotkey(overflowMods) == nil)
+        let hugeMods = JSONValue.object(["keyCode": .number(49), "modifiers": .number(1e12)])
+        #expect(LegacySettingsImporter.parseCarbonHotkey(hugeMods) == nil)
+        let negativeMods = JSONValue.object(["keyCode": .number(49), "modifiers": .number(-1)])
+        #expect(LegacySettingsImporter.parseCarbonHotkey(negativeMods) == nil)
+        let overflowKey = JSONValue.object(["keyCode": .number(70_000), "modifiers": .number(256)])
+        #expect(LegacySettingsImporter.parseCarbonHotkey(overflowKey) == nil)
+    }
+
+    @Test func customPanelWritingRuleImportsAsNonDestructiveCopy() throws {
+        let temp = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let legacyDir = temp.appendingPathComponent("legacy", isDirectory: true)
+        try FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+        let settingsURL = temp.appendingPathComponent("settings.json")
+
+        let customPanelID = UUID(uuidString: "11111111-aaaa-bbbb-cccc-111111111111")!
+        let jsonText = """
+        {
+          "version": 1,
+          "rules": [
+            {
+              "id": "\(customPanelID.uuidString)",
+              "name": "Analyze Tone",
+              "instructions": "Describe the tone of the selected text.",
+              "enabled": true,
+              "preset": false,
+              "action": { "category": "text", "textOutput": "panel", "bubble": true, "commandBar": true }
+            }
+          ]
+        }
+        """
+        try Data(jsonText.utf8).write(to: legacyDir.appendingPathComponent("config.json"))
+        #expect(LegacySettingsImporter.importIfNeeded(from: legacyDir, to: settingsURL) == true)
+
+        let store = SettingsStore(persistence: FileSettingsPersistence(url: settingsURL))
+        let writing = store.box(for: "writing", WritingSettings.self).value
+        let rule = try #require(writing.rules.first { $0.id == customPanelID })
+        #expect(rule.output == .copy)
+    }
+
+    @Test func systemMonitorKeepsTrueDefaultForLegacyJSONFalseButHonorsExplicitTOMLFalse() throws {
+        let temp = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: temp) }
+
+        // Legacy config.json only with default menuBarItem: false -> keeps new default `true`.
+        let legacyJSONOnly = temp.appendingPathComponent("legacy-json", isDirectory: true)
+        try FileManager.default.createDirectory(at: legacyJSONOnly, withIntermediateDirectories: true)
+        let jsonSettingsURL = temp.appendingPathComponent("json-only/settings.json")
+        let jsonText = """
+        {
+          "version": 1,
+          "preferences": {
+            "toolkit": {
+              "systemMonitor": { "menuBarItem": false, "menuBarStyle": "bars" }
+            }
+          }
+        }
+        """
+        try Data(jsonText.utf8).write(to: legacyJSONOnly.appendingPathComponent("config.json"))
+        #expect(LegacySettingsImporter.importIfNeeded(from: legacyJSONOnly, to: jsonSettingsURL) == true)
+        let jsonStore = SettingsStore(persistence: FileSettingsPersistence(url: jsonSettingsURL))
+        let monitorFromJSON = jsonStore.box(for: "system-monitor", SystemMonitorSettings.self).value
+        #expect(monitorFromJSON.menuBarItem == true)
+        #expect(monitorFromJSON.menuBarStyle == .bars)
+
+        // Explicit config.toml `menu-bar-item = false` -> honored as `false`.
+        let legacyTOML = temp.appendingPathComponent("legacy-toml", isDirectory: true)
+        try FileManager.default.createDirectory(at: legacyTOML, withIntermediateDirectories: true)
+        let tomlSettingsURL = temp.appendingPathComponent("toml/settings.json")
+        let tomlText = """
+        [system-monitor]
+        menu-bar-item = false
+        """
+        try Data(tomlText.utf8).write(to: legacyTOML.appendingPathComponent("config.toml"))
+        #expect(LegacySettingsImporter.importIfNeeded(from: legacyTOML, to: tomlSettingsURL) == true)
+        let tomlStore = SettingsStore(persistence: FileSettingsPersistence(url: tomlSettingsURL))
+        let monitorFromTOML = tomlStore.box(for: "system-monitor", SystemMonitorSettings.self).value
+        #expect(monitorFromTOML.menuBarItem == false)
+    }
+
+    @Test func importEnforcesRestrictivePosixPermissionsOnSupportDirectoryAndSettingsFile() throws {
+        let temp = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let legacyDir = temp.appendingPathComponent("legacy", isDirectory: true)
+        try FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+        try Data("appearance = \"dark\"\n".utf8).write(to: legacyDir.appendingPathComponent("config.toml"))
+
+        let supportDir = temp.appendingPathComponent("fresh-support", isDirectory: true)
+        let settingsURL = supportDir.appendingPathComponent("settings.json")
+        #expect(LegacySettingsImporter.importIfNeeded(from: legacyDir, to: settingsURL) == true)
+
+        let dirPerms = try #require(
+            (FileManager.default.attributesOfItem(atPath: supportDir.path)[.posixPermissions] as? NSNumber)?.intValue
+        )
+        let filePerms = try #require(
+            (FileManager.default.attributesOfItem(atPath: settingsURL.path)[.posixPermissions] as? NSNumber)?.intValue
+        )
+        #expect((dirPerms & 0o777) == 0o700)
+        #expect((filePerms & 0o777) == 0o600)
+
+        // Pre-existing 0o755 support directory is tightened to 0o700 on import as well.
+        let existingDir = temp.appendingPathComponent("existing-support", isDirectory: true)
+        try FileManager.default.createDirectory(at: existingDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: existingDir.path)
+        let existingSettingsURL = existingDir.appendingPathComponent("settings.json")
+        #expect(LegacySettingsImporter.importIfNeeded(from: legacyDir, to: existingSettingsURL) == true)
+        let tightenedPerms = try #require(
+            (FileManager.default.attributesOfItem(atPath: existingDir.path)[.posixPermissions] as? NSNumber)?.intValue
+        )
+        #expect((tightenedPerms & 0o777) == 0o700)
     }
 }

@@ -42,9 +42,9 @@ actor ClaudeCodeScanner {
 
     /// Reads the files with new lines, the most recently written first, and stops at `deadline` once at least one
     /// file is read. A month of busy logs is gigabytes, while today's calls are in the few files written last.
-    /// Returns the records it found, by key, and whether every file is read.
+    /// Returns the records it found, by key, whether every file is read, and whether writing to the sink failed.
     @discardableResult
-    func scan(roots: [URL], until deadline: Date? = nil) async -> (records: [String: TokenRecord], complete: Bool) {
+    func scan(roots: [URL], until deadline: Date? = nil) async -> (records: [String: TokenRecord], complete: Bool, failed: Bool) {
         let paths = roots.map(\.standardizedFileURL.path)
         if paths != progress.working.roots {
             // Records do not say which folder they came from; an added folder only adds its own files.
@@ -62,14 +62,14 @@ actor ClaudeCodeScanner {
                 if file.size != offset { pending.append(file) }
             }
         }
-        if Task.isCancelled { progress.rollback(); return ([:], false) }
+        if Task.isCancelled { progress.rollback(); return ([:], false, false) }
         // Files gone, or older than the horizon, are forgotten; read again from the start should they change.
         progress.working.offsets = listed
         pending.sort { $0.modified > $1.modified }
         var complete = true
         var found: [String: TokenRecord] = [:]
         for (index, file) in pending.enumerated() {
-            if Task.isCancelled { progress.rollback(); return ([:], false) }
+            if Task.isCancelled { progress.rollback(); return ([:], false, false) }
             var start = progress.working.offsets[file.url.path] ?? 0
             if file.size < start { start = 0 }  // rewritten or truncated
             let read = usageLines(in: file.url, from: start) { line in
@@ -79,7 +79,7 @@ actor ClaudeCodeScanner {
             progress.working.offsets[file.url.path] = start + read
             if let deadline, index < pending.count - 1, Date() >= deadline { complete = false; break }
         }
-        if Task.isCancelled { progress.rollback(); return ([:], false) }
+        if Task.isCancelled { progress.rollback(); return ([:], false, false) }
         do {
             if !found.isEmpty {
                 try await sink.insert(found.map { $0.value.logged(key: "claude:" + $0.key) })
@@ -88,12 +88,12 @@ actor ClaudeCodeScanner {
             progress.commit()
         } catch {
             progress.rollback()
-            return ([:], false)
+            return ([:], false, true)
         }
         let forget = now.addingTimeInterval(-Self.mergeWindow)
         recent = recent.filter { $0.value.date >= forget }
         fastResponses.formIntersection(recent.keys)
-        return (found, complete)
+        return (found, complete, false)
     }
 
     private static let needle = Data("\"usage\"".utf8)

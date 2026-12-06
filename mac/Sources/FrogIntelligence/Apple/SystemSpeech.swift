@@ -68,6 +68,7 @@ final class AppleTranscriber: StreamingTranscriber, @unchecked Sendable {
     private var results: Task<String, any Error>?
     private var setup: Task<Void, any Error>?
     private var failed = false
+    private var cancelled = false
     private let log = Log(category: "apple-speech")
 
     init(language: String?) {
@@ -101,8 +102,19 @@ final class AppleTranscriber: StreamingTranscriber, @unchecked Sendable {
             }
             return finished
         }
-        try await analyzer.start(inputSequence: stream)
-        lock.withLock {
+        do {
+            try await analyzer.start(inputSequence: stream)
+        } catch {
+            continuation.finish()
+            results.cancel()
+            await analyzer.cancelAndFinishNow()
+            throw error
+        }
+        let stored = lock.withLock { () -> Bool in
+            guard !cancelled, !Task.isCancelled else {
+                pending = []
+                return false
+            }
             self.analyzer = analyzer
             self.results = results
             self.converter = converter
@@ -110,11 +122,19 @@ final class AppleTranscriber: StreamingTranscriber, @unchecked Sendable {
             // What was recorded meanwhile goes first, before any later sample can.
             for samples in pending { if let buffer = converter.buffer(samples) { continuation.yield(AnalyzerInput(buffer: buffer)) } }
             pending = []
+            return true
+        }
+        if !stored {
+            continuation.finish()
+            results.cancel()
+            await analyzer.cancelAndFinishNow()
+            throw CancellationError()
         }
     }
 
     func append(_ samples: [Float]) {
         let target = lock.withLock { () -> (AsyncStream<AnalyzerInput>.Continuation, Converter)? in
+            guard !cancelled else { return nil }
             guard let input, let converter else {
                 pending.append(samples)
                 return nil
@@ -134,9 +154,17 @@ final class AppleTranscriber: StreamingTranscriber, @unchecked Sendable {
                 let (input, analyzer, results) = lock.withLock { (self.input, self.analyzer, self.results) }
                 if let input, let analyzer, let results {
                     input.finish()
-                    try await analyzer.finalizeAndFinishThroughEndOfInput()
-                    return try await results.value
+                    do {
+                        try await analyzer.finalizeAndFinishThroughEndOfInput()
+                        return try await results.value
+                    } catch {
+                        results.cancel()
+                        await analyzer.cancelAndFinishNow()
+                        throw error
+                    }
                 }
+            } catch is CancellationError {
+                throw CancellationError()
             } catch let error as IntelligenceError where !error.isTransient {
                 throw error
             } catch {
@@ -153,6 +181,7 @@ final class AppleTranscriber: StreamingTranscriber, @unchecked Sendable {
             throw IntelligenceError("Apple's speech recognition doesn't support this language. Choose Parakeet or a provider for dictation.")
         }
         try await AppleSpeech.installAssets(locale)
+        try Task.checkCancellation()
         let module = AppleSpeech.transcriber(locale)
         let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module])
         let converter = try Converter(target: format)
@@ -165,29 +194,46 @@ final class AppleTranscriber: StreamingTranscriber, @unchecked Sendable {
             }
             return text
         }
-        try await analyzer.start(inputSequence: stream)
-        var offset = 0
-        while offset < audio.count {
-            let end = min(audio.count, offset + 16_000)
-            if let buffer = converter.buffer(Array(audio[offset..<end])) { continuation.yield(AnalyzerInput(buffer: buffer)) }
-            offset = end
-        }
-        continuation.finish()
         do {
+            try await analyzer.start(inputSequence: stream)
+            var offset = 0
+            while offset < audio.count {
+                try Task.checkCancellation()
+                let end = min(audio.count, offset + 16_000)
+                if let buffer = converter.buffer(Array(audio[offset..<end])) { continuation.yield(AnalyzerInput(buffer: buffer)) }
+                offset = end
+            }
+            continuation.finish()
             try await analyzer.finalizeAndFinishThroughEndOfInput()
             return try await results.value
-        } catch {
+        } catch is CancellationError {
+            continuation.finish()
             results.cancel()
+            await analyzer.cancelAndFinishNow()
+            throw CancellationError()
+        } catch {
+            continuation.finish()
+            results.cancel()
+            await analyzer.cancelAndFinishNow()
             throw IntelligenceError("Apple's speech recognition failed. Try again.", transient: true)
         }
     }
 
     func cancel() async {
-        let (setup, input, analyzer, results) = lock.withLock { (self.setup, self.input, self.analyzer, self.results) }
+        let (setup, input, analyzer, results) = lock.withLock {
+            self.cancelled = true
+            self.pending = []
+            let snapshot = (self.setup, self.input, self.analyzer, self.results)
+            self.input = nil
+            self.analyzer = nil
+            self.results = nil
+            return snapshot
+        }
         setup?.cancel()
         input?.finish()
         results?.cancel()
         await analyzer?.cancelAndFinishNow()
+        _ = try? await setup?.value
         partialsContinuation.finish()
     }
 }

@@ -46,6 +46,7 @@ public actor InferenceResponder {
         var task: Task<Void, Never>?
         var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
         var lastPoll = ContinuousClock.now
+        var cancelledByClient = false
     }
 
     public init(language: any LanguageRuntime = UnavailableRuntime(), speech: any SpeechRuntime = UnavailableRuntime(),
@@ -66,7 +67,9 @@ public actor InferenceResponder {
         inFlight += 1
         defer {
             inFlight -= 1
-            if request.command == .unload || request.command == .poll { Task { await self.reportIfIdle() } }
+            if request.command == .unload || request.command == .poll || request.command == .cancel {
+                Task { await self.reportIfIdle() }
+            }
         }
         do {
             return try await handle(request)
@@ -107,7 +110,16 @@ public actor InferenceResponder {
             let session = try required(request.session, "session")
             return InferenceReply(pieces: try await poll(session, after: max(0, request.after ?? 0)))
         case .cancel:
-            if let session = request.session { generations[session]?.task?.cancel() }
+            if let session = request.session, generations[session] != nil {
+                generations[session]?.cancelledByClient = true
+                if let task = generations[session]?.task {
+                    task.cancel()
+                } else {
+                    wake(session)
+                    generations[session] = nil
+                    Task { await self.reportIfIdle() }
+                }
+            }
             return InferenceReply()
         case .transcribe:
             let spec = try required(request.model, "model")
@@ -197,6 +209,10 @@ public actor InferenceResponder {
             $0.loading = false
         }
         generations[session]?.task = nil
+        if generations[session]?.cancelledByClient == true {
+            generations[session] = nil
+            Task { await self.reportIfIdle() }
+        }
     }
 
     private func wake(_ session: UUID) {

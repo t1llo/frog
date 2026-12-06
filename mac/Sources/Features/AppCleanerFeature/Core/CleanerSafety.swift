@@ -23,8 +23,8 @@ struct CleanerSafety: Sendable {
             location.domains.compactMap { roots.folder(location, $0) }
         }
         self.locationFolders = locationFolders
-        wholeFolders = Set([roots.home, roots.system, roots.userLibrary, roots.systemLibrary].map(\.path)
-            + locationFolders.map(\.path))
+        wholeFolders = Set(([roots.home, roots.system, roots.userLibrary, roots.systemLibrary] + locationFolders)
+            .map { $0.path.lowercased() })
         // Both spellings, so a protected folder reached through a link is still protected.
         self.protectedPaths = Array(Set(protectedPaths.flatMap { url -> [String] in
             let given = roots.resolved(url).path
@@ -98,7 +98,7 @@ struct CleanerSafety: Sendable {
             return Self.personalData
         }
 
-        if wholeFolders.contains(path) { return Self.wholeLibrary }
+        if wholeFolders.contains(path.lowercased()) { return Self.wholeLibrary }
         if let root, goesThroughLink(path, root: root) { return Self.throughLink }
         if let flags = fileFlags(item), flags & Self.restrictedFlag != 0 { return Self.restricted }
         return isInScope(path, purpose: purpose) ? nil : Self.outside
@@ -133,7 +133,12 @@ struct CleanerSafety: Sendable {
         for component in relative.split(separator: "/").dropLast() {
             parent = parent == "/" ? "/" + component : parent + "/" + component
             var info = stat()
-            guard lstat(parent, &info) == 0 else { return false }
+            if lstat(parent, &info) != 0 {
+                // Non-existent intermediate directories are not symlinks; any other error (EACCES, EPERM, ELOOP, ...)
+                // fails closed so Frog cannot traverse an unverifiable path.
+                if errno == ENOENT || errno == ENOTDIR { return false }
+                return true
+            }
             if (info.st_mode & S_IFMT) == S_IFLNK { return true }
         }
         return false

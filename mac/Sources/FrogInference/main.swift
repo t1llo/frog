@@ -13,19 +13,43 @@ let name = Bundle.main.bundleIdentifier ?? InferenceService.serviceName()
 
 /// Exits when the service has been idle (no model, no request, no generation) for a moment.
 final class IdleExit: Sendable {
-    private let generation = Mutex(0)
+    private struct State {
+        var generation = 0
+        var pending = 0
+    }
+
+    private let state = Mutex(State())
+
+    func beginMessage() {
+        state.withLock {
+            $0.generation += 1
+            $0.pending += 1
+        }
+    }
+
+    func endMessage() {
+        state.withLock {
+            $0.pending = max(0, $0.pending - 1)
+        }
+    }
 
     func schedule(_ responder: @escaping @Sendable () -> InferenceResponder?) {
-        let mine = generation.withLock { $0 += 1; return $0 }
+        let mine = state.withLock { state -> Int in
+            state.generation += 1
+            return state.generation
+        }
         Task {
             try? await Task.sleep(for: .seconds(2))
-            guard generation.withLock({ $0 }) == mine, let responder = responder(), await responder.isIdle else { return }
+            guard state.withLock({ $0.generation == mine && $0.pending == 0 }),
+                  let responder = responder(),
+                  await responder.isIdle,
+                  state.withLock({ $0.generation == mine && $0.pending == 0 }) else { return }
             log.info("Nothing loaded, exiting to give the memory back")
             exit(0)
         }
     }
 
-    func touch() { generation.withLock { $0 += 1 } }
+    func touch() { state.withLock { $0.generation += 1 } }
 }
 
 let idle = IdleExit()
@@ -80,8 +104,10 @@ do {
             } catch {
                 return InferenceReply(error: "FrogInference could not read the request. Update Frog.")
             }
+            idle.beginMessage()
             // Model work takes seconds: answer from a task, so the session keeps taking messages (polls, cancels).
             Task {
+                defer { idle.endMessage() }
                 pending.send(await responder.reply(to: decoded))
             }
             return nil

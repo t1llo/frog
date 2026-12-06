@@ -15,6 +15,8 @@ struct ClaudePollingState: Codable, Equatable, Sendable {
     private(set) var authIdentity: String?
     private(set) var authSource: ClaudeLoginSource?
     private(set) var authLabel: String?
+    /// Persisted so plan-specific layout (such as Ultra having no session window) survives relaunch and 429 cooldowns.
+    private(set) var authPlan: String?
     /// Optional so state saved by earlier versions still loads.
     private(set) var nextRenewalAt: Date?
     private(set) var renewalInterval: TimeInterval?
@@ -59,7 +61,7 @@ struct ClaudePollingState: Codable, Equatable, Sendable {
 
     mutating func clearReading() {
         usage = nil; lastGoodAt = nil; lastFailure = nil
-        authIdentity = nil; authSource = nil; authLabel = nil
+        authIdentity = nil; authSource = nil; authLabel = nil; authPlan = nil
         // A profile change must not erase the global request gate or learned backoff.
     }
 
@@ -68,6 +70,7 @@ struct ClaudePollingState: Codable, Equatable, Sendable {
         authIdentity = auth.identity
         authSource = auth.source
         authLabel = auth.label
+        authPlan = auth.plan
     }
 
     mutating func succeeded(_ usage: Usage, at now: Date) {
@@ -148,5 +151,31 @@ struct LiveFetchSchedule: Sendable {
         guard let error = error as? FetchError, error.isTransient else { return }
         interval = min(interval * 2, 600)
         nextAt = now.addingTimeInterval(max(interval, error.retryAfter ?? 0))
+    }
+}
+
+/// When ChatGPT's daily plan history and account activity may be asked for again: every ten minutes on success,
+/// backing off exponentially up to an hour while failing, and never sooner than a 429's Retry-After.
+struct HistoryFetchSchedule: Sendable {
+    static let successPace: TimeInterval = 600
+    static let initialBackoff: TimeInterval = 300
+    static let maxBackoff: TimeInterval = 3600
+    private(set) var backoff: TimeInterval = initialBackoff
+    private(set) var nextAt = Date.distantPast
+
+    func isDue(at now: Date) -> Bool { now >= nextAt }
+
+    mutating func record(succeeded: Bool, errors: [any Error], at now: Date) {
+        let retryAfter = errors.compactMap { ($0 as? FetchError)?.retryAfter }.max() ?? 0
+        if errors.isEmpty {
+            backoff = Self.initialBackoff
+            nextAt = now.addingTimeInterval(Self.successPace)
+        } else if succeeded {
+            nextAt = now.addingTimeInterval(max(Self.successPace, retryAfter))
+        } else {
+            let wait = max(backoff, retryAfter)
+            backoff = min(backoff * 2, Self.maxBackoff)
+            nextAt = now.addingTimeInterval(wait)
+        }
     }
 }

@@ -112,6 +112,7 @@ final class ClaudeStore {
         lastGoodAt = polling.lastGoodAt
         lastError = polling.lastFailure
         authLabel = polling.authLabel
+        authPlan = polling.authPlan
     }
 
     private func save() {

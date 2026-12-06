@@ -282,7 +282,7 @@ struct MenuBarPictureLayout: Layout {
 
 /// Reports whether the page's window can be seen: on screen, not minimised, not covered. Calls back on the next turn
 /// of the run loop, never while SwiftUI builds or takes down the view.
-private struct PageVisibility: NSViewRepresentable {
+struct PageVisibility: NSViewRepresentable {
     let changed: @MainActor (Bool) -> Void
 
     func makeNSView(context: Context) -> VisibilityView { VisibilityView(changed: changed) }
@@ -324,13 +324,13 @@ private struct PageVisibility: NSViewRepresentable {
             return window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
         }
 
-        private func deliver(_ visible: Bool) {
+        func deliver(_ visible: Bool) {
             guard last != visible else { return }
             last = visible
             let callback = changed
             DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated {
-                    guard self == nil || self?.last == visible else { return }
+                    guard visible ? (self?.last == true) : (self == nil || self?.last == false) else { return }
                     callback(visible)
                 }
             }

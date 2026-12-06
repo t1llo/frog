@@ -52,8 +52,10 @@ final class FakePanel: ReferencePresenting {
     private(set) var isShown = false
     private(set) var shows: [CGFloat] = []
     private(set) var hides = 0
+    private(set) var tearDowns = 0
     func show(height: CGFloat) { isShown = true; shows.append(height) }
     func hide() { if isShown { hides += 1 }; isShown = false }
+    func tearDown() { hide(); tearDowns += 1 }
 }
 
 @MainActor
@@ -75,6 +77,9 @@ final class Harness {
     let persistence: MemorySettingsPersistence
     let store: SettingsStore
     let services = Services()
+    let workspaceCenter = NotificationCenter()
+    var modifiersDown = true
+    var heldWatchdogInterval: Duration = .milliseconds(20)
     private(set) var locks = 0
     private(set) var panelsMade = 0
     var feature: ShortcutsFeature!
@@ -104,7 +109,10 @@ final class Harness {
                 self?.panelsMade += 1
                 return self!.panel
             },
-            maximumPanelHeight: { 600 })
+            maximumPanelHeight: { 600 },
+            areModifiersDown: { [weak self] _ in self?.modifiersDown ?? true },
+            heldWatchdogInterval: heldWatchdogInterval,
+            workspaceCenter: workspaceCenter)
         return ShortcutsFeature(context: context, environment: environment)
     }
 

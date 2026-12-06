@@ -106,27 +106,29 @@ actor OpenCodeReader {
         /// The SQLite result code of the call that failed.
         case failed(Int32)
         case cancelled
-
-        /// A read-only connection cannot recreate the -wal and -shm files OpenCode removes when it quits, and then
-        /// fails with SQLITE_CANTOPEN or SQLITE_READONLY. A normal connection can read such a database.
-        var needsReadWrite: Bool {
-            guard case .failed(let code) = self else { return false }
-            return code & 0xff == SQLITE_CANTOPEN || code & 0xff == SQLITE_READONLY
-        }
     }
 
-    /// Opened through SQLite itself, so writes still sitting in the -wal file are seen. Only a read-only connection
-    /// that cannot reach the WAL index is retried as a normal connection. Either way it only runs SELECTs.
+    /// SQLite URI for opening a quiescent database with `immutable=1`, performing zero writes, checkpoints,
+    /// or `-wal`/`-shm` creation.
+    static func immutableURI(_ url: URL) -> String {
+        URL(fileURLWithPath: url.path).absoluteString + "?immutable=1"
+    }
+
+    /// Opened strictly read-only, never mutating OpenCode's database. When `-wal` (or rollback `-journal`) exists,
+    /// SQLite reads live WAL contents with `SQLITE_OPEN_READONLY`; when no WAL/journal exists (such as after
+    /// OpenCode quits cleanly), `immutable=1` reads the database without creating `-wal`/`-shm` or changing mtime.
     static func query(_ url: URL, since: Int64) -> Outcome {
-        let outcome = query(url, since: since, flags: SQLITE_OPEN_READONLY)
-        guard outcome.needsReadWrite else { return outcome }
-        guard !Task.isCancelled else { return .cancelled }
-        return query(url, since: since, flags: SQLITE_OPEN_READWRITE)
+        let hasActiveJournal = FileManager.default.fileExists(atPath: url.path + "-wal")
+            || FileManager.default.fileExists(atPath: url.path + "-journal")
+        if hasActiveJournal {
+            return query(target: url.path, since: since, flags: SQLITE_OPEN_READONLY)
+        }
+        return query(target: immutableURI(url), since: since, flags: SQLITE_OPEN_READONLY | SQLITE_OPEN_URI)
     }
 
-    private static func query(_ url: URL, since: Int64, flags: Int32) -> Outcome {
+    private static func query(target: String, since: Int64, flags: Int32) -> Outcome {
         var db: OpaquePointer?
-        let opened = sqlite3_open_v2(url.path, &db, flags, nil)
+        let opened = sqlite3_open_v2(target, &db, flags, nil)
         guard opened == SQLITE_OK else { sqlite3_close(db); return .failed(opened) }
         defer { sqlite3_close(db) }
         sqlite3_busy_timeout(db, 2000)
@@ -157,7 +159,7 @@ actor OpenCodeReader {
                    json_extract(data,'$.tokens.cache.write')
             FROM \(table)
             WHERE time_created >= ?1
-              AND CASE WHEN json_valid(data) THEN \(assistant) ELSE 0 END
+              AND CASE WHEN json_valid(data) THEN \(assistant) AND json_extract(data,'$.time.completed') IS NOT NULL ELSE 0 END
             """
         }.joined(separator: " UNION ALL ")
         var statement: OpaquePointer?
@@ -179,6 +181,8 @@ actor OpenCodeReader {
             case "anthropic": provider = .claude
             default: continue  // Copilot, OpenRouter, Zen and others bill differently
             }
+            let completed = text(3)
+            guard !completed.isEmpty else { continue }  // still streaming; wait for completion to avoid transient keys
             let model = normalize(text(1))
             let input = int(4), output = int(5) + int(6), read = int(7), write = int(8)
             guard input + output + read + write > 0 else { continue }  // not yet answered
@@ -188,7 +192,7 @@ actor OpenCodeReader {
             let cost = provider == .openai
                 ? openAICost(model: model, input: input, output: output, cacheWrite: write, cacheRead: read)
                 : apiCost(model: model, input: input, output: output, cacheWrite5m: write, cacheWrite1h: 0, cacheRead: read, fast: false)
-            let key = [providerID, model, text(2), text(3), "\(input)", "\(output)", "\(read)", "\(write)"].joined(separator: "|")
+            let key = [providerID, model, text(2), completed].joined(separator: "|")
             rows.append((key, TokenRecord(date: date, model: model, provider: provider, source: .opencode,
                                           input: input, output: output, cacheWrite: write, cacheRead: read, cost: cost)))
         }

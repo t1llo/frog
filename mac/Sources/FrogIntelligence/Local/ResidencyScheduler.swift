@@ -67,6 +67,7 @@ actor ResidencyScheduler {
 
     var pendingTimers: Set<ModelSpec.Kind> { Set(timers.keys) }
     var residentKinds: Set<ModelSpec.Kind> { resident }
+    func isHeld(_ kind: ModelSpec.Kind) -> Bool { (holds[kind] ?? 0) > 0 }
 
     private func schedule(_ kind: ModelSpec.Kind) {
         timers.removeValue(forKey: kind)?.cancel()

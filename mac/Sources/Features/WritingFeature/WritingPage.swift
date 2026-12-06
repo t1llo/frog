@@ -61,6 +61,7 @@ public struct WritingPage: View {
             WritingRuleEditor(model: model, rule: rule) { copy in
                 editingRule = copy
             }
+            .id(rule.id)
         }
         .sheet(item: $tryingRule) { rule in
             WritingTryView(model: model, rule: rule)

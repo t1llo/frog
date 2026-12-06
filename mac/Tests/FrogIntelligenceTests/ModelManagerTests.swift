@@ -89,11 +89,14 @@ struct ModelManagerTests {
     private func makeManager(root: URL,
                              downloads: any DownloadTransport,
                              http: any HTTPTransport = StubHTTP(data: { _ in (Data(), HTTPURLResponse(url: URL(string: "https://x")!, statusCode: 200, httpVersion: nil, headerFields: nil)!) }),
-                             credentials: InMemoryCredentialStore = InMemoryCredentialStore(),
+                             credentials: any CredentialStore = InMemoryCredentialStore(),
                              responder: InferenceResponder = InferenceResponder(),
-                             system: any SystemLanguageBackend = StubSystemBackend()) -> (ModelManager, CountingTransport, SettingsStore) {
-        let store = SettingsStore(persistence: MemorySettingsPersistence())
+                             system: any SystemLanguageBackend = StubSystemBackend(),
+                             initialSettings: ModelsSettings? = nil) -> (ModelManager, CountingTransport, SettingsStore) {
+        let persistence = MemorySettingsPersistence()
+        let store = SettingsStore(persistence: persistence)
         let box = store.box(for: ModelsSettings.id, ModelsSettings.self)
+        if let initialSettings { box.value = initialSettings }
         let state = IntelligenceState(box.value)
         let transport = CountingTransport(responder)
         let client = InferenceClient(timeout: .seconds(5)) { transport }
@@ -264,5 +267,130 @@ struct ModelManagerTests {
         await manager.refreshSystemAvailability()
         #expect(manager.systemLanguage == .available)
         #expect(manager.systemSpeech == .available)
+    }
+
+    @Test func testAndDiscoverRespectExplicitEmptyKeyAndHasKeyUsesInMemoryCache() async throws {
+        final class CountingCredentialStore: CredentialStore {
+            private let inner = InMemoryCredentialStore()
+            let readCount = Mutex(0)
+            init(_ seed: [UUID: String] = [:]) {
+                for (k, v) in seed { try? inner.save(v, for: k) }
+            }
+            func save(_ key: String, for provider: UUID) throws { try inner.save(key, for: provider) }
+            func read(_ provider: UUID) throws -> String? {
+                readCount.withLock { $0 += 1 }
+                return try inner.read(provider)
+            }
+            func delete(_ provider: UUID) throws { try inner.delete(provider) }
+        }
+
+        let root = try tempFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let seenAuthHeaders = Mutex<[String?]>([])
+        let http = StubHTTP { req in
+            seenAuthHeaders.withLock { $0.append(req.value(forHTTPHeaderField: "Authorization")) }
+            let url = req.url!
+            if url.path.hasSuffix("/models") {
+                return (Data(#"{"data":[{"id":"m-1","name":"Model One"}]}"#.utf8),
+                        HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            return (Data(#"{"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}]}"#.utf8),
+                    HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+
+        let preSaved = ProviderConfiguration(kind: .compatible, name: "Custom", endpoint: "http://localhost:8080/v1",
+                                             models: [ProviderModel(id: "m-1")])
+        let creds = CountingCredentialStore([preSaved.id: "sk-existing"])
+        var initial = ModelsSettings()
+        initial.providers = [preSaved]
+        let emptyDownloads = ScriptedDownloadTransport(files: { _ in [] }, fetch: { _, _, _ in throw URLError(.cancelled) })
+        let (manager, _, _) = makeManager(root: root, downloads: emptyDownloads, http: http,
+                                          credentials: creds, initialSettings: initial)
+        await manager.waitForKeys()
+        await manager.waitForInventory()
+
+        // hasKey must use the cached providersWithKeys set with ZERO additional Keychain reads.
+        let readsAfterInit = creds.readCount.withLock { $0 }
+        #expect(manager.hasKey(preSaved.id) == true)
+        #expect(manager.hasKey(UUID()) == false)
+        #expect(creds.readCount.withLock { $0 } == readsAfterInit)
+
+        // Passing empty/whitespace key to test() and discoverModels() must NOT fall back to the saved Keychain key.
+        _ = try await manager.test(preSaved, key: "")
+        _ = try await manager.discoverModels(preSaved, key: "   ")
+        #expect(seenAuthHeaders.withLock { $0 } == [nil, nil])
+        #expect(creds.readCount.withLock { $0 } == readsAfterInit)
+
+        // Passing nil uses the saved key.
+        _ = try await manager.test(preSaved, key: nil)
+        #expect(seenAuthHeaders.withLock { $0.last } == "Bearer sk-existing")
+
+        // Saving empty key updates cache without Keychain read on hasKey.
+        try manager.save(preSaved, key: "")
+        let readsAfterClear = creds.readCount.withLock { $0 }
+        #expect(manager.hasKey(preSaved.id) == false)
+        #expect(creds.readCount.withLock { $0 } == readsAfterClear)
+    }
+
+    @Test func deleteRefusesWhileModelIsHeldAndRepairGuardsReentrancy() async throws {
+        let root = try tempFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let (files, payloads) = mlxFixture()
+        let downloadStarts = Mutex(0)
+        let transport = ScriptedDownloadTransport(files: { _ in
+            downloadStarts.withLock { $0 += 1 }
+            try? await Task.sleep(for: .milliseconds(30))
+            return files
+        }, fetch: { _, path, offset in
+            let data = payloads[path]!
+            let slice = offset > 0 ? data[Int(offset)...] : data[...]
+            return DownloadResponse(status: offset > 0 ? 206 : 200, chunks: AsyncThrowingStream { c in
+                c.yield(Data(slice))
+                c.finish()
+            })
+        })
+
+        let (manager, _, _) = makeManager(root: root, downloads: transport)
+        await manager.waitForInventory()
+        let id = "qwen3.5-0.8b"
+
+        manager.download(id)
+        await manager.waitForDownload(id)
+        await manager.waitForInventory()
+        #expect(manager.downloadState(id) == .installed)
+
+        // Hold the language kind: delete must refuse with a clear error and preserve the files.
+        await manager.local.residency.begin(.language)
+        await manager.delete(id)
+        #expect(manager.downloadState(id) == .installed)
+        #expect(manager.errors[id]?.contains("in use") == true)
+        #expect(FileManager.default.fileExists(atPath: manager.folder.directory(id).path))
+
+        // Damage weights and verify repair also refuses while held, then guards concurrent reentrancy when released.
+        let weightsURL = manager.folder.directory(id).appendingPathComponent("model.safetensors")
+        try Data(repeating: 0xFF, count: payloads["model.safetensors"]!.count).write(to: weightsURL)
+        manager.checkFiles(id)
+        for _ in 0..<100 {
+            if case .finished = manager.checks[id] { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        await manager.repair(id)
+        #expect(manager.errors[id]?.contains("in use") == true)
+
+        await manager.local.residency.end(.language)
+        let startsBeforeRepair = downloadStarts.withLock { $0 }
+        async let r1: Void = manager.repair(id)
+        async let r2: Void = manager.repair(id)
+        _ = await (r1, r2)
+        await manager.waitForDownload(id)
+        await manager.waitForInventory()
+        #expect(downloadStarts.withLock { $0 } == startsBeforeRepair + 1)
+        #expect(manager.downloadState(id) == .installed)
+
+        // Once released and idle, delete succeeds.
+        await manager.delete(id)
+        #expect(manager.downloadState(id) == .notDownloaded)
     }
 }

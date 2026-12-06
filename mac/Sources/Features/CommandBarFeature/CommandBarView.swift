@@ -53,7 +53,7 @@ struct CommandBarView: View {
                                 .id(CaptionID(row: result.id))
                         }
                         CommandResultRow(result: result, query: model.query, selected: index == model.selection, icons: icons) {
-                            model.choose(index, secondary: NSEvent.modifierFlags.contains(.command))
+                            model.choose(id: result.id, secondary: NSEvent.modifierFlags.contains(.command))
                         }
                         .equatable()
                         .id(result.id)

@@ -40,6 +40,10 @@ struct GeneralPage: View {
                 }
             }
         }
+        .onAppear { login.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            login.refresh()
+        }
     }
 
     static var version: String {
@@ -55,16 +59,35 @@ struct GeneralPage: View {
 @MainActor
 @Observable
 final class LoginItem {
-    private(set) var enabled = SMAppService.mainApp.status == .enabled
+    @ObservationIgnored private let readStatus: () -> SMAppService.Status
+    @ObservationIgnored private let registerAction: () throws -> Void
+    @ObservationIgnored private let unregisterAction: () throws -> Void
+
+    private(set) var enabled: Bool
     private(set) var problem: String?
+
+    init(
+        readStatus: @escaping () -> SMAppService.Status = { SMAppService.mainApp.status },
+        register: @escaping () throws -> Void = { try SMAppService.mainApp.register() },
+        unregister: @escaping () throws -> Void = { try SMAppService.mainApp.unregister() }
+    ) {
+        self.readStatus = readStatus
+        self.registerAction = register
+        self.unregisterAction = unregister
+        self.enabled = readStatus() == .enabled
+    }
+
+    func refresh() {
+        enabled = readStatus() == .enabled
+    }
 
     func set(_ on: Bool) {
         do {
-            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            if on { try registerAction() } else { try unregisterAction() }
             problem = nil
         } catch {
             problem = "macOS did not change the login item: \(error.localizedDescription)"
         }
-        enabled = SMAppService.mainApp.status == .enabled
+        refresh()
     }
 }

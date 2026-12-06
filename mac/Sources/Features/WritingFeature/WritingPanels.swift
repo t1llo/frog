@@ -168,6 +168,7 @@ final class LiveWritingBubblePanel: WritingBubblePresenting {
 
     private func handleEditRules() {
         hide()
+        onDismiss?()
         onEditRules?()
     }
 

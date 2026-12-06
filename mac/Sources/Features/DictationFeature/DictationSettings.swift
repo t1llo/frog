@@ -249,4 +249,24 @@ public struct DictationSettings: FeatureSettings {
             cleanupModel = value
         }
     }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(trigger, forKey: .trigger)
+        // Encode explicit JSON null when cleared so decoding does not fall back to `defaultShortcut`.
+        try container.encode(shortcut, forKey: .shortcut)
+        try container.encode(modifierKey, forKey: .modifierKey)
+        try container.encode(recordingMode, forKey: .recordingMode)
+        try container.encodeIfPresent(cancelShortcut, forKey: .cancelShortcut)
+        try container.encodeIfPresent(microphoneUID, forKey: .microphoneUID)
+        try container.encode(language, forKey: .language)
+        try container.encode(muteOutput, forKey: .muteOutput)
+        try container.encode(output, forKey: .output)
+        try container.encode(restoreClipboard, forKey: .restoreClipboard)
+        try container.encode(overlayStyle, forKey: .overlayStyle)
+        try container.encodeIfPresent(model, forKey: .model)
+        try container.encode(cleanupEnabled, forKey: .cleanupEnabled)
+        try container.encode(cleanupInstructions, forKey: .cleanupInstructions)
+        try container.encodeIfPresent(cleanupModel, forKey: .cleanupModel)
+    }
 }

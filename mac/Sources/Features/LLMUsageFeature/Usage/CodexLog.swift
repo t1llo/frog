@@ -33,6 +33,15 @@ actor CodexScanner {
         }
     }
 
+    /// Normalized token counts emitted via a `token_count` fallback record in a previous scan pass, used to prevent
+    /// double-counting if `token_usage_record` lines appear on a subsequent pass.
+    struct FallbackCounts: Codable, Equatable, Sendable {
+        let input: Int
+        let output: Int
+        let cacheWrite: Int
+        let cacheRead: Int
+    }
+
     /// Per-file parse state, kept between passes and launches because files are read incrementally.
     struct FileState: Codable, Equatable, Sendable {
         var offset: UInt64 = 0
@@ -48,6 +57,12 @@ actor CodexScanner {
         var prevTotal = Tokens()
         /// Once a file has per-response records, its token_count lines are only used for limits.
         var sawRecord = false
+        /// Fallback token_count records already committed in prior passes before any `token_usage_record` arrived.
+        /// Optional so state saved by earlier versions still loads.
+        var emittedFallbacks: [FallbackCounts]?
+        /// `token_usage_record` keys suppressed because an earlier pass already emitted their fallback `token_count`.
+        /// Optional so state saved by earlier versions still loads.
+        var suppressedKeys: [String]?
     }
 
     /// The newest rate-limit snapshot of one limit id, as Codex logged it.
@@ -147,18 +162,29 @@ actor CodexScanner {
 
     private static let needles = ["\"token_usage_record\"", "\"token_count\"", "\"turn_context\"", "\"session_meta\""].map { Data($0.utf8) }
 
+    private static let maxTrackedFallbacks = 64
+
     private func read(_ url: URL, path: String, cutoff: Date, state: inout FileState, into records: inout [String: TokenRecord]) -> UInt64 {
-        var running: Set<String> = []
-        return usageLines(in: url, from: state.offset) { line in
+        var running: [(key: String, counts: FallbackCounts)] = []
+        let consumed = usageLines(in: url, from: state.offset) { line in
             // Skip prompts and tool output before JSON parsing, without assuming JSON key order.
             if Self.needles.contains(where: { line.range(of: $0) != nil }) {
                 add(line, path: path, cutoff: cutoff, &state, &records, running: &running)
             }
         }
+        if !running.isEmpty {
+            var fallbacks = state.emittedFallbacks ?? []
+            fallbacks.append(contentsOf: running.map(\.counts))
+            if fallbacks.count > Self.maxTrackedFallbacks {
+                fallbacks.removeFirst(fallbacks.count - Self.maxTrackedFallbacks)
+            }
+            state.emittedFallbacks = fallbacks
+        }
+        return consumed
     }
 
     private func add(_ line: Data, path: String, cutoff: Date, _ st: inout FileState, _ records: inout [String: TokenRecord],
-                     running: inout Set<String>) {
+                     running: inout [(key: String, counts: FallbackCounts)]) {
         guard let d = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
               let type = d["type"] as? String, let p = d["payload"] as? [String: Any],
               let ts = d["timestamp"] as? String, let date = isoDate(ts) else { return }
@@ -182,14 +208,29 @@ actor CodexScanner {
             if st.thread == nil { st.thread = owners.first }
             if !st.sawRecord {
                 // New-format records supersede every running-total fallback from this file.
-                for key in running { records.removeValue(forKey: key); recent.removeValue(forKey: key) }
+                for entry in running { records.removeValue(forKey: entry.key); recent.removeValue(forKey: entry.key) }
                 running = []
                 st.sawRecord = true
             }
             let model = (p["turn_id"] as? String).flatMap { st.turnModels[$0] } ?? st.model
             let id = (p["response_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let key = id.map { "r|\($0)" } ?? "s|\(st.thread ?? path)|\(ts)|\(model ?? "unknown")"
-            put(key, date: date, cutoff: cutoff, model: model, Tokens(usage), into: &records)
+            if st.suppressedKeys?.contains(key) == true { return }
+            let tokens = Tokens(usage)
+            let counts = Self.fallbackCounts(tokens)
+            if var fallbacks = st.emittedFallbacks, let match = fallbacks.firstIndex(of: counts) {
+                // Already emitted via a `token_count` fallback on an earlier incremental pass: avoid double-counting.
+                fallbacks.remove(at: match)
+                st.emittedFallbacks = fallbacks.isEmpty ? nil : fallbacks
+                var suppressed = st.suppressedKeys ?? []
+                suppressed.append(key)
+                if suppressed.count > Self.maxTrackedFallbacks {
+                    suppressed.removeFirst(suppressed.count - Self.maxTrackedFallbacks)
+                }
+                st.suppressedKeys = suppressed
+                return
+            }
+            put(key, date: date, cutoff: cutoff, model: model, tokens, into: &records)
         case "event_msg" where p["type"] as? String == "token_count":
             guard st.isOpenAI else { return }
             if let limits = p["rate_limits"] as? [String: Any] {
@@ -211,13 +252,20 @@ actor CodexScanner {
             defer { st.prevTotal = total }
             // Older logs only have running totals. Count `last` when it is exactly what moved the total; that skips
             // limit-only repeats, post-compaction estimates and resets.
-            guard !st.sawRecord, total == st.prevTotal + last, last.total > 0, date >= st.forkedAt ?? .distantPast else { return }
+            guard !st.sawRecord, total == st.prevTotal + last, last.total > 0,
+                  date >= st.forkedAt ?? .distantPast, date >= cutoff else { return }
             let key = "t|\(st.thread ?? path)|\(ts)|\(total.total)|\(last.total)"
-            running.insert(key)
+            running.append((key: key, counts: Self.fallbackCounts(last)))
             put(key, date: date, cutoff: cutoff, model: st.model, last, into: &records)
         default:
             return
         }
+    }
+
+    private static func fallbackCounts(_ u: Tokens) -> FallbackCounts {
+        let input = u.input - u.cached - u.cacheWrite
+        let output = u.reasoning > 0 && u.total == u.input + u.output + u.reasoning ? u.output + u.reasoning : u.output
+        return FallbackCounts(input: input, output: output, cacheWrite: u.cacheWrite, cacheRead: u.cached)
     }
 
     private func put(_ key: String, date: Date, cutoff: Date, model: String?, _ u: Tokens, into records: inout [String: TokenRecord]) {

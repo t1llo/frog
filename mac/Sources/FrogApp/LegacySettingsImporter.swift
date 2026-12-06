@@ -59,8 +59,15 @@ enum LegacySettingsImporter {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let data = try encoder.encode(payload)
-            try files.createDirectory(at: settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let directory = settingsURL.deletingLastPathComponent()
+            try files.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
             try data.write(to: settingsURL, options: .atomic)
+            try? files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: settingsURL.path)
             log.info("Imported legacy settings into \(settingsURL.path)")
             return true
         } catch {
@@ -578,7 +585,8 @@ enum LegacySettingsImporter {
                 let instructions = rule["instructions"]?.stringValue ?? ""
                 let targetLanguage = rule["targetLanguage"]?.stringValue ?? ""
                 let action = rule["action"]?.objectValue
-                let output: WritingOutput = action?["textOutput"]?.stringValue == "copy" ? .copy : .replace
+                let textOutput = action?["textOutput"]?.stringValue
+                let output: WritingOutput = (textOutput == "copy" || textOutput == "panel") ? .copy : .replace
                 let shortcut = parseCarbonHotkey(rule["hotkey"])
                 let model = resolveLanguageModel(
                     from: rule, providersByID: providersByID, defaultModelByProvider: legacyDefaultModels
@@ -1114,8 +1122,10 @@ enum LegacySettingsImporter {
         let tomlMon = toml["system-monitor"]?.tableValue
         let jsonMon = toolkit?["systemMonitor"]?.objectValue
 
-        if let item = tomlMon?["menu-bar-item"]?.boolValue ?? jsonMon?["menuBarItem"]?.boolValue {
+        if let item = tomlMon?["menu-bar-item"]?.boolValue {
             settings.menuBarItem = item
+        } else if jsonMon?["menuBarItem"]?.boolValue == true {
+            settings.menuBarItem = true
         }
         if let raw = tomlMon?["menu-bar-readings"]?.stringValue,
            let readings = SystemMonitorSettings.Readings(rawValue: raw) {
@@ -1401,13 +1411,12 @@ enum LegacySettingsImporter {
         guard let obj = value?.objectValue,
               let rawCode = obj["keyCode"]?.intValue,
               let rawMods = obj["modifiers"]?.intValue,
-              rawCode >= 0, rawCode <= Int(UInt16.max), rawMods >= 0 else {
+              let keyCode = UInt16(exactly: rawCode),
+              let carbon = UInt32(exactly: rawMods) else {
             return nil
         }
-        let keyCode = UInt16(rawCode)
         guard validKeyCodes.contains(keyCode) else { return nil }
 
-        let carbon = UInt32(rawMods)
         var modifiers: KeyCombo.Modifiers = []
         if carbon & 256 != 0 { modifiers.insert(.command) }
         if carbon & 2048 != 0 { modifiers.insert(.option) }

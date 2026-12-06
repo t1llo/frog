@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Security
 import Synchronization
@@ -40,6 +41,93 @@ private func lineStream(_ lines: [String]) -> AsyncThrowingStream<String, any Er
     AsyncThrowingStream { continuation in
         for line in lines { continuation.yield(line) }
         continuation.finish()
+    }
+}
+
+/// Minimal loopback HTTP/1.1 test server for verifying real `URLSessionTransport.lines` cancellation behavior.
+private final class LoopbackHTTPServer: @unchecked Sendable {
+    private let listenFD: Int32
+    let port: UInt16
+    private let clientClosed = Mutex<[String: Bool]>([:])
+    private let closed = Mutex(false)
+
+    init(responses: [String: (head: String, keepOpen: Bool)]) throws {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw URLError(.cannotOpenFile) }
+        var yes: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+
+        let bound = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bound == 0, Darwin.listen(fd, 8) == 0 else {
+            Darwin.close(fd)
+            throw URLError(.cannotConnectToHost)
+        }
+
+        var assigned = sockaddr_in()
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &assigned) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                getsockname(fd, $0, &len)
+            }
+        }
+        self.listenFD = fd
+        self.port = UInt16(bigEndian: assigned.sin_port)
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            while let self, !self.closed.withLock({ $0 }) {
+                let client = Darwin.accept(fd, nil, nil)
+                guard client >= 0 else { break }
+                DispatchQueue.global(qos: .userInitiated).async {
+                    self.handle(client: client, responses: responses)
+                }
+            }
+        }
+    }
+
+    func didClientClose(_ path: String) -> Bool {
+        clientClosed.withLock { $0[path] == true }
+    }
+
+    func stop() {
+        closed.withLock { $0 = true }
+        Darwin.shutdown(listenFD, SHUT_RDWR)
+        Darwin.close(listenFD)
+    }
+
+    deinit { stop() }
+
+    private func handle(client: Int32, responses: [String: (head: String, keepOpen: Bool)]) {
+        defer { Darwin.close(client) }
+        var buf = [UInt8](repeating: 0, count: 4096)
+        let n = Darwin.read(client, &buf, buf.count)
+        guard n > 0 else { return }
+        let requestText = String(decoding: buf.prefix(n), as: UTF8.self)
+        let path = requestText.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
+        guard let spec = responses[path] else { return }
+        let bytes = Array(spec.head.utf8)
+        _ = bytes.withUnsafeBytes { Darwin.write(client, $0.baseAddress, $0.count) }
+        if spec.keepOpen {
+            // Wait until the client cancels/closes the TCP socket.
+            var tv = timeval(tv_sec: 5, tv_usec: 0)
+            setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            while true {
+                let r = Darwin.read(client, &buf, buf.count)
+                if r <= 0 {
+                    clientClosed.withLock { $0[path] = true }
+                    break
+                }
+            }
+        }
     }
 }
 
@@ -333,5 +421,58 @@ struct ProviderTests {
         #expect(KeychainCredentialStore.failure(errSecAuthFailed).message.contains("did not allow"))
         #expect(KeychainCredentialStore.failure(errSecNoDefaultKeychain).message.contains("No login keychain"))
         #expect(KeychainCredentialStore.failure(-12345).message.contains("-12345"))
+    }
+
+    @Test func urlSessionTransportCancelsNon2xxWithoutIteratingAndPullsLazilyOn2xx() async throws {
+        let server = try LoopbackHTTPServer(responses: [
+            "/err": (
+                head: "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n6\r\nerror\n\r\n",
+                keepOpen: true
+            ),
+            "/ok": (
+                head: "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 12\r\nConnection: close\r\n\r\nline1\nline2\n",
+                keepOpen: false
+            ),
+            "/drop": (
+                head: "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n6\r\nhello\n\r\n",
+                keepOpen: true
+            ),
+        ])
+        defer { server.stop() }
+
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let transport = URLSessionTransport(session: session)
+
+        // 1. Non-2xx response cancels bytes.task immediately and closes the connection even when uniterated.
+        let errURL = URL(string: "http://127.0.0.1:\(server.port)/err")!
+        let (errResp, errStream) = try await transport.lines(for: URLRequest(url: errURL))
+        #expect(errResp.statusCode == 500)
+        for _ in 0..<100 where !server.didClientClose("/err") {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(server.didClientClose("/err") == true)
+        var errLines: [String] = []
+        for try await line in errStream { errLines.append(line) }
+        #expect(errLines.isEmpty)
+
+        // 2. 200 response streams lines lazily via pull-based unfolding.
+        let okURL = URL(string: "http://127.0.0.1:\(server.port)/ok")!
+        let (okResp, okStream) = try await transport.lines(for: URLRequest(url: okURL))
+        #expect(okResp.statusCode == 200)
+        var okLines: [String] = []
+        for try await line in okStream { okLines.append(line) }
+        #expect(okLines == ["line1", "line2"])
+
+        // 3. Dropping an uniterated 200 stream cancels the HTTP connection via LineReader.deinit.
+        do {
+            let dropURL = URL(string: "http://127.0.0.1:\(server.port)/drop")!
+            let (dropResp, _) = try await transport.lines(for: URLRequest(url: dropURL))
+            #expect(dropResp.statusCode == 200)
+        }
+        for _ in 0..<100 where !server.didClientClose("/drop") {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(server.didClientClose("/drop") == true)
     }
 }

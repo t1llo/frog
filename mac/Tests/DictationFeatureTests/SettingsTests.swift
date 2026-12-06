@@ -87,6 +87,16 @@ struct SettingsTests {
         #expect(missing.shortcut == DictationSettings.defaultShortcut)
     }
 
+    @Test func roundTripPreservesExplicitNilShortcut() throws {
+        var settings = DictationSettings()
+        settings.shortcut = nil
+        let data = try JSONEncoder().encode(settings)
+        let json = String(decoding: data, as: UTF8.self)
+        #expect(json.contains("\"shortcut\":null"))
+        let decoded = try JSONDecoder().decode(DictationSettings.self, from: data)
+        #expect(decoded.shortcut == nil)
+    }
+
     @Test func garbageFieldTypesAndUnknownKeysKeepValidFields() throws {
         let json = """
         {

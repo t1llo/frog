@@ -390,18 +390,124 @@ struct StreamingAndHistoryTests {
         harness.currentPanel?.onDismissEvent?(.appActivated(isSource: true))
         #expect(harness.currentPanel?.isShown == true)
 
-        // Pinning keeps panel open across clickOutside, app switch and escapeElsewhere
+        // Pinning keeps panel open across clickOutside, app switch and does not hold a global Escape subscription when idle
         harness.controller.togglePin()
         #expect(harness.currentPanel?.isPinned == true)
+        #expect(!harness.input.isSubscribed(to: .nextEscape))
         harness.currentPanel?.onDismissEvent?(.clickOutside)
         harness.currentPanel?.onDismissEvent?(.appActivated(isSource: false))
-        harness.input.send(.escape, to: .nextEscape)
         #expect(harness.currentPanel?.isShown == true)
-        #expect(harness.input.isSubscribed(to: .nextEscape))
+        #expect(!harness.input.isSubscribed(to: .nextEscape))
 
         // Escape inside panel still closes even when pinned
         harness.currentPanel?.onEscapeInPanel?()
         #expect(harness.currentPanel?.isShown == false)
+
+        await harness.stop()
+    }
+
+    @Test func pinnedPanelDoesNotSwallowGlobalEscapeWhenIdleAndClosesWhenKeyWindow() async throws {
+        let harness = ExplainHarness(selection: sampleSelection())
+        harness.feature.settings.value.pinPanelByDefault = true
+        harness.languageModel.enqueue(.controlled)
+        harness.languageModel.enqueue(.controlled)
+        await harness.start()
+
+        // While streaming on a pinned panel, global Escape IS subscribed so Esc can stop the stream.
+        harness.controller.triggerExplain()
+        try await eventually { harness.languageModel.activeStreamCount == 1 }
+        #expect(harness.currentPanel?.isPinned == true)
+        #expect(harness.input.isSubscribed(to: .nextEscape))
+
+        harness.languageModel.yieldToLatest(.text("Partial answer."))
+        try await eventually { harness.controller.session?.partial == "Partial answer." }
+
+        // Pressing Escape stops streaming and immediately releases the global Escape subscription while pinned.
+        harness.input.send(.escape, to: .nextEscape)
+        try await eventually { harness.controller.session?.phase == .stopped }
+        #expect(harness.currentPanel?.isShown == true)
+        #expect(!harness.input.isSubscribed(to: .nextEscape))
+
+        // Unpinning re-subscribes global Escape; pinning again releases it.
+        harness.controller.togglePin()
+        #expect(harness.currentPanel?.isPinned == false)
+        #expect(harness.input.isSubscribed(to: .nextEscape))
+        harness.controller.togglePin()
+        #expect(harness.currentPanel?.isPinned == true)
+        #expect(!harness.input.isSubscribed(to: .nextEscape))
+
+        // Starting a follow-up while pinned re-subscribes while running, then releases on completion.
+        #expect(harness.controller.ask("More details?") == nil)
+        try await eventually { harness.languageModel.streamCalls.count == 2 }
+        #expect(harness.input.isSubscribed(to: .nextEscape))
+        harness.languageModel.yieldToLatest(.text("Follow-up text."))
+        harness.languageModel.finishLatest()
+        try await eventually { harness.controller.session?.phase == .done(truncated: false) }
+        #expect(!harness.input.isSubscribed(to: .nextEscape))
+
+        // If the pinned panel is key window, Escape closes it even if routed through handleEscape / .nextEscape.
+        harness.currentPanel?.isKeyWindow = true
+        harness.controller.togglePin() // unpin -> subscribes .nextEscape
+        harness.controller.togglePin() // re-pin -> unsubscribes
+        // Simulate key-window Escape via AppKit cancelOperation (onEscapeInPanel)
+        harness.currentPanel?.onEscapeInPanel?()
+        #expect(harness.currentPanel?.isShown == false)
+
+        // Also verify .nextEscape while isKeyWindow == true treats Escape as inPanel: true (closes pinned panel).
+        harness.languageModel.enqueue(.events([.text("Quick answer.")]))
+        harness.controller.triggerExplain()
+        try await eventually { harness.controller.session?.phase == .done(truncated: false) }
+        harness.currentPanel?.isKeyWindow = true
+        harness.controller.handleEscape(inPanel: harness.currentPanel?.isKeyWindow == true)
+        #expect(harness.currentPanel?.isShown == false)
+
+        await harness.stop()
+    }
+
+    @Test func historyLoadErrorCompletesLoadingStateAndCategoryQuerySurvivesNoise() async throws {
+        // 1. Failing storage must still flip historyLoaded = true and set historyError instead of spinning forever.
+        let failingStorage = StorageProvider {
+            throw CocoaError(.fileReadUnknown)
+        }
+        let settingsStore = SettingsStore(persistence: MemorySettingsPersistence(), debounce: .milliseconds(10))
+        let settings = settingsStore.box(for: ExplainFeature.info.id, ExplainSettings.self)
+        let failingController = ExplainController(
+            selection: FakeSelectionService(selection: nil),
+            languageModel: FakeLanguageModelService(),
+            pasteboard: LivePasteboardService(access: InMemoryPasteboard(), observeSystem: false),
+            input: FakeInputService(),
+            storage: failingStorage,
+            settings: settings,
+            panel: nil,
+            updateInterval: .zero
+        )
+        failingController.loadHistory()
+        try await eventually { failingController.historyLoaded }
+        #expect(failingController.history.isEmpty)
+        #expect(failingController.historyError != nil)
+
+        // 2. Category SQL query finds explain records even behind hundreds of other features' records.
+        let harness = ExplainHarness(selection: sampleSelection())
+        harness.feature.settings.value.historyLimit = 5
+        await harness.start()
+
+        let store = try await harness.storage.runHistory()
+        let explainA = RunRecord(category: "explain", action: "Explain", input: "alpha", output: "first")
+        let explainB = RunRecord(category: "explain", action: "Explain", input: "beta", output: "second")
+        try await store.save(explainA)
+        try await store.save(explainB)
+        for i in 0..<80 {
+            try await store.save(RunRecord(category: "text", action: "Proofread", input: "in \(i)", output: "out \(i)"))
+        }
+
+        harness.controller.loadHistory()
+        try await eventually { harness.controller.historyLoaded }
+        #expect(Set(harness.controller.history.map(\.id)) == Set([explainA.id, explainB.id]))
+
+        harness.controller.clearHistory()
+        await harness.controller.waitForPendingWork()
+        #expect(try await store.latest(category: "explain", limit: 10).isEmpty)
+        #expect(try await store.latest(category: "text", limit: 100).count == 80)
 
         await harness.stop()
     }

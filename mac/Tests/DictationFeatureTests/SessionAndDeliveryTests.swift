@@ -328,4 +328,87 @@ struct SessionAndDeliveryTests {
 
         await harness.feature.stop()
     }
+
+    @Test func deliveryFailurePreservesCompleteHistoryAndShowsNonRetryableNotice() async throws {
+        final class WriteFailingPasteboard: PasteboardService {
+            func changes() -> AsyncStream<PasteboardSnapshot> { AsyncStream { $0.finish() } }
+            func read() async -> PasteboardSnapshot? { nil }
+            func readContents() async -> PasteboardContents { PasteboardContents(items: []) }
+            @discardableResult
+            func write(_ content: PasteboardContent, options: WriteOptions) async throws -> Int {
+                throw PasteError.writeFailed
+            }
+            func captureTarget() async -> PasteTarget? { .notes }
+            @discardableResult
+            func paste(_ content: PasteboardContent, into target: PasteTarget?, options: PasteOptions) async throws -> PasteReport {
+                throw PasteError.writeFailed
+            }
+            @discardableResult
+            func sendCommand(_ letter: Character, to target: PasteTarget?) async throws -> PasteReport {
+                throw PasteError.writeFailed
+            }
+        }
+
+        let settingsStore = SettingsStore(persistence: MemorySettingsPersistence(), debounce: .milliseconds(1))
+        let settings = settingsStore.box(for: DictationFeature.info.id, DictationSettings.self)
+        let speech = FakeSpeechService()
+        let session = FakeRecordingSession(durationSeconds: 3.0, results: [.success("Important dictated note")])
+        speech.configure { $0.nextSession = session }
+        let storage = StorageProvider.inMemory()
+        let model = DictationModel(
+            settings: settings,
+            input: FakeInputService(),
+            pasteboard: WriteFailingPasteboard(),
+            speech: speech,
+            languageModel: nil,
+            storageProvider: storage
+        )
+        model.noticeDuration = .seconds(5)
+
+        model.startSession()
+        try await eventually { model.phase == .recording }
+        model.stopRecording()
+
+        try await eventually {
+            if case .notice(_, let isError) = model.phase { return isError }
+            return false
+        }
+        // Must NOT enter retryable .failed state (activeSession is already nil), must keep lastTranscript copyable.
+        #expect(model.hasRetryableSession == false)
+        #expect(model.lastTranscript == "Important dictated note")
+
+        // History must stay "complete", NOT overwritten with "failed".
+        await model.flushHistoryWrites()
+        let records = try await storage.runHistory().latest(category: "audio", limit: 10)
+        #expect(records.count == 1)
+        #expect(records[0].transcriptState == "complete")
+        #expect(records[0].output == "Important dictated note")
+
+        await model.shutdown()
+    }
+
+    @Test func historyCategoryQueriesSurviveNoiseAndClearOnlyAudio() async throws {
+        let harness = DictationHarness(frontmost: .notes)
+        let store = try await harness.storage.runHistory()
+
+        let audioA = RunRecord(category: "audio", action: "Dictation", input: "0:02", output: "Voice A", transcriptState: "complete")
+        let audioB = RunRecord(category: "audio", action: "Dictation", input: "0:04", output: "Voice B", transcriptState: "complete")
+        try await store.save(audioA)
+        try await store.save(audioB)
+        for i in 0..<120 {
+            try await store.save(RunRecord(category: "text", action: "Rewrite", input: "in \(i)", output: "out \(i)"))
+        }
+
+        await harness.start()
+        harness.model.loadHistory(limit: 50)
+        try await eventually { harness.model.historyLoaded }
+        #expect(Set(harness.model.recentRuns.map(\.id)) == Set([audioA.id, audioB.id]))
+
+        harness.model.clearHistory()
+        await harness.model.flushHistoryWrites()
+        #expect(try await store.latest(category: "audio", limit: 10).isEmpty)
+        #expect(try await store.latest(category: "text", limit: 200).count == 120)
+
+        await harness.feature.stop()
+    }
 }

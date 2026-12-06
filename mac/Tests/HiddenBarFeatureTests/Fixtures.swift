@@ -39,6 +39,8 @@ final class FakeHelperItems: HelperStatusItems {
     var arrowHidden = false
     /// Real AppKit also stops reporting a window frame when a status item's `isVisible` is false.
     var arrowHiddenDropsFrame = false
+    /// When the single divider is inflated, macOS can push `.permanentDivider` off-screen and return nil for its frame.
+    var permanentDividerDropsFrame = false
     /// Width changes keep the old origin until `settleLayout()`, as WindowServer does.
     var delaysLayout = false
     var bar: (y: CGFloat, height: CGFloat) = (876, 24)
@@ -67,6 +69,7 @@ final class FakeHelperItems: HelperStatusItems {
     func frame(of item: HelperItem) -> CGRect? {
         guard framesAvailable, active.contains(item) else { return nil }
         if item == .toggle, arrowHidden, arrowHiddenDropsFrame { return nil }
+        if item == .permanentDivider, permanentDividerDropsFrame { return nil }
         let width = lengths[item] ?? 18
         let dividerRight = 1300 - (lengths[.toggle] ?? 24) - padding
         let right: CGFloat

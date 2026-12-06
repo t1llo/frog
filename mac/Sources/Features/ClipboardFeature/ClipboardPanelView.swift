@@ -51,8 +51,8 @@ struct ClipboardPanelView: View {
     let model: ClipboardModel
     let icons: AppIconCache
     let pointer: PointerGate
+    let field: ClipboardFieldHandle
     let close: () -> Void
-    @FocusState private var searching: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -61,12 +61,11 @@ struct ClipboardPanelView: View {
             footer
         }
         .frame(width: ClipboardPanelLayout.width, height: ClipboardPanelLayout.height)
-        .background { shortcuts }
         .frogPanel()
         .environment(\.frogKeyboardSurface, true)
-        .onAppear { searching = true }
+        .onAppear { field.focus(text: model.query) }
         .onChange(of: model.focusRequest) { _, _ in
-            searching = true
+            field.focus(text: model.query)
             pointer.rest()
         }
     }
@@ -74,81 +73,22 @@ struct ClipboardPanelView: View {
     // MARK: Search line
 
     private var searchLine: some View {
-        @Bindable var model = model
-        return HStack(spacing: FrogStyle.space10) {
+        HStack(spacing: FrogStyle.space10) {
             Image(systemName: "magnifyingglass").font(.system(size: 15, weight: .medium)).foregroundStyle(FrogStyle.muted)
                 .frame(width: ClipboardPanelLayout.iconColumn, height: 36)
                 .accessibilityHidden(true)
-            TextField("", text: $model.query)
-                .textFieldStyle(.plain).font(FrogType.query)
-                .focused($searching)
-                .accessibilityLabel("Search clipboard")
-                .background(alignment: .leading) {
-                    if model.query.isEmpty {
-                        Text("Search clipboard").font(FrogType.query).foregroundStyle(FrogStyle.placeholder)
-                            .lineLimit(1).allowsHitTesting(false).accessibilityHidden(true)
-                    }
-                }
-                .onKeyPress(keys: [.upArrow, .downArrow, .return, .escape], phases: [.down, .repeat]) { press in
-                    handle(press)
-                }
-                .onSubmit { model.chooseSelected() }
+            ClipboardSearchField(model: model, pointer: pointer, handle: field, close: close,
+                                 ink: FrogStyle.ink, placeholder: FrogStyle.placeholder)
             if !model.query.isEmpty {
-                IconAction("Clear search", symbol: "xmark.circle.fill") { model.query = ""; searching = true }
+                IconAction("Clear search", symbol: "xmark.circle.fill") {
+                    model.query = ""
+                    field.focus(text: "")
+                }
             }
         }
         .padding(.horizontal, FrogStyle.rowPadding)
         .frame(height: ClipboardPanelLayout.searchLineHeight)
         .padding(.horizontal, FrogStyle.panelInset).padding(.top, FrogStyle.panelInset).padding(.bottom, FrogStyle.space4)
-    }
-
-    /// Arrows move, Return pastes (⇧ as plain text), Escape closes. An input method composing in the search keeps
-    /// its keys for its candidates.
-    private func handle(_ press: KeyPress) -> KeyPress.Result {
-        if Self.isComposing() { return .ignored }
-        switch press.key {
-        case .upArrow, .downArrow:
-            if press.phase == .down || press.phase == .repeat {
-                model.moveSelection(by: press.key == .downArrow ? 1 : -1)
-                pointer.rest()
-            }
-            return .handled
-        case .return:
-            guard press.phase == .down else { return .handled }
-            if press.modifiers.contains(.command) { return .ignored }
-            model.chooseSelected(press.modifiers.contains(.shift) ? .plainText : .original)
-            return .handled
-        case .escape:
-            close()
-            return .handled
-        default:
-            return .ignored
-        }
-    }
-
-    private static func isComposing() -> Bool {
-        (NSApp?.keyWindow?.firstResponder as? (any NSTextInputClient))?.hasMarkedText() == true
-    }
-
-    /// Key equivalents for the panel's ⌘ keys, on invisible buttons so they work while the search has the cursor.
-    private var shortcuts: some View {
-        ZStack {
-            Button("Copy") { model.copySelected() }.keyboardShortcut("c", modifiers: .command)
-            Button("Pin") { model.togglePinSelected() }.keyboardShortcut("p", modifiers: .command)
-            // With a search typed, ⌘⌫ clears it as in any field.
-            Button("Delete") { model.deleteSelected() }.keyboardShortcut(.delete, modifiers: .command)
-                .disabled(!model.query.isEmpty)
-            Button("Paste as plain text") { model.chooseSelected(.plainText) }.keyboardShortcut(.return, modifiers: .shift)
-            ForEach(1...9, id: \.self) { number in
-                Button("Paste \(number)") { model.choose(number: number) }
-                    .keyboardShortcut(KeyEquivalent(Character(String(number))), modifiers: .command)
-            }
-        }
-        .buttonStyle(.plain)
-        .opacity(0)
-        .frame(width: 0, height: 0)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 
     // MARK: Content
@@ -173,19 +113,20 @@ struct ClipboardPanelView: View {
 
     private var emptyMessage: String {
         if model.unavailable { return "Clipboard history could not be opened" }
-        if !model.query.isEmpty { return "No matches" }
+        if !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "No matches" }
         return model.isLoaded ? "Copied text shows here" : ""
     }
 
     private var list: some View {
         let items = model.visible
         let pinned = model.pinnedLeading
+        let searching = !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                         if pinned > 0, index == 0 { groupCaption("Pinned") }
-                        if pinned > 0, index == pinned { groupCaption(model.query.isEmpty ? "Recent" : "Other matches") }
+                        if pinned > 0, index == pinned { groupCaption(searching ? "Other matches" : "Recent") }
                         ClipboardRowView(item: item, number: index < 9 ? index + 1 : nil, selected: index == model.selectedIndex,
                                          shownAt: model.openedAt, icons: icons)
                             .id(item.id)
@@ -507,4 +448,196 @@ struct AppIconView: View {
         .accessibilityHidden(true)
         .task(id: bundleID) { icons.load(bundleID) }
     }
+}
+
+// MARK: Search field and key equivalents
+
+/// The text field the panel creates, so the panel can give it the keyboard each time it opens.
+@MainActor
+final class ClipboardFieldHandle {
+    weak var field: NSTextField?
+
+    func focus(text: String = "") {
+        guard let field, let window = field.window else { return }
+        if field.stringValue != text {
+            (field.currentEditor() as? NSTextView)?.unmarkText()
+            field.stringValue = text
+        }
+        if window.firstResponder !== field.currentEditor() { window.makeFirstResponder(field) }
+        field.currentEditor()?.selectedRange = NSRange(location: (field.stringValue as NSString).length, length: 0)
+    }
+
+    func clear() {
+        guard let field else { return }
+        (field.currentEditor() as? NSTextView)?.unmarkText()
+        if !field.stringValue.isEmpty { field.stringValue = "" }
+    }
+}
+
+/// The search field: a borderless AppKit field, so its delegate hears arrows, Return and Escape only when an input
+/// method is not composing, and its key equivalents catch ⌘1–⌘9 (by key code), ⌘C (only without a text selection),
+/// ⌘P, ⌘⌫ and ⇧↩ cleanly across keyboard layouts.
+struct ClipboardSearchField: NSViewRepresentable {
+    let model: ClipboardModel
+    let pointer: PointerGate
+    let handle: ClipboardFieldHandle
+    let close: () -> Void
+    let ink: Color
+    let placeholder: Color
+
+    private static let placeholderText = "Search clipboard"
+
+    func makeCoordinator() -> Coordinator { Coordinator(model: model, pointer: pointer, close: close) }
+
+    func makeNSView(context: Context) -> ClipboardTextField {
+        let field = ClipboardTextField()
+        field.isBordered = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = .systemFont(ofSize: 15)
+        field.textColor = NSColor(ink)
+        field.usesSingleLineMode = true
+        field.lineBreakMode = .byClipping
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
+        field.placeholderAttributedString = NSAttributedString(string: Self.placeholderText, attributes: [
+            .font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor(placeholder),
+        ])
+        field.setAccessibilityLabel(Self.placeholderText)
+        field.delegate = context.coordinator
+        field.keyEquivalents = context.coordinator
+        field.stringValue = model.query
+        handle.field = field
+        return field
+    }
+
+    func updateNSView(_ field: ClipboardTextField, context: Context) {
+        context.coordinator.model = model
+        context.coordinator.pointer = pointer
+        context.coordinator.close = close
+        field.textColor = NSColor(ink)
+        field.placeholderAttributedString = NSAttributedString(string: Self.placeholderText, attributes: [
+            .font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor(placeholder),
+        ])
+        if field.stringValue != model.query, field.currentEditor().map({ !($0 as? NSTextView).hasMarkedTextOrFalse }) ?? true {
+            field.stringValue = model.query
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate, ClipboardKeyEquivalents {
+        var model: ClipboardModel
+        var pointer: PointerGate
+        var close: () -> Void
+
+        init(model: ClipboardModel, pointer: PointerGate, close: @escaping () -> Void) {
+            self.model = model
+            self.pointer = pointer
+            self.close = close
+        }
+
+        func controlTextDidChange(_ notification: Notification) {
+            guard let field = notification.object as? NSTextField else { return }
+            model.query = field.stringValue
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            switch selector {
+            case #selector(NSResponder.moveDown(_:)):
+                model.moveSelection(by: 1)
+                pointer.rest()
+            case #selector(NSResponder.moveUp(_:)):
+                model.moveSelection(by: -1)
+                pointer.rest()
+            case #selector(NSResponder.scrollPageDown(_:)), #selector(NSResponder.pageDown(_:)):
+                model.moveSelection(by: 8)
+                pointer.rest()
+            case #selector(NSResponder.scrollPageUp(_:)), #selector(NSResponder.pageUp(_:)):
+                model.moveSelection(by: -8)
+                pointer.rest()
+            case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertLineBreak(_:)):
+                let plain = NSApp?.currentEvent?.modifierFlags.contains(.shift) == true
+                model.chooseSelected(plain ? .plainText : .original)
+            case #selector(NSResponder.cancelOperation(_:)):
+                close()
+            default:
+                return false
+            }
+            return true
+        }
+
+        func handleKeyEquivalent(_ event: NSEvent, composing: Bool, hasSelection: Bool) -> Bool {
+            guard !composing else { return false }
+            let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if flags == .shift, [36, 76].contains(event.keyCode) {
+                model.chooseSelected(.plainText)
+                return true
+            }
+            guard flags == .command else { return false }
+            if let number = Self.digit(keyCode: event.keyCode) {
+                model.choose(number: number)
+                return true
+            }
+            if [51, 117].contains(event.keyCode) {
+                guard model.query.isEmpty else { return false }
+                model.deleteSelected()
+                return true
+            }
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "c":
+                guard !hasSelection else { return false }
+                model.copySelected()
+                return true
+            case "p":
+                model.togglePinSelected()
+                return true
+            default:
+                return false
+            }
+        }
+
+        /// ⌘1 to ⌘9 by physical key position (top row or numpad), so they work on every keyboard layout.
+        static func digit(keyCode: UInt16) -> Int? {
+            [18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9,
+             83: 1, 84: 2, 85: 3, 86: 4, 87: 5, 88: 6, 89: 7, 91: 8, 92: 9][keyCode]
+        }
+    }
+}
+
+@MainActor
+protocol ClipboardKeyEquivalents: AnyObject {
+    func handleKeyEquivalent(_ event: NSEvent, composing: Bool, hasSelection: Bool) -> Bool
+}
+
+final class ClipboardTextField: NSTextField {
+    weak var keyEquivalents: (any ClipboardKeyEquivalents)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard event.type == .keyDown, let window, window.isKeyWindow else {
+            return super.performKeyEquivalent(with: event)
+        }
+        let responder = window.firstResponder
+        let composing = (responder as? (any NSTextInputClient))?.hasMarkedText() == true
+        let hasSelection = Self.hasTextSelection(in: responder)
+        if keyEquivalents?.handleKeyEquivalent(event, composing: composing, hasSelection: hasSelection) == true {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    static func hasTextSelection(in responder: NSResponder?) -> Bool {
+        if let textView = responder as? NSTextView {
+            return textView.selectedRanges.contains { $0.rangeValue.length > 0 }
+        }
+        if let client = responder as? (any NSTextInputClient) {
+            let range = client.selectedRange()
+            return range.location != NSNotFound && range.length > 0
+        }
+        return false
+    }
+}
+
+private extension Optional where Wrapped == NSTextView {
+    @MainActor var hasMarkedTextOrFalse: Bool { self?.hasMarkedText() ?? false }
 }

@@ -92,4 +92,31 @@ struct FeatureLifecycleTests {
         #expect(harness.input.registrations.isEmpty)
         #expect(harness.input.gestures.isEmpty)
     }
+
+    @Test func accessingSettingsAndControllerWhileStoppedDoesNotCreatePanel() async throws {
+        let harness = ExplainHarness(selection: sampleSelection())
+
+        // Accessing settingsView() and controller before start() must not allocate any LiveExplainPanel.
+        _ = harness.feature.settingsView()
+        harness.controller.loadHistory()
+        await harness.controller.waitForPendingWork()
+        #expect(harness.panels.isEmpty)
+        #expect(harness.controller.panel == nil)
+        #expect(harness.controller.historyLoaded == true)
+
+        await harness.start()
+        #expect(harness.panels.count == 1)
+        let firstPanel = try #require(harness.currentPanel)
+
+        await harness.stop()
+        #expect(firstPanel.tearDownCount == 1)
+        #expect(harness.controller.panel == nil)
+
+        // Accessing settingsView() and controller after stop() still must not allocate a panel.
+        _ = harness.feature.settingsView()
+        harness.controller.loadHistory()
+        await harness.controller.waitForPendingWork()
+        #expect(harness.panels.count == 1)
+        #expect(harness.controller.panel == nil)
+    }
 }

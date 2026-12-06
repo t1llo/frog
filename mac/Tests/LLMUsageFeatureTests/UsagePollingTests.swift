@@ -200,4 +200,76 @@ import Testing
         #expect(retryAfterDelay(formatter.string(from: now.addingTimeInterval(900)), now: now) == 900)
         #expect(retryAfterDelay(formatter.string(from: now.addingTimeInterval(-900)), now: now) == 0, "A date gone by asks for no wait")
     }
+
+    @MainActor @Test func claudeUltraPlanPersistsAcrossRelaunchDuringRateLimitCooldown() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var state = ClaudePollingState()
+        let started = state.begin(at: now)
+        #expect(started)
+        state.selectIdentity(ClaudeAuth(token: "tok", source: .claudeCode, identity: "claudeCode|/tmp|acct|org-ultra",
+                                        label: "Ultra acct", hasAccountMetadata: true, plan: "Ultra", organization: "org-ultra"))
+        state.succeeded(Usage(limits: [
+            Limit(id: "five_hour", label: "Session", pct: 25, resetsAt: now.addingTimeInterval(3600), window: 5 * 3600),
+            Limit(id: "seven_day", label: "Week", pct: 40, resetsAt: now.addingTimeInterval(3 * 86_400), window: 7 * 86_400),
+        ]), at: now)
+        state.failed(FetchError.http(429, retryAfter: 3600, message: nil), at: now)
+
+        var local = UsageLocalState()
+        local.polling[ClaudePollingState.defaultsKey] = try saved(state)
+        let store = UsageLocalStore(persistence: UsageLocalMemory(), state: local)
+        var io = ClaudeStoreIO.inert
+        io.currentDate = { now }
+        let restored = ClaudeStore(loginSource: .automatic, directory: FileManager.default.temporaryDirectory, local: store, io: io)
+        #expect(restored.authPlan == "Ultra")
+        #expect(restored.plan == "Ultra")
+        let windows = LLMUsageModel.windows(restored.displayUsage(now: now), claude: true, plan: restored.plan, now: now)
+        #expect(windows.map(\.id) == ["seven_day"], "Ultra session window stays hidden after relaunch during 429 cooldown")
+
+        restored.setLoginSource(.pi)
+        #expect(restored.authPlan == nil)
+        #expect(store.state.polling[ClaudePollingState.defaultsKey]?.authPlan == nil)
+    }
+
+    @Test func chatGPTHistoryBacksOffExponentiallyAndHonorsRetryAfter() {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        var schedule = HistoryFetchSchedule()
+        #expect(schedule.isDue(at: start))
+
+        // Consecutive failures double from 300s up to 3600s.
+        let serverError: [any Error] = [FetchError.http(503, retryAfter: nil, message: nil)]
+        schedule.record(succeeded: false, errors: serverError, at: start)
+        #expect(!schedule.isDue(at: start.addingTimeInterval(299)))
+        #expect(schedule.isDue(at: start.addingTimeInterval(300)))
+
+        let t1 = start.addingTimeInterval(300)
+        schedule.record(succeeded: false, errors: serverError, at: t1)
+        #expect(!schedule.isDue(at: t1.addingTimeInterval(599)))
+        #expect(schedule.isDue(at: t1.addingTimeInterval(600)))
+
+        // 429 Retry-After longer than current backoff is respected.
+        let t2 = t1.addingTimeInterval(600)
+        schedule.record(succeeded: false, errors: [FetchError.http(429, retryAfter: 1800, message: nil)], at: t2)
+        #expect(!schedule.isDue(at: t2.addingTimeInterval(1799)))
+        #expect(schedule.isDue(at: t2.addingTimeInterval(1800)))
+
+        // Backoff caps at 3600s.
+        var t = t2.addingTimeInterval(1800)
+        for _ in 0..<5 {
+            schedule.record(succeeded: false, errors: serverError, at: t)
+            t = schedule.nextAt
+        }
+        #expect(schedule.backoff == HistoryFetchSchedule.maxBackoff)
+
+        // Full success resets backoff and schedules 10 minutes out.
+        schedule.record(succeeded: true, errors: [], at: t)
+        #expect(schedule.backoff == HistoryFetchSchedule.initialBackoff)
+        #expect(!schedule.isDue(at: t.addingTimeInterval(599)))
+        #expect(schedule.isDue(at: t.addingTimeInterval(600)))
+
+        // Partial success (one endpoint succeeds, other returns 429 with Retry-After) respects Retry-After.
+        let t3 = t.addingTimeInterval(600)
+        schedule.record(succeeded: true, errors: [FetchError.http(429, retryAfter: 900, message: nil)], at: t3)
+        #expect(!schedule.isDue(at: t3.addingTimeInterval(899)))
+        #expect(schedule.isDue(at: t3.addingTimeInterval(900)))
+    }
 }

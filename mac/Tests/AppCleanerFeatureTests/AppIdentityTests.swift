@@ -54,15 +54,28 @@ final class AppIdentityTests: XCTestCase {
         XCTAssertEqual(identity.appGroups, ["ABCDE12345.com.example.notesplus", "group.com.example.notesplus.widget"])
     }
 
-    func testNamesDropTrailingVersionsAndDuplicates() throws {
+    func testNamesKeepExactNamesSeparateFromVersionStrippedAndExecutableNames() throws {
         let fixture = try CleanerFixture()
         defer { fixture.remove() }
         let bundle = try fixture.app("Foo 2", bundleID: "com.example.foo", executable: "Foo", bundleName: "Foo")
-        XCTAssertEqual(try inspector.identity(of: bundle).names, ["Foo"])
+        let fooIdentity = try inspector.identity(of: bundle)
+        XCTAssertEqual(fooIdentity.exactNames, ["Foo 2", "Foo"])
+        XCTAssertEqual(fooIdentity.strippedNames, [])
+
+        let blender = AppIdentity(path: "/Applications/Blender 4.2.app", name: "Blender 4.2", bundleID: "org.blenderfoundation.blender",
+                                  executableName: "Blender")
+        XCTAssertEqual(blender.exactNames, ["Blender 4.2"])
+        XCTAssertEqual(blender.strippedNames, ["Blender"])
+
         let identity = AppIdentity(path: "/Applications/Bar 2024.app", name: "Bar 2024", bundleID: "com.example.bar",
                                    bundleName: "bar", displayName: " ", executableName: "Bar Helper 3.1")
-        XCTAssertEqual(identity.names, ["Bar", "Bar Helper"])
-        XCTAssertEqual(AppIdentity(path: "/Applications/2048.app", name: "2048", bundleID: "com.example.game").names, ["2048"])
+        XCTAssertEqual(identity.exactNames, ["Bar 2024", "bar"])
+        XCTAssertEqual(identity.strippedNames, [])
+        XCTAssertFalse(identity.exactNames.contains("Bar Helper 3.1"), "CFBundleExecutable is excluded from exactNames")
+
+        let game = AppIdentity(path: "/Applications/2048.app", name: "2048", bundleID: "com.example.game")
+        XCTAssertEqual(game.exactNames, ["2048"])
+        XCTAssertEqual(game.strippedNames, [])
     }
 
     func testAppStoreReceiptSystemExtensionAndLoginItemsAreNoticed() throws {

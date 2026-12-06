@@ -639,13 +639,13 @@ struct UsageWindowVisibility: NSViewRepresentable {
             }
         }
 
-        private func deliver(_ visible: Bool) {
+        func deliver(_ visible: Bool) {
             guard last != visible else { return }
             last = visible
             // Never during a SwiftUI update: the model it tells publishes.
             let callback = changed
             DispatchQueue.main.async { [weak self] in
-                guard self == nil || self?.last == visible else { return }
+                guard visible ? (self?.last == true) : (self == nil || self?.last == false) else { return }
                 callback(visible)
             }
         }

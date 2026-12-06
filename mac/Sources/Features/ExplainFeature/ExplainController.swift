@@ -25,6 +25,7 @@ final class ExplainController {
     /// Recent Explain runs loaded from `RunHistoryStore` for `ExplainPage`.
     private(set) var history: [ExplainHistoryItem] = []
     private(set) var historyLoaded = false
+    private(set) var historyError: String?
 
     @ObservationIgnored private let selection: any SelectionService
     @ObservationIgnored private let languageModel: any LanguageModelService
@@ -34,7 +35,7 @@ final class ExplainController {
     @ObservationIgnored private let settings: SettingsBox<ExplainSettings>
     @ObservationIgnored private let modelManager: ModelManager?
     @ObservationIgnored private let navigation: (any AppNavigation)?
-    @ObservationIgnored let panel: any ExplainPanelHosting
+    @ObservationIgnored private(set) var panel: (any ExplainPanelHosting)?
     @ObservationIgnored private let pointer: @MainActor () -> CGPoint
     @ObservationIgnored private let replyLanguage: () -> String
     @ObservationIgnored private let openAccessibilitySettings: @MainActor () -> Void
@@ -64,7 +65,7 @@ final class ExplainController {
          settings: SettingsBox<ExplainSettings>,
          modelManager: ModelManager? = nil,
          navigation: (any AppNavigation)? = nil,
-         panel: any ExplainPanelHosting,
+         panel: (any ExplainPanelHosting)? = nil,
          pointer: @escaping @MainActor () -> CGPoint = { NSEvent.mouseLocation },
          replyLanguage: @escaping () -> String = { AnswerPrompt.replyLanguage(preferred: Locale.preferredLanguages) },
          openAccessibilitySettings: @escaping @MainActor () -> Void = {
@@ -91,12 +92,19 @@ final class ExplainController {
         wirePanel()
     }
 
+    func attachPanel(_ panel: any ExplainPanelHosting) {
+        self.panel?.tearDown()
+        self.panel = panel
+        wirePanel()
+    }
+
     private func wirePanel() {
+        guard let panel else { return }
         let model = panel.model
         model.ask = { [weak self] question in
             guard let self else { return }
             if self.ask(question) == nil {
-                self.panel.model.question = ""
+                self.panel?.model.question = ""
             }
         }
         model.stop = { [weak self] in self?.stopStreaming() }
@@ -125,6 +133,7 @@ final class ExplainController {
     }
 
     private func triggerCapture(question: String?, askMode: Bool) {
+        guard panel != nil else { return }
         captureTask?.cancel()
         cancelStream()
         let currentSettings = settings.value
@@ -260,6 +269,7 @@ final class ExplainController {
     }
 
     private func showPanel(for session: AnswerSession, anchor: CGRect?, sourcePID: pid_t?) {
+        guard let panel else { return }
         panel.show(
             session,
             anchor: anchor,
@@ -268,7 +278,7 @@ final class ExplainController {
             pinByDefault: settings.value.pinPanelByDefault,
             recovery: recovery
         )
-        subscribeEscape()
+        syncEscapeSubscription()
     }
 
     // MARK: Conversation controls
@@ -337,18 +347,20 @@ final class ExplainController {
     func copyLatest() -> Bool {
         guard let text = session?.latestCopyableAnswer else { return false }
         copyTextToPasteboard(text)
-        panel.model.copied = true
+        panel?.model.copied = true
         copiedResetTask?.cancel()
         copiedResetTask = Task { [weak self] in
             try? await Task.sleep(for: FrogMotion.confirmation)
             guard !Task.isCancelled else { return }
-            self?.panel.model.copied = false
+            self?.panel?.model.copied = false
         }
         return true
     }
 
     func togglePin() {
+        guard let panel else { return }
         panel.isPinned.toggle()
+        syncEscapeSubscription()
     }
 
     func openSettingsPage() {
@@ -362,21 +374,21 @@ final class ExplainController {
 
     /// Escape cancels an active stream first (keeping partial text); when idle it closes the panel per dismissal rules.
     func handleEscape(inPanel: Bool) {
-        guard panel.isShown else { return }
+        guard let panel, panel.isShown else { return }
         if session?.phase.isRunning == true {
             stopStreaming()
-            if panel.isShown { subscribeEscape() }
+            syncEscapeSubscription()
             return
         }
         handleDismiss(inPanel ? .escapeInPanel : .escapeElsewhere)
     }
 
     func handleDismiss(_ event: PanelEvent) {
-        guard panel.isShown else { return }
+        guard let panel, panel.isShown else { return }
         if AnswerPanelDismissal.shouldClose(event, pinned: panel.isPinned, policy: settings.value.dismissalPolicy) {
             close()
         } else if event == .escapeElsewhere {
-            subscribeEscape()
+            syncEscapeSubscription()
         }
     }
 
@@ -387,7 +399,7 @@ final class ExplainController {
         copiedResetTask?.cancel(); copiedResetTask = nil
         lastSelection = nil
         lastAskMode = false
-        panel.hide()
+        panel?.hide()
     }
 
     /// Stops every task, cancels subscriptions and tears down the panel. Safe to call repeatedly.
@@ -397,7 +409,8 @@ final class ExplainController {
         historyWriteTask?.cancel(); historyWriteTask = nil
         historyLoadTask?.cancel(); historyLoadTask = nil
         shortcutProblem = nil
-        panel.tearDown()
+        panel?.tearDown()
+        panel = nil
     }
 
     // MARK: Streaming
@@ -412,6 +425,7 @@ final class ExplainController {
         let messages = current.messages
         let instructions = current.instructions
         let events = languageModel.stream(messages, instructions: instructions, model: modelRef, use: .explain, options: .answer)
+        syncEscapeSubscription()
         streamTask = Task { [weak self] in
             do {
                 for try await event in events {
@@ -468,6 +482,7 @@ final class ExplainController {
         }
         session = current
         publish(immediately: true)
+        syncEscapeSubscription()
     }
 
     private func failTurn(_ error: any Error) {
@@ -479,6 +494,7 @@ final class ExplainController {
         recovery = .retry
         log.info("Explain stream failed: \(error.localizedDescription)")
         publish(immediately: true)
+        syncEscapeSubscription()
     }
 
     private func endStopped() {
@@ -489,6 +505,7 @@ final class ExplainController {
         session = current
         recovery = .retry
         publish(immediately: true)
+        syncEscapeSubscription()
     }
 
     private func clearWaitMessage() {
@@ -516,10 +533,24 @@ final class ExplainController {
         followUpMessage = nil
     }
 
+    private func syncEscapeSubscription() {
+        let shouldSubscribe = (panel?.isShown == true) && (panel?.isPinned != true || session?.phase.isRunning == true)
+        if shouldSubscribe {
+            if escapeSubscription == nil {
+                subscribeEscape()
+            }
+        } else {
+            escapeSubscription?.cancel()
+            escapeSubscription = nil
+        }
+    }
+
     private func subscribeEscape() {
         escapeSubscription?.cancel()
         escapeSubscription = input.subscribe(.nextEscape) { [weak self] _ in
-            self?.handleEscape(inPanel: false)
+            guard let self else { return }
+            self.escapeSubscription = nil
+            self.handleEscape(inPanel: self.panel?.isKeyWindow == true)
         }
     }
 
@@ -531,7 +562,7 @@ final class ExplainController {
         if immediately || updateInterval == .zero || lastUpdate.map({ now - $0 >= updateInterval }) ?? true {
             pendingUpdate?.cancel(); pendingUpdate = nil
             lastUpdate = now
-            panel.update(current, recovery: recovery, followUpMessage: followUpMessage)
+            panel?.update(current, recovery: recovery, followUpMessage: followUpMessage)
             return
         }
         guard pendingUpdate == nil, let lastUpdate else { return }
@@ -552,13 +583,19 @@ final class ExplainController {
         historyLoadTask = Task { [weak self, storage] in
             do {
                 let store = try await storage.runHistory()
-                let records = try await store.latest(limit: max(limit * 4, 200))
+                let records = try await store.latest(category: ExplainHistoryItem.category, limit: limit)
                 guard !Task.isCancelled else { return }
-                let items = Array(records.compactMap(ExplainHistoryItem.init(record:)).prefix(limit))
+                let items = records.compactMap(ExplainHistoryItem.init(record:))
                 self?.history = items
+                self?.historyError = nil
                 self?.historyLoaded = true
+            } catch is CancellationError {
+                return
             } catch {
+                guard !Task.isCancelled else { return }
                 self?.log.error("Could not load explain history: \(error.localizedDescription)")
+                self?.historyError = "Run history is temporarily unavailable."
+                self?.historyLoaded = true
             }
         }
     }
@@ -585,10 +622,7 @@ final class ExplainController {
             await previous?.value
             do {
                 let store = try await storage.runHistory()
-                let all = try await store.latest(limit: 10_000)
-                for record in all where record.category == ExplainHistoryItem.category {
-                    try await store.delete(id: record.id)
-                }
+                try await store.clear(category: ExplainHistoryItem.category)
             } catch {
                 self?.log.error("Could not clear explain history: \(error.localizedDescription)")
             }

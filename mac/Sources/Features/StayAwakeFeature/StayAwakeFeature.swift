@@ -55,10 +55,18 @@ public final class StayAwakeFeature: Feature {
     public convenience init(context: FeatureContext) {
         self.init(context: context, clock: .live,
                   store: FileSessionRecordStore(url: AppDirectories.support.appendingPathComponent("stay-awake-state.json")),
-                  menuBarItem: { feature in
-                      MenuBarItem(id: "stay-awake", label: { StayAwakeItemLabel(feature: feature) },
-                                  popup: { StayAwakePopup(feature: feature, model: feature.model, settings: feature.settings) })
-                  })
+                  menuBarItem: Self.makeLiveMenuBarItem)
+    }
+
+    static func makeLiveMenuBarItem(_ feature: StayAwakeFeature) -> MenuBarItem {
+        let model = feature.model, settings = feature.settings
+        return MenuBarItem(id: "stay-awake",
+                           label: { StayAwakeItemLabel(model: model, settings: settings) },
+                           popup: { [weak feature] in
+                               if let feature {
+                                   StayAwakePopup(feature: feature, model: model, settings: settings)
+                               }
+                           })
     }
 
     /// For tests: a clock, where the session record goes, and a stand-in for the menu bar item.
@@ -205,13 +213,20 @@ public final class StayAwakeFeature: Feature {
             },
         ]
     }
+
+    isolated deinit {
+        resumeTask?.cancel()
+        if let terminateObserver { NotificationCenter.default.removeObserver(terminateObserver) }
+        shortcutToken?.cancel()
+    }
 }
 
 /// The menu bar label, following the chosen style.
 struct StayAwakeItemLabel: View {
-    let feature: StayAwakeFeature
+    let model: StayAwakeModel
+    let settings: SettingsBox<StayAwakeSettings>
 
     var body: some View {
-        StayAwakeMenuBarLabel(model: feature.model, style: feature.settings.value.menuBarStyle)
+        StayAwakeMenuBarLabel(model: model, style: settings.value.menuBarStyle)
     }
 }

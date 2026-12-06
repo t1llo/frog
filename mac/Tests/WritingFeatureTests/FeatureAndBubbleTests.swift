@@ -201,4 +201,67 @@ struct FeatureAndBubbleTests {
         #expect(harness.input.registrations.isEmpty)
         #expect(harness.input.gestures.isEmpty)
     }
+
+    @Test func commandBarRunCancelsCleanlyOnEscapeAndStop() async throws {
+        let harness = WritingHarness()
+        await harness.start()
+
+        let proofreadAction = WritingRule.defaults[0].actionID
+        harness.selection.setCapture(.success(FakeSelectionService.sample("Slow command bar text.")))
+        harness.languageModel.setHandler { _ in
+            try await Task.sleep(for: .seconds(10))
+            return "Should be cancelled"
+        }
+
+        // 1. Escape cancels a Command Bar run.
+        let run1 = Task {
+            try await harness.actions.run(proofreadAction, ActionInput(source: .commandBar))
+        }
+        try await eventually {
+            harness.feature.model.isProcessing && harness.input.isSubscribed(to: .nextEscape)
+        }
+        harness.input.send(.escape, to: .nextEscape)
+        try await run1.value
+        #expect(harness.feature.model.lastOutcome == .cancelled(rule: "Proofread"))
+        #expect(!harness.feature.model.isProcessing)
+
+        // 2. stop() cancels and awaits a Command Bar run before returning, allowing a clean restart.
+        let run2 = Task {
+            try await harness.actions.run(proofreadAction, ActionInput(source: .commandBar))
+        }
+        try await eventually { harness.feature.model.isProcessing }
+        await harness.stop()
+        #expect(!harness.feature.model.isProcessing)
+        #expect(harness.feature.model.lastResult == nil)
+        try await run2.value
+
+        await harness.start()
+        harness.languageModel.setResult(.success("Clean after restart."))
+        try await harness.actions.run(proofreadAction, ActionInput(source: .commandBar))
+        #expect(harness.selection.replacements.last?.text == "Clean after restart.")
+
+        await harness.stop()
+    }
+
+    @Test func editRulesFromBubbleClearsEscapeSubscriptionAndBubbleSelection() async throws {
+        let harness = WritingHarness()
+        harness.feature.settings.value.bubble.enabled = true
+        await harness.start()
+
+        try await eventually { harness.selection.watcherCount == 1 }
+        let sample = FakeSelectionService.sample("Highlight this text.")
+        harness.selection.send(.selected(sample))
+        try await eventually { harness.currentBubble?.isVisible == true }
+
+        #expect(harness.input.isSubscribed(to: .nextEscape))
+        #expect(harness.feature.model.currentBubbleSelection != nil)
+
+        // Clicking "Edit rules" in the bubble must clean up both .nextEscape and currentBubbleSelection.
+        harness.currentBubble?.onEditRules?()
+        #expect(harness.currentBubble?.isVisible == false)
+        #expect(!harness.input.isSubscribed(to: .nextEscape))
+        #expect(harness.feature.model.currentBubbleSelection == nil)
+
+        await harness.stop()
+    }
 }

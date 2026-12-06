@@ -105,6 +105,7 @@ struct ProviderEditor: View {
         .onDisappear { task?.cancel(); key = "" }
         .onChange(of: provider) { result = nil }
         .onChange(of: key) { result = nil }
+        .onChange(of: removeKey) { result = nil }
     }
 
     private var connection: some View {

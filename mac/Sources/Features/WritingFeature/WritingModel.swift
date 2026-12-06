@@ -191,6 +191,7 @@ public final class WritingModel {
 
     public func dismissOutcome() {
         lastOutcome = nil
+        lastResult = nil
     }
 
     // MARK: Execution pipeline
@@ -198,35 +199,43 @@ public final class WritingModel {
     /// Starts a rule asynchronously (from a global shortcut or bubble click) so `stop()` can cancel it.
     @discardableResult
     public func startRule(_ id: UUID, preCaptured: Selection? = nil) -> Task<WritingOutcome, Never> {
-        let task = Task { [weak self] () -> WritingOutcome in
-            guard let self else { return .cancelled(rule: "Writing") }
-            return await self.runRule(id, preCaptured: preCaptured)
-        }
-        activeTask = task
-        return task
+        beginRule(id, preCaptured: preCaptured)
     }
 
     /// Captures selection (or uses `preCaptured`), runs the language model, delivers the result, and records history.
     @discardableResult
     public func runRule(_ id: UUID, preCaptured: Selection? = nil) async -> WritingOutcome {
-        if isProcessing {
-            let outcome = WritingOutcome.failed(rule: rule(id: id)?.name, message: WritingError.busy.localizedDescription)
-            lastOutcome = outcome
-            if settings.value.showIndicator {
-                indicator?.showFailed(rule: rule(id: id)?.name, message: WritingError.busy.localizedDescription)
-            }
-            return outcome
+        if isProcessing || activeTask != nil {
+            return .failed(rule: rule(id: id)?.name, message: WritingError.busy.localizedDescription)
         }
+        let task = beginRule(id, preCaptured: preCaptured)
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.cancelActiveRun(interruption: "cancelled")
+            }
+            task.cancel()
+        }
+    }
+
+    private func beginRule(_ id: UUID, preCaptured: Selection?) -> Task<WritingOutcome, Never> {
+        if isProcessing || activeTask != nil {
+            let outcome = WritingOutcome.failed(rule: rule(id: id)?.name, message: WritingError.busy.localizedDescription)
+            return Task { outcome }
+        }
+
+        lastResult = nil
 
         guard let rule = rule(id: id) else {
             let outcome = WritingOutcome.failed(rule: nil, message: WritingError.ruleNotFound.localizedDescription)
             finish(outcome)
-            return outcome
+            return Task { outcome }
         }
         guard rule.enabled else {
             let outcome = WritingOutcome.failed(rule: rule.name, message: WritingError.ruleDisabled(rule.name).localizedDescription)
             finish(outcome)
-            return outcome
+            return Task { outcome }
         }
 
         let instructions: String
@@ -235,7 +244,7 @@ public final class WritingModel {
         } catch {
             let outcome = WritingOutcome.failed(rule: rule.name, message: error.localizedDescription)
             finish(outcome)
-            return outcome
+            return Task { outcome }
         }
 
         onDismissBubble?()
@@ -256,15 +265,31 @@ public final class WritingModel {
             self?.cancelActiveRun(interruption: "escape")
         }
 
-        defer {
-            escapeToken.cancel()
-            inFlightTask = nil
-            isProcessing = false
-            activeRuleID = nil
-            statusMessage = nil
-            pendingInterruption = nil
+        let task = Task { [weak self] () -> WritingOutcome in
+            guard let self else {
+                escapeToken.cancel()
+                return .cancelled(rule: rule.name)
+            }
+            defer {
+                escapeToken.cancel()
+                self.inFlightTask = nil
+                self.activeTask = nil
+                self.isProcessing = false
+                self.activeRuleID = nil
+                self.statusMessage = nil
+                self.pendingInterruption = nil
+            }
+            return await self.executeRule(rule, instructions: instructions, preCaptured: preCaptured)
         }
+        activeTask = task
+        return task
+    }
 
+    private func executeRule(
+        _ rule: WritingRule,
+        instructions: String,
+        preCaptured: Selection?
+    ) async -> WritingOutcome {
         // Prewarm the model immediately while selection is being captured.
         languageModel.prewarm(rule.model, use: .writing)
         let resolved = languageModel.resolve(rule.model, use: .writing)
@@ -319,14 +344,18 @@ public final class WritingModel {
             let summary: String?
             switch rule.output {
             case .copy:
+                try Task.checkCancellation()
+                if pendingInterruption != nil { throw CancellationError() }
                 try await pasteboard.write(.text(result), options: WriteOptions(history: .record))
+                try Task.checkCancellation()
+                if pendingInterruption != nil { throw CancellationError() }
                 summary = "Copied"
             case .replace:
+                try Task.checkCancellation()
+                if pendingInterruption != nil { throw CancellationError() }
+                let method: ReplaceMethod
                 do {
-                    let method = try await selection.replace(captured, with: result)
-                    summary = method == .unchanged
-                        ? "No changes"
-                        : WritingIndicatorText.changeSummary(from: captured.text, to: result)
+                    method = try await selection.replace(captured, with: result)
                 } catch {
                     if Task.isCancelled || pendingInterruption != nil {
                         throw CancellationError()
@@ -348,6 +377,12 @@ public final class WritingModel {
                     finish(outcome)
                     return outcome
                 }
+                if Task.isCancelled || pendingInterruption != nil {
+                    throw CancellationError()
+                }
+                summary = method == .unchanged
+                    ? "No changes"
+                    : WritingIndicatorText.changeSummary(from: captured.text, to: result)
             }
 
             await recordRun(
@@ -428,17 +463,20 @@ public final class WritingModel {
         activeTask?.cancel()
     }
 
-    func detach() {
-        cancelActiveRun(interruption: "cancelled")
-        activeTask = nil
-        historyTask?.cancel()
-        historyTask = nil
+    func detach() async {
         bubble = nil
         indicator = nil
         onDismissBubble = nil
         currentBubbleSelection = nil
         dismissedFingerprint = nil
         shortcutIssues = [:]
+        cancelActiveRun(interruption: "cancelled")
+        let running = activeTask
+        _ = await running?.value
+        activeTask = nil
+        lastResult = nil
+        historyTask?.cancel()
+        historyTask = nil
     }
 
     // MARK: Clipboard safety
@@ -469,9 +507,7 @@ public final class WritingModel {
     public func refreshHistory() async {
         do {
             let store = try await storage.runHistory()
-            let all = try await store.latest(limit: Self.historyLimit * 2)
-            let filtered = all.filter { $0.category == Self.historyCategory }.prefix(Self.historyLimit)
-            history = Array(filtered)
+            history = try await store.latest(category: Self.historyCategory, limit: Self.historyLimit)
             historyUnavailable = false
         } catch {
             log.error("Writing history failed to load: \(error.localizedDescription)")
@@ -499,15 +535,10 @@ public final class WritingModel {
     }
 
     public func clearHistory() async {
-        let ids = history.map(\.id)
         history = []
         do {
             let store = try await storage.runHistory()
-            let latest = try await store.latest(limit: 500)
-            let textIDs = Set(ids).union(latest.filter { $0.category == Self.historyCategory }.map(\.id))
-            for id in textIDs {
-                try await store.delete(id: id)
-            }
+            try await store.clear(category: Self.historyCategory)
         } catch {
             log.error("Writing history could not be cleared: \(error.localizedDescription)")
         }

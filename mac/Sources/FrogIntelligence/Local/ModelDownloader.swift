@@ -200,7 +200,11 @@ struct ModelDownloader: Sendable {
         var done: Int64 = 0
         for file in files {
             let url = base.appendingPathComponent(file.path)
-            if folder.size(url) == file.size { done += file.size } else { done += folder.size(partial(url)) ?? 0 }
+            if folder.size(url) == file.size {
+                done += file.size
+            } else if let partSize = folder.size(partial(url)), partSize <= file.size {
+                done += partSize
+            }
         }
         try ensureRoom(needed: total - done, in: base, model: model)
         var meter = Meter(now: now)

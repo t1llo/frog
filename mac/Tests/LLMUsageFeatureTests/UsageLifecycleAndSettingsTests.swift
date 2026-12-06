@@ -200,7 +200,7 @@ import Testing
         #expect(sqlite3_open(openCodeDir.appendingPathComponent("opencode.db").path, &db) == SQLITE_OK)
         let ms = Int64(now.addingTimeInterval(-60).timeIntervalSince1970 * 1000)
         #expect(sqlite3_exec(db, "CREATE TABLE message (time_created INTEGER, data TEXT);", nil, nil, nil) == SQLITE_OK)
-        #expect(sqlite3_exec(db, "INSERT INTO message VALUES (\(ms), '{\"role\":\"assistant\",\"providerID\":\"openai\",\"modelID\":\"gpt-5.1\",\"tokens\":{\"input\":30,\"output\":10}}');", nil, nil, nil) == SQLITE_OK)
+        #expect(sqlite3_exec(db, "INSERT INTO message VALUES (\(ms), '{\"role\":\"assistant\",\"providerID\":\"openai\",\"modelID\":\"gpt-5.1\",\"time\":{\"completed\":\(ms + 1)},\"tokens\":{\"input\":30,\"output\":10}}');", nil, nil, nil) == SQLITE_OK)
         sqlite3_close(db)
 
         // 4. Pi fixture log
@@ -339,6 +339,196 @@ import Testing
         await model.settle()
         let laterEnd = model.summary(.claude, account: false, range: .week, metric: .input).buckets.last?.start
         #expect(laterEnd != firstEnd)
+    }
+
+    @MainActor @Test func stopFollowedByConcurrentStartDoesNotWipeNewModel() async throws {
+        let root = try fixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let saveGate = SaveGate()
+        let persistence = GatedLocalPersistence(gate: saveGate)
+        let (context, _, _) = makeTestContext(storage: .inMemory())
+        let feature = LLMUsageFeature(
+            context: context,
+            environment: { provider in
+                LLMUsageEnvironment.fixture(root, log: { try await provider.usage() }, codexLive: nil, claudeIO: .inert)
+            },
+            local: persistence,
+            menuBarItem: false
+        )
+
+        await feature.start()
+        await feature.waitUntilReady()
+        let firstModel = try #require(feature.model)
+        // Mark local state dirty so stop()'s flush() suspends inside save().
+        firstModel.local.update { $0.accountsNoticeDismissed = true }
+
+        let stopTask = Task { await feature.stop() }
+        await saveGate.waitUntilSaving()
+
+        // Concurrent start() while stop() is still flushing the old local store.
+        await feature.start()
+        await feature.waitUntilReady()
+        let secondModel = try #require(feature.model)
+        #expect(secondModel !== firstModel)
+
+        await saveGate.release()
+        await stopTask.value
+        #expect(feature.model === secondModel, "Resuming stop() must not wipe out the newly started model")
+        await feature.stop()
+    }
+
+    @MainActor @Test func windowVisibilityDoesNotLeakTrueAfterDeallocButDeliversFalse() async throws {
+        var events: [Bool] = []
+        do {
+            var view: UsageWindowVisibility.VisibilityView? = UsageWindowVisibility.VisibilityView { events.append($0) }
+            view?.deliver(true)
+            view = nil
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(events.isEmpty, "A view deallocated before its queued true callback must not leak true")
+
+        var events2: [Bool] = []
+        var view2: UsageWindowVisibility.VisibilityView? = UsageWindowVisibility.VisibilityView { events2.append($0) }
+        view2?.deliver(true)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(events2 == [true])
+        view2?.deliver(false)
+        view2 = nil
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(events2 == [true, false], "A queued false callback still delivers after dealloc")
+    }
+
+    @MainActor @Test func tokenModelBacksOffFailingChatGPTHistoryEndpoints() async throws {
+        let root = try fixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let scheduleClock = TestClock(Date(timeIntervalSince1970: 1_800_000_000))
+        let usageCalls = TestCounter()
+        let historyCalls = TestCounter()
+        let activityCalls = TestCounter()
+        let http = FakeUsageHTTP { req in
+            let path = req.url?.path ?? ""
+            if path.hasSuffix("/usage") {
+                usageCalls.increment()
+                let body: [String: Any] = [
+                    "plan_type": "plus",
+                    "rate_limit": ["primary_window": ["used_percent": 20, "limit_window_seconds": 18000, "reset_after_seconds": 3600]],
+                ]
+                return (try JSONSerialization.data(withJSONObject: body), 200, [:])
+            }
+            if path.contains("plan_limit_history") {
+                historyCalls.increment()
+                return (Data("{}".utf8), 429, ["Retry-After": "900"])
+            }
+            activityCalls.increment()
+            return (Data("{}".utf8), 503, [:])
+        }
+        let codexLive = CodexLiveIO(readAuth: { CodexAuth(token: "tok", account: "acct") }, http: http)
+        let storage = StorageProvider.inMemory()
+        let model = TokenModel(openLog: { try await storage.usage() }, folders: .fixture(root),
+                               claudeDirectory: root.appendingPathComponent("claude"), scanPersistence: ScanStateMemory(),
+                               live: codexLive, scheduleClock: { scheduleClock.now })
+        model.start()
+        defer { model.stop() }
+        await model.liveTask?.value
+        #expect(usageCalls.count == 1)
+        #expect(historyCalls.count == 1)
+        #expect(activityCalls.count == 1)
+
+        // Advance 2 minutes: /usage runs again, but failing history/activity respect Retry-After (900s).
+        scheduleClock.advance(120)
+        model.refresh()
+        await model.liveTask?.value
+        #expect(usageCalls.count == 2)
+        #expect(historyCalls.count == 1, "Failing history endpoint must not be hammered every 2 minutes")
+        #expect(activityCalls.count == 1, "Failing activity endpoint must not be hammered every 2 minutes")
+
+        // Advance past 900s Retry-After: history/activity are tried again.
+        scheduleClock.advance(800)
+        model.refresh()
+        await model.liveTask?.value
+        #expect(usageCalls.count == 3)
+        #expect(historyCalls.count == 2)
+        #expect(activityCalls.count == 2)
+    }
+
+    @MainActor @Test func claudeCodeEmptyRecordSliceDoesNotAbortOlderFileScan() async throws {
+        let root = try fixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let now = Date()
+        let claudeDir = root.appendingPathComponent("claude")
+        try FileManager.default.createDirectory(at: claudeDir, withIntermediateDirectories: true)
+
+        // Newest file has only user lines (0 usage records); older file has an assistant usage record.
+        let newest = claudeDir.appendingPathComponent("newest-empty.jsonl")
+        try jsonLine(["type": "user", "timestamp": iso(now.addingTimeInterval(-30)), "content": "hello"]).write(to: newest)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-30)], ofItemAtPath: newest.path)
+
+        let older = claudeDir.appendingPathComponent("older-usage.jsonl")
+        try jsonLine([
+            "type": "assistant", "timestamp": iso(now.addingTimeInterval(-3600)),
+            "message": ["id": "older-1", "model": "claude-sonnet-4-6", "usage": ["input_tokens": 420, "output_tokens": 80]],
+        ]).write(to: older)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-3600)], ofItemAtPath: older.path)
+
+        // First verify ClaudeCodeScanner explicitly distinguishes normal incomplete slice (failed == false) from sink error (failed == true).
+        let failingSink = UsageRecordCollector()
+        let scanner = ClaudeCodeScanner(sink: failingSink, persistence: ScanStateMemory())
+        let emptySlice = await scanner.scan(roots: [claudeDir], until: .distantPast)
+        #expect(!emptySlice.complete)
+        #expect(emptySlice.records.isEmpty)
+        #expect(!emptySlice.failed, "An empty-record slice that hit deadline did not fail")
+        await failingSink.setFailing(true)
+        let failedSlice = await scanner.scan(roots: [claudeDir], until: .distantPast)
+        #expect(failedSlice.failed, "A sink write failure must set failed == true")
+
+        // Now verify TokenModel with scanSlice == 0 continues past the 0-record slice and aggregates the older file.
+        let storage = StorageProvider.inMemory()
+        let model = TokenModel(openLog: { try await storage.usage() }, folders: .fixture(root),
+                               claudeDirectory: claudeDir, scanPersistence: ScanStateMemory(), live: nil, scanSlice: 0)
+        model.start()
+        defer { model.stop() }
+        await model.settle()
+        #expect(!model.readingOlder)
+        #expect(model.loaded)
+        #expect(model.summary(.claude, account: false, range: .week, metric: .input).totals[.input] == 420)
+    }
+}
+
+private actor SaveGate {
+    private var saving = false
+    private var started: CheckedContinuation<Void, Never>?
+    private var released = false
+    private var waiting: CheckedContinuation<Void, Never>?
+
+    func enterAndWait() async {
+        saving = true; started?.resume(); started = nil
+        if !released { await withCheckedContinuation { waiting = $0 } }
+    }
+
+    func waitUntilSaving() async {
+        if !saving { await withCheckedContinuation { started = $0 } }
+    }
+
+    func release() {
+        released = true; waiting?.resume(); waiting = nil
+    }
+}
+
+private final class GatedLocalPersistence: UsageLocalPersistence, @unchecked Sendable {
+    private let gate: SaveGate
+    private let lock = NSLock()
+    private var data: Data?
+    init(gate: SaveGate) { self.gate = gate }
+    func load() -> Data? { lock.withLock { data } }
+    func save(_ data: Data) {
+        lock.withLock { self.data = data }
+        let semaphore = DispatchSemaphore(value: 0)
+        let gate = self.gate
+        Task {
+            await gate.enterAndWait()
+            semaphore.signal()
+        }
+        semaphore.wait()
     }
 }
 

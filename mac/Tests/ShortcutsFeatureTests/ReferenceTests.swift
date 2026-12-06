@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import FrogCore
 import FrogInput
@@ -19,11 +20,55 @@ import Testing
         #expect(harness.panel.isShown)
         #expect(harness.feature.referenceModel.groups.map(\.title) == ["Shortcuts"])
         #expect(harness.feature.referenceModel.groups.first?.items.map(\.title) == ["Show shortcuts"])
-        // Held, it doesn't wait for Escape (that would need the event tap).
-        #expect(!harness.input.isSubscribed(to: .nextEscape))
+        // Held presentations also subscribe Escape so the reference panel can never get stuck open.
+        #expect(harness.input.isSubscribed(to: .nextEscape))
         // Down while already shown changes nothing; the release puts it away.
         harness.input.press(Keys.controlOptionSlash)
         #expect(!harness.panel.isShown)
+        #expect(!harness.input.isSubscribed(to: .nextEscape))
+    }
+
+    @Test func heldReferencePanelDismissesOnEscapeShortcutChangeWorkspaceNotificationAndModifierWatchdog() async {
+        var settings = ShortcutsSettings()
+        settings.referenceShortcut = Keys.controlOptionSlash
+        let harness = Harness(settings: settings)
+        await harness.feature.start()
+
+        // Escape dismisses a held reference panel.
+        #expect(harness.input.press(Keys.controlOptionSlash, release: false))
+        #expect(harness.panel.isShown)
+        harness.input.send(.escape, to: .nextEscape)
+        #expect(!harness.panel.isShown)
+
+        // Changing/clearing the reference shortcut while held hides the panel in sync().
+        #expect(harness.input.press(Keys.controlOptionSlash, release: false))
+        #expect(harness.panel.isShown)
+        harness.settings.referenceShortcut = nil
+        await harness.settle()
+        #expect(!harness.panel.isShown)
+
+        // Workspace sleep / session resign dismisses the open reference panel.
+        harness.settings.referenceShortcut = Keys.controlOptionSlash
+        await harness.settle()
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
+                     NSWorkspace.sessionDidResignActiveNotification] {
+            #expect(harness.input.press(Keys.controlOptionSlash, release: false))
+            #expect(harness.panel.isShown)
+            harness.workspaceCenter.post(name: name, object: nil)
+            #expect(!harness.panel.isShown)
+        }
+
+        // Modifier watchdog dismisses the held panel when modifiers release off-tap.
+        #expect(harness.input.press(Keys.controlOptionSlash, release: false))
+        #expect(harness.panel.isShown)
+        harness.modifiersDown = false
+        let deadline = ContinuousClock.now + .seconds(2)
+        while harness.panel.isShown && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(!harness.panel.isShown)
+
+        await harness.feature.stop()
     }
 
     @Test func fromTheCommandBarEscapeHidesIt() async throws {

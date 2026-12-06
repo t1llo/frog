@@ -449,6 +449,56 @@ final class CleanerModelTests: XCTestCase {
         XCTAssertEqual(model.pending?.prompt.title, "Move 1 item of Gone to the Trash?")
     }
 
+    func testCancelledEarlierLoadDoesNotClobberReloadStartedByIsInstalledAgain() async throws {
+        let fixture = try AppFixture()
+        defer { fixture.remove() }
+        let gone = AppIdentity(path: fixture.applications.appendingPathComponent("Gone.app").path, name: "Gone",
+                               bundleID: "com.example.gone")
+        try fixture.item(.caches, "com.example.gone", bytes: 1_000)
+
+        let staleGate = CleanerGate()
+        let freshGate = CleanerGate()
+        var callCount = 0
+        let appFolder = fixture.applications
+        var deps = CleanerDependencies.fake(root: fixture.root)
+        deps.applications = {
+            callCount += 1
+            if callCount == 1 { return [] }  // for openReview -> allIdentities()
+            if callCount == 2 {
+                await staleGate.wait()
+                return []
+            }
+            await freshGate.wait()
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: appFolder.path)) ?? []
+            return names.filter { $0.hasSuffix(".app") }.map { appFolder.appendingPathComponent($0, isDirectory: true) }
+        }
+        let model = CleanerModel(dependencies: deps)
+        await model.openReview(of: gone, removedApp: true)
+        XCTAssertEqual(model.review?.removedApp, true)
+
+        // Start a background loadApps() that blocks on staleGate.
+        let staleLoad = Task { await model.loadApps() }
+        while await staleGate.waiters == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(model.loadingApps)
+
+        // Reinstall Gone.app and call prepareRemoval(), which cancels staleLoad and starts a fresh load blocked on freshGate.
+        try fixture.app("Gone", bundleID: "com.example.gone")
+        let preparing = Task { await model.prepareRemoval() }
+        while await freshGate.waiters == 0 { try await Task.sleep(for: .milliseconds(5)) }
+
+        // Finish the older cancelled load while the newer load is still in flight.
+        await staleGate.open()
+        await staleLoad.value
+        XCTAssertTrue(model.loadingApps, "Cancelled earlier load must not clobber loadingApps of the newer load")
+
+        // Now finish the newer load and verify Gone.app is detected as reinstalled.
+        await freshGate.open()
+        await preparing.value
+        XCTAssertFalse(model.loadingApps)
+        XCTAssertEqual(model.issue, "Gone is installed again.")
+        XCTAssertNil(model.review)
+    }
+
     // MARK: - Recently moved
 
     func testRecentlyMovedListsRecordsAndPutBackRestoresThem() async throws {

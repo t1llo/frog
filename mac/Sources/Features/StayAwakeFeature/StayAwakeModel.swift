@@ -44,6 +44,7 @@ public final class StayAwakeModel {
     @ObservationIgnored private var observations: Set<PowerObservation> = []
     @ObservationIgnored private var observingPowerSources = false
     @ObservationIgnored private var revision = 0
+    @ObservationIgnored private var lastAccessState: LidClosedSleep.AccessState
     @ObservationIgnored private let log = Log(category: "stay-awake")
     /// Called after a session starts or ends, so the menu bar item can follow.
     @ObservationIgnored public var onSessionChange: (() -> Void)?
@@ -57,6 +58,7 @@ public final class StayAwakeModel {
         self.clock = clock
         self.store = store
         lid = power.lidClosedSleep
+        lastAccessState = lid.accessState
     }
 
     // MARK: Sessions
@@ -205,10 +207,15 @@ public final class StayAwakeModel {
             if wanted {
                 if !self.lid.hasReadState { await self.lid.refresh() }
                 await self.lid.refreshAccessUnlessReady()
+                self.lastAccessState = self.lid.accessState
                 guard self.isEnabled, self.lidClosed, !self.resumed else { return }
                 if self.lid.accessState != .ready { self.notice = Self.lidNeedsSetup; return }
                 if self.notice == Self.lidNeedsSetup { self.notice = nil }
-                if !self.lid.isEnabled { self.lid.setEnabled(true); await self.lid.waitForOperation() }
+                if !self.lid.isEnabled {
+                    self.lid.setEnabled(true)
+                    await self.lid.waitForOperation()
+                    self.lastAccessState = self.lid.accessState
+                }
             } else if self.lid.ownsSession {
                 await self.lid.restoreOwnSession()
             }
@@ -216,8 +223,13 @@ public final class StayAwakeModel {
     }
 
     /// Setup finished in Terminal while a session runs: the session now also covers a closed lid.
+    /// Does not re-enable lid-closed sleep after an automatic low-battery restore.
     public func accessMayHaveChanged() {
-        guard isEnabled, lidClosed, !resumed, lid.accessState == .ready, !lid.ownsSession else { return }
+        let current = lid.accessState
+        let becameReady = lastAccessState != .ready && current == .ready
+        lastAccessState = current
+        guard isEnabled, lidClosed, !resumed, current == .ready, !lid.ownsSession else { return }
+        guard notice == Self.lidNeedsSetup || (becameReady && lid.notice == nil) else { return }
         if notice == Self.lidNeedsSetup { notice = nil }
         syncLid()
     }

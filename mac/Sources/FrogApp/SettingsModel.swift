@@ -23,6 +23,8 @@ final class SettingsModel {
     @ObservationIgnored let settings: SettingsStore
     @ObservationIgnored let modelManager: ModelManager?
     @ObservationIgnored private let log = Log(category: "settings-window")
+    @ObservationIgnored private var toggleTasks: [FeatureID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var toggleGenerations: [FeatureID: UInt64] = [:]
 
     init(host: FeatureHost, settings: SettingsStore, modelManager: ModelManager? = nil) {
         self.host = host
@@ -61,7 +63,18 @@ final class SettingsModel {
     /// Switches a feature on or off: saved at once, started or stopped right after.
     func setEnabled(_ on: Bool, _ id: FeatureID) {
         settings.setEnabled(on, for: id)
-        Task { await host.setEnabled(on, id) }
+        let previous = toggleTasks[id]
+        let generation = (toggleGenerations[id] ?? 0) &+ 1
+        toggleGenerations[id] = generation
+        let host = self.host
+        toggleTasks[id] = Task { [weak self] in
+            await previous?.value
+            if let self, self.toggleGenerations[id] != generation { return }
+            await host.setEnabled(on, id)
+            if let self, self.toggleGenerations[id] == generation {
+                self.toggleTasks[id] = nil
+            }
+        }
     }
 
     var enabledCount: Int { features.filter { isEnabled($0.id) }.count }

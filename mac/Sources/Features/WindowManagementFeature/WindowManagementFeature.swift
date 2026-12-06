@@ -30,14 +30,19 @@ public final class WindowManagementFeature: Feature {
     private(set) var dragMonitor: WindowDragMonitor?
     private var moveTask: Task<Void, Never>?
     private var leaseTask: Task<WindowLease, Never>?
+    private var stopTask: Task<Void, Never>?
 
-    private var picker: PrebuiltPanel<LayoutPickerView>?
-    private let pickerState = LayoutPickerState()
+    private var picker: (any WindowPanelPresenting)?
+    let pickerState = LayoutPickerState()
     private var pickerTarget: WindowID?
     private var pickerTask: Task<Void, Never>?
+    private var pickerApplyTask: Task<Void, Never>?
     private var previewTask: Task<Void, Never>?
-    private var cheatSheet: PrebuiltPanel<CheatSheetView>?
+    private var cheatSheet: (any CheatSheetPanelPresenting)?
     private let cheatSheetState = CheatSheetState()
+    private var cheatSheetEscape: InputSubscription?
+    private var cheatSheetWatchdog: Task<Void, Never>?
+    private var cheatSheetObservers: [any NSObjectProtocol] = []
     private var previewOverlay: WindowPreviewOverlay?
     private var zoneOverlays: SnapZoneOverlays?
 
@@ -54,9 +59,15 @@ public final class WindowManagementFeature: Feature {
     // MARK: Running
 
     public func start() async {
+        guard !running || stopTask != nil else { return }
+        let targetGeneration = generation &+ 1
+        generation = targetGeneration
+        if let stopTask {
+            await stopTask.value
+            guard generation == targetGeneration else { return }
+        }
         guard !running else { return }
         running = true
-        generation += 1
         let windows = context.service((any WindowService).self)
         self.windows = windows
         input = context.service((any InputService).self)
@@ -68,7 +79,8 @@ public final class WindowManagementFeature: Feature {
     }
 
     public func stop() async {
-        guard running else { return }
+        guard running || stopTask != nil else { return }
+        generation &+= 1
         running = false
         for entry in registered.values { entry.token.cancel() }
         registered = [:]
@@ -78,21 +90,30 @@ public final class WindowManagementFeature: Feature {
         dragMonitor?.stop()
         dragMonitor = nil
         pickerTask?.cancel(); pickerTask = nil
+        pickerApplyTask?.cancel(); pickerApplyTask = nil
         previewTask?.cancel(); previewTask = nil
-        picker?.hide(); picker?.panel.close(); picker = nil
-        cheatSheet?.hide(); cheatSheet?.panel.close(); cheatSheet = nil
+        closePicker()
+        closeCheatSheet()
         previewOverlay?.close(); previewOverlay = nil
         zoneOverlays?.close(); zoneOverlays = nil
         pickerTarget = nil
-        if let leaseTask {
-            self.leaseTask = nil
-            let lease = await leaseTask.value
-            await lease.release()
-        }
-        // A move under way finishes; nothing new starts.
+        // Clear state before awaiting lease release so an overlapping start() is never wiped out.
         moveTask = nil
         windows = nil
         input = nil
+        let pendingLease = leaseTask
+        leaseTask = nil
+        let previousStop = stopTask
+        let task = Task {
+            await previousStop?.value
+            if let pendingLease {
+                let lease = await pendingLease.value
+                await lease.release()
+            }
+        }
+        stopTask = task
+        await task.value
+        if stopTask == task { stopTask = nil }
     }
 
     /// The input service, for the page's recorders; there whether or not the feature runs.
@@ -109,7 +130,7 @@ public final class WindowManagementFeature: Feature {
         offerActions(value)
         registerShortcuts(value)
         if value.layoutPicker { preparePicker() } else { closePicker() }
-        if value.cheatSheetShortcut != nil { prepareCheatSheet() } else { cheatSheet?.hide(); cheatSheet?.panel.close(); cheatSheet = nil }
+        if value.cheatSheetShortcut != nil { prepareCheatSheet() } else { closeCheatSheet() }
         if value.watchesDrags { startDragMonitor(watchesModifiers: value.zoneOverlay) } else { stopDragMonitor() }
     }
 
@@ -190,7 +211,7 @@ public final class WindowManagementFeature: Feature {
         }
         if let combo = value.cheatSheetShortcut {
             wanted[WindowCommand.cheatSheet.actionID] = (combo, { [weak self] in self?.showCheatSheet() },
-                                                         { [weak self] in self?.cheatSheet?.hide() })
+                                                         { [weak self] in self?.hideCheatSheet() })
         }
         return wanted
     }
@@ -203,7 +224,7 @@ public final class WindowManagementFeature: Feature {
             entry.token.cancel()
             registered[id] = nil
             // Registering again forgets a held cheat sheet key, whose release then never comes.
-            if id == WindowCommand.cheatSheet.actionID { cheatSheet?.hide() }
+            if id == WindowCommand.cheatSheet.actionID { hideCheatSheet() }
         }
         var problems: [ActionID: String] = [:]
         for (id, entry) in wanted.sorted(by: { $0.key.rawValue < $1.key.rawValue }) where registered[id] == nil {
@@ -223,7 +244,7 @@ public final class WindowManagementFeature: Feature {
 
     /// Gives every layout and command without a shortcut its suggested one, where it is free.
     func useSuggestedShortcuts() {
-        let input = input
+        let input = inputService
         let result = WindowShortcutScheme.apply(to: settings.value) { combo in
             guard let input else { return false }
             if let owner = input.owner(of: combo) { return !owner.rawValue.hasPrefix("windows.") }
@@ -236,10 +257,15 @@ public final class WindowManagementFeature: Feature {
     // MARK: Layout picker
 
     private func preparePicker() {
-        guard picker == nil, environment.panels else { return }
+        guard picker == nil else { return }
         let state = pickerState
-        let panel = PrebuiltPanel(size: LayoutPickerView.size, placement: .center, perfName: "shortcut to layout picker") {
-            LayoutPickerView(state: state)
+        let panel: any WindowPanelPresenting
+        if let make = environment.makePickerPanel {
+            panel = make(state)
+        } else if environment.panels {
+            panel = LivePickerPanel(state: state)
+        } else {
+            return
         }
         state.onSelect = { [weak self] in self?.showPreview($0) }
         state.onApply = { [weak self] in self?.applyPicker($0) }
@@ -248,8 +274,7 @@ public final class WindowManagementFeature: Feature {
     }
 
     private func closePicker() {
-        picker?.hide()
-        picker?.panel.close()
+        picker?.tearDown()
         picker = nil
     }
 
@@ -261,6 +286,7 @@ public final class WindowManagementFeature: Feature {
         guard let picker else { return }
         if picker.isShown { picker.hide(); return }
         pickerTarget = nil
+        pickerApplyTask?.cancel(); pickerApplyTask = nil
         pickerState.reset(combos: settings.value.shortcuts, appName: environment.frontAppName(), status: nil)
         picker.show()
         // The window it arranges: read off the main thread, while the panel is already up.
@@ -270,6 +296,7 @@ public final class WindowManagementFeature: Feature {
             let target = await windows.targetWindow()
             guard let self, !Task.isCancelled, self.pickerVisible else { return }
             self.pickerTarget = target?.id
+            self.pickerTask = nil
             if let target { self.pickerState.appName = target.appName } else { self.pickerState.status = Self.noTarget }
             self.showPreview(self.pickerState.picker.selection)
         }
@@ -277,6 +304,7 @@ public final class WindowManagementFeature: Feature {
 
     private func pickerClosed() {
         pickerTask?.cancel(); pickerTask = nil
+        pickerApplyTask?.cancel(); pickerApplyTask = nil
         previewTask?.cancel(); previewTask = nil
         previewOverlay?.hide()
         pickerTarget = nil
@@ -293,35 +321,112 @@ public final class WindowManagementFeature: Feature {
             guard let frame else { self.previewOverlay?.hide(); return }
             let overlay = self.previewOverlay ?? WindowPreviewOverlay()
             self.previewOverlay = overlay
-            overlay.show(frame, below: self.picker?.panel)
+            overlay.show(frame, below: self.picker?.nativePanel)
         }
     }
 
     private func applyPicker(_ action: WindowAction) {
-        guard let id = pickerTarget else { pickerState.status = Self.noTarget; return }
-        picker?.hide()
-        Task { [weak self] in try? await self?.perform(action, on: id, cycling: false) }
+        if let id = pickerTarget {
+            picker?.hide()
+            Task { [weak self] in try? await self?.perform(action, on: id, cycling: false) }
+            return
+        }
+        guard let pending = pickerTask else {
+            pickerState.status = Self.noTarget
+            return
+        }
+        pickerApplyTask?.cancel()
+        pickerApplyTask = Task { [weak self] in
+            await pending.value
+            guard let self, !Task.isCancelled, self.pickerVisible else { return }
+            self.pickerApplyTask = nil
+            guard let id = self.pickerTarget else {
+                self.pickerState.status = Self.noTarget
+                return
+            }
+            self.picker?.hide()
+            try? await self.perform(action, on: id, cycling: false)
+        }
     }
 
     // MARK: Cheat sheet
 
+    var cheatSheetVisible: Bool { cheatSheet?.isShown == true }
+
     private func prepareCheatSheet() {
-        guard cheatSheet == nil, environment.panels else { return }
-        let state = cheatSheetState
-        cheatSheet = PrebuiltPanel(size: CGSize(width: CheatSheetView.width, height: 400), placement: .center, allowsKey: false,
-                                   perfName: "shortcut to window cheat sheet") { CheatSheetView(state: state) }
+        guard cheatSheet == nil else { return }
+        if let make = environment.makeCheatSheetPanel {
+            cheatSheet = make(cheatSheetState)
+        } else if environment.panels {
+            cheatSheet = LiveCheatSheetPanel(state: cheatSheetState)
+        }
     }
 
     private func showCheatSheet() {
+        if let combo = settings.value.cheatSheetShortcut, !combo.modifiers.isEmpty,
+           !environment.areModifiersDown(combo.modifiers) {
+            return
+        }
         prepareCheatSheet()
         guard let cheatSheet else { return }
         let sections = WindowCheatSheet.sections(settings.value)
-        if cheatSheetState.sections != sections { cheatSheetState.sections = sections }
-        // As tall as the display allows, so a long list is seen whole while the key is held.
-        let screen = PanelPlacement.activeScreen()
-        let limit = max(320, (screen?.visibleFrame.height ?? 720) - 80)
-        cheatSheet.resize(to: CGSize(width: CheatSheetView.width, height: min(limit, CheatSheetView.height(for: sections)).rounded()))
-        cheatSheet.show(on: screen)
+        cheatSheet.show(sections: sections)
+        if let input {
+            cheatSheetEscape?.cancel()
+            cheatSheetEscape = input.subscribe(.nextEscape) { [weak self] _ in self?.hideCheatSheet() }
+        }
+        observeCheatSheetDismissal()
+        if let combo = settings.value.cheatSheetShortcut, !combo.modifiers.isEmpty {
+            startCheatSheetWatchdog(modifiers: combo.modifiers)
+        }
+    }
+
+    func hideCheatSheet() {
+        cheatSheetEscape?.cancel(); cheatSheetEscape = nil
+        cheatSheetWatchdog?.cancel(); cheatSheetWatchdog = nil
+        for observer in cheatSheetObservers { environment.workspaceCenter.removeObserver(observer) }
+        cheatSheetObservers = []
+        cheatSheet?.hide()
+    }
+
+    private func closeCheatSheet() {
+        hideCheatSheet()
+        cheatSheet?.tearDown()
+        cheatSheet = nil
+    }
+
+    private func observeCheatSheetDismissal() {
+        for observer in cheatSheetObservers { environment.workspaceCenter.removeObserver(observer) }
+        cheatSheetObservers = []
+        let names = [NSWorkspace.sessionDidResignActiveNotification,
+                     NSWorkspace.screensDidSleepNotification,
+                     NSWorkspace.willSleepNotification]
+        for name in names {
+            let observer = environment.workspaceCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.hideCheatSheet() }
+            }
+            cheatSheetObservers.append(observer)
+        }
+    }
+
+    private func startCheatSheetWatchdog(modifiers: KeyCombo.Modifiers) {
+        cheatSheetWatchdog?.cancel()
+        let interval = environment.heldWatchdogInterval
+        let areModifiersDown = environment.areModifiersDown
+        cheatSheetWatchdog = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: interval) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                guard self.cheatSheet?.isShown == true else {
+                    self.cheatSheetWatchdog = nil
+                    return
+                }
+                if !areModifiersDown(modifiers) {
+                    self.hideCheatSheet()
+                    return
+                }
+            }
+        }
     }
 
     // MARK: Drag to snap
@@ -469,6 +574,22 @@ struct WindowsEnvironment {
     var refocus: @MainActor (pid_t?) -> Void
     /// Panels and overlays may be built and shown.
     var panels: Bool
+    var areModifiersDown: @MainActor (KeyCombo.Modifiers) -> Bool = WindowsEnvironment.modifiersPhysicallyDown
+    var heldWatchdogInterval: Duration = .milliseconds(150)
+    var workspaceCenter: NotificationCenter = NSWorkspace.shared.notificationCenter
+    var makePickerPanel: (@MainActor (LayoutPickerState) -> any WindowPanelPresenting)? = nil
+    var makeCheatSheetPanel: (@MainActor (CheatSheetState) -> any CheatSheetPanelPresenting)? = nil
+
+    static func modifiersPhysicallyDown(_ modifiers: KeyCombo.Modifiers) -> Bool {
+        guard !modifiers.isEmpty else { return false }
+        let flags = CGEventSource.flagsState(.combinedSessionState)
+        if modifiers.contains(.command), !flags.contains(.maskCommand) { return false }
+        if modifiers.contains(.option), !flags.contains(.maskAlternate) { return false }
+        if modifiers.contains(.control), !flags.contains(.maskControl) { return false }
+        if modifiers.contains(.shift), !flags.contains(.maskShift) { return false }
+        if modifiers.contains(.function), !flags.contains(.maskSecondaryFn) { return false }
+        return true
+    }
 
     static var live: WindowsEnvironment {
         WindowsEnvironment(

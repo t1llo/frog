@@ -63,4 +63,18 @@ final class CleanerRootsTests: XCTestCase {
         XCTAssertEqual(CleanerRoots(home: missing, system: fixture.system).home.path, missing.standardizedFileURL.path)
         XCTAssertEqual(CleanerRoots(home: fixture.home, system: fixture.system), roots)
     }
+
+    func testPathComparisonsAreCaseInsensitiveLikeAPFS() throws {
+        let fixture = try CleanerFixture()
+        defer { fixture.remove() }
+        let roots = fixture.roots
+        XCTAssertEqual(CleanerRoots.relative("/Users/Alice/LIBRARY/Caches/App", below: "/users/alice/library"), "Caches/App")
+        XCTAssertTrue(CleanerRoots.isInside("/Users/Alice/.TRASH/Old.app", "/users/alice/.Trash", orEqual: true))
+        XCTAssertTrue(CleanerRoots.isInside("/Users/Alice/.trash", "/Users/Alice/.Trash", orEqual: true))
+        XCTAssertFalse(CleanerRoots.isInside("/Users/Alice/.trash", "/Users/Alice/.Trash", orEqual: false))
+        XCTAssertNil(CleanerRoots.relative("/Users/Alice/homework", below: "/Users/Alice/home"))
+
+        let upperCache = URL(fileURLWithPath: roots.home.path.uppercased() + "/LIBRARY/CACHES/com.example")
+        XCTAssertEqual(roots.displayPath(upperCache), "~/LIBRARY/CACHES/com.example")
+    }
 }

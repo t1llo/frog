@@ -192,4 +192,34 @@ final class LeftoverMatcherTests: XCTestCase {
         XCTAssertNil(LaunchPlist.read(large))
         XCTAssertNil(LaunchPlist.read(folder.appendingPathComponent("missing.plist")))
     }
+
+    func testVersionStrippedNamesDemoteToPossibleAndExecutableIsExcludedFromLikely() {
+        let blender42 = app("Blender 4.2", "org.blenderfoundation.blender42", executable: "Blender")
+        let matcher = LeftoverMatcher(app: blender42, otherApps: [])
+
+        // Unstripped name stays .likely.
+        XCTAssertEqual(matcher.match(name: "Blender 4.2", location: .applicationSupport)?.confidence, .likely)
+        // Version-stripped name ("Blender") is demoted to .possible so sibling versions don't preselect shared data.
+        XCTAssertEqual(matcher.match(name: "Blender", location: .applicationSupport)?.confidence, .possible)
+        XCTAssertEqual(matcher.matchInsideVendor(name: "Blender 4.2", vendorFolder: "BlenderFoundation")?.confidence, .likely)
+        XCTAssertEqual(matcher.matchInsideVendor(name: "Blender", vendorFolder: "BlenderFoundation")?.confidence, .possible)
+
+        // If another installed app has the exact unstripped name "Blender", Blender 4.2 must not claim it at all.
+        let blenderExact = app("Blender", "org.blenderfoundation.blender")
+        let withSibling = LeftoverMatcher(app: blender42, otherApps: [blenderExact])
+        XCTAssertNil(withSibling.match(name: "Blender", location: .applicationSupport))
+        XCTAssertNil(withSibling.matchInsideVendor(name: "Blender", vendorFolder: "BlenderFoundation"))
+
+        // CFBundleExecutable different from app/bundle/display name must never be a .likely match.
+        let tool = app("WidgetCraft", "com.example.widgetcraft", executable: "CustomRuntimeBin")
+        let toolMatcher = LeftoverMatcher(app: tool, otherApps: [])
+        XCTAssertNil(toolMatcher.match(name: "CustomRuntimeBin", location: .applicationSupport))
+        XCTAssertNil(toolMatcher.matchInsideVendor(name: "CustomRuntimeBin", vendorFolder: "Example"))
+
+        // Common runtime names are generic and never distinctive.
+        for runtime in ["java", "python", "node", "ruby", "main", "runner", "server", "client", "shell"] {
+            XCTAssertTrue(LeftoverMatcher.isGeneric(runtime), runtime)
+            XCTAssertFalse(LeftoverMatcher.isDistinctive(runtime), runtime)
+        }
+    }
 }

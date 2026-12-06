@@ -77,8 +77,12 @@ struct LeftoverMatcher: Sendable {
     private let others: [AppIdentity]
     /// Every installed app's bundle IDs and app groups, lowercased.
     private let holders: [String: [Holder]]
-    /// Every other app's names, lowercased, to the indices of the apps that use them.
+    /// Every other app's names (exact, stripped, and executable), lowercased, to the indices of the apps that use them.
     private let otherNames: [String: [Int]]
+    /// Every other app's unstripped exact names, lowercased, to the indices of the apps that use them.
+    private let otherExactNames: [String: [Int]]
+    private let exactNames: [String]
+    private let strippedNames: [String]
     private let names: [String]
     private let containsTerms: [String]
     private let otherContainsTerms: [[String]]
@@ -104,10 +108,15 @@ struct LeftoverMatcher: Sendable {
         for (index, other) in others.enumerated() { add(other, index: index) }
         self.holders = holders
         var otherNames: [String: [Int]] = [:]
+        var otherExactNames: [String: [Int]] = [:]
         for (index, other) in others.enumerated() {
             for name in other.names { otherNames[name.lowercased(), default: []].append(index) }
+            for name in other.exactNames { otherExactNames[name.lowercased(), default: []].append(index) }
         }
         self.otherNames = otherNames
+        self.otherExactNames = otherExactNames
+        exactNames = app.exactNames
+        strippedNames = app.strippedNames
         names = app.names
         containsTerms = Self.containsTerms(of: app)
         otherContainsTerms = others.map(Self.containsTerms(of:))
@@ -126,9 +135,16 @@ struct LeftoverMatcher: Sendable {
         case .none: break
         }
 
-        if let own = names.first(where: { $0.lowercased() == lowered }) {
+        if let own = exactNames.first(where: { $0.lowercased() == lowered }) {
             if Self.likelyLocations.contains(location), Self.isDistinctive(own) {
                 return Match(confidence: .likely, reason: "Folder named \(own).", sharedWith: sharingName(lowered))
+            }
+        } else if let own = strippedNames.first(where: { $0.lowercased() == lowered }) {
+            // A version-stripped name (e.g. "Blender" for "Blender 4.2") belongs to another app if that app has it
+            // as an exact name; otherwise it is only a `.possible` match so sibling versions never preselect it.
+            if otherExactNames[lowered] != nil { return nil }
+            if Self.likelyLocations.contains(location), Self.isDistinctive(own) {
+                return Match(confidence: .possible, reason: "Folder named \(own).", sharedWith: sharingName(lowered))
             }
         } else if otherNames[lowered] != nil {
             // Named exactly after another installed app: it is that app's.
@@ -194,7 +210,8 @@ struct LeftoverMatcher: Sendable {
         "Installer", "Plugins", "PlugIns", "Extensions", "Shared", "Common", "Default", "Temp", "Frameworks",
         "Library", "Settings", "Preferences", "Backup", "Backups", "Downloads", "Documents", "Desktop", "Media",
         "Music", "Movies", "Pictures", "Photos", "Mail", "Messages", "Calendar", "Contacts", "Reminders", "Safari",
-        "Chrome", "Firefox", "Browser", "Code", "Studio", "Tools"
+        "Chrome", "Firefox", "Browser", "Code", "Studio", "Tools",
+        "Java", "Python", "Node", "Ruby", "Main", "Runner", "Server", "Client", "Shell"
     ]
     private static let genericLowercased = Set(genericNames.map { $0.lowercased() })
 
@@ -244,8 +261,14 @@ struct LeftoverMatcher: Sendable {
     /// A folder named exactly after the app inside the developer's folder.
     func matchInsideVendor(name: String, vendorFolder: String) -> Match? {
         let lowered = name.lowercased()
-        guard let own = names.first(where: { $0.lowercased() == lowered }), Self.isDistinctive(own) else { return nil }
-        return Match(confidence: .likely, reason: "Folder \(own) inside \(vendorFolder).", sharedWith: sharingName(lowered))
+        if let own = exactNames.first(where: { $0.lowercased() == lowered }), Self.isDistinctive(own) {
+            return Match(confidence: .likely, reason: "Folder \(own) inside \(vendorFolder).", sharedWith: sharingName(lowered))
+        }
+        if let own = strippedNames.first(where: { $0.lowercased() == lowered }), Self.isDistinctive(own) {
+            guard otherExactNames[lowered] == nil else { return nil }
+            return Match(confidence: .possible, reason: "Folder \(own) inside \(vendorFolder).", sharedWith: sharingName(lowered))
+        }
+        return nil
     }
 
     // MARK: - Private
@@ -329,7 +352,7 @@ struct LeftoverMatcher: Sendable {
 
     /// App names of at least 5 characters and the bundle ID's last component of at least 5, none generic.
     private static func containsTerms(of app: AppIdentity) -> [String] {
-        var terms = app.names.filter { $0.count >= 5 && !isGeneric($0) }
+        var terms = (app.exactNames + app.strippedNames).filter { $0.count >= 5 && !isGeneric($0) }
         if let last = app.bundleID.split(separator: ".").last.map(String.init), last.count >= 5, !isGeneric(last),
            !terms.contains(where: { $0.lowercased() == last.lowercased() }) {
             terms.append(last)

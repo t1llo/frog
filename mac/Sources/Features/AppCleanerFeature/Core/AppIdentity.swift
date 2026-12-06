@@ -57,20 +57,48 @@ struct AppIdentity: Codable, Hashable, Sendable, Identifiable {
     var bundleIDs: [String] { [bundleID] + nestedBundleIDs }
     var isAppleApp: Bool { bundleID.hasPrefix("com.apple.") }
 
-    /// Distinct names for exact-name matching: file name, CFBundleName, CFBundleDisplayName,
-    /// CFBundleExecutable; a trailing space plus version ("Foo 2", "Foo 2024") removed; compared
-    /// case-insensitively; empty names dropped.
-    var names: [String] {
+    /// Distinct, unstripped app names (`name`, `CFBundleName`, `CFBundleDisplayName`) compared case-insensitively.
+    /// Excludes `CFBundleExecutable` unless it matches one of those names, and preserves version numbers so
+    /// sibling versions (e.g. `"Blender 4.2"`) do not preselect shared folders as `.likely`.
+    var exactNames: [String] {
         var seen = Set<String>()
-        return [name, bundleName, displayName, executableName].compactMap { $0 }.compactMap { candidate in
-            var trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let version = trimmed.range(of: #" +v?[0-9][0-9.]*$"#, options: .regularExpression),
-               version.lowerBound > trimmed.startIndex {
-                trimmed = String(trimmed[..<version.lowerBound])
-            }
+        return [name, bundleName, displayName].compactMap { $0 }.compactMap { candidate in
+            let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, seen.insert(trimmed.lowercased()).inserted else { return nil }
             return trimmed
         }
+    }
+
+    /// Version-stripped variants of `exactNames` (e.g. `"Blender 4.2"` -> `"Blender"`) that differ from every
+    /// exact name; offered only as `.possible` matches.
+    var strippedNames: [String] {
+        var seen = Set(exactNames.map { $0.lowercased() })
+        return exactNames.compactMap { candidate in
+            let stripped = Self.stripTrailingVersion(candidate)
+            guard !stripped.isEmpty, seen.insert(stripped.lowercased()).inserted else { return nil }
+            return stripped
+        }
+    }
+
+    /// All distinct names (unstripped, version-stripped, and `CFBundleExecutable`) for vendor-uninstaller lookup,
+    /// crash reports, and protecting other installed apps' shared folders.
+    var names: [String] {
+        var seen = Set<String>()
+        let candidates = [name, bundleName, displayName, executableName].compactMap { $0 }.flatMap { candidate -> [String] in
+            let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            let stripped = Self.stripTrailingVersion(trimmed)
+            return stripped == trimmed ? [trimmed] : [trimmed, stripped]
+        }
+        return candidates.compactMap { candidate in
+            guard !candidate.isEmpty, seen.insert(candidate.lowercased()).inserted else { return nil }
+            return candidate
+        }
+    }
+
+    private static func stripTrailingVersion(_ candidate: String) -> String {
+        guard let version = candidate.range(of: #" +v?[0-9][0-9.]*$"#, options: .regularExpression),
+              version.lowerBound > candidate.startIndex else { return candidate }
+        return String(candidate[..<version.lowerBound])
     }
 }
 

@@ -106,6 +106,10 @@ final class CommandBarModel {
     @ObservationIgnored private var warming: Task<Void, Never>?
     @ObservationIgnored private var refreshing: Task<Void, Never>?
     @ObservationIgnored private(set) var delivery: Task<Void, Never>?
+    @ObservationIgnored private var deliveries: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var latestDeliveryID: UUID?
+
+    var activeDeliveryCount: Int { deliveries.count }
 
     init(settings: SettingsBox<CommandBarSettings>, dependencies: CommandBarDependencies) {
         self.settings = settings
@@ -161,7 +165,10 @@ final class CommandBarModel {
         warming?.cancel(); warming = nil
         refreshing?.cancel(); refreshing = nil
         learnedFileCheck?.cancel(); learnedFileCheck = nil
-        delivery?.cancel(); delivery = nil
+        for task in deliveries.values { task.cancel() }
+        deliveries = [:]
+        latestDeliveryID = nil
+        delivery = nil
     }
 
     /// Prepares the rows for a new presentation, before the panel is ordered in, so its first frame lists them.
@@ -379,7 +386,8 @@ final class CommandBarModel {
         guard isOpen else { return }
         disarm()
         actionsShown = false
-        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if query.trimmingCharacters(in: .whitespacesAndNewlines).count < 2 {
+            fileTask?.cancel(); fileTask = nil
             fileRecords = []; fileEntries = [:]
             addPickedFiles()
             for file in recentFiles { addFile(file) }
@@ -561,6 +569,13 @@ final class CommandBarModel {
         choose(selection, secondary: actions[index].secondary)
     }
 
+    /// Runs a row by its stable identifier, so clicking a row whose index shifted after an async update still runs
+    /// the clicked item.
+    func choose(id: String, secondary: Bool) {
+        guard let index = results.firstIndex(where: { $0.id == id }) else { return }
+        choose(index, secondary: secondary)
+    }
+
     /// Runs a row: hides the bar, waits for the keys to come up, then runs it and learns the pick. A row that asks for
     /// confirmation is armed by the first Return and runs on the second.
     func choose(_ index: Int, secondary: Bool) {
@@ -579,7 +594,18 @@ final class CommandBarModel {
         let title = entry.record.title
         let generation = openGeneration
         requestHide()
-        delivery = Task { [weak self, dependencies] in
+        let deliveryID = UUID()
+        latestDeliveryID = deliveryID
+        let task = Task { [weak self, dependencies] in
+            defer {
+                if let self {
+                    self.deliveries[deliveryID] = nil
+                    if self.latestDeliveryID == deliveryID {
+                        self.latestDeliveryID = nil
+                        self.delivery = nil
+                    }
+                }
+            }
             await dependencies.waitForRelease()
             guard !Task.isCancelled, self?.openGeneration == generation else { return }
             do {
@@ -593,6 +619,8 @@ final class CommandBarModel {
                 dependencies.report(message)
             }
         }
+        deliveries[deliveryID] = task
+        delivery = task
     }
 
     private func fileHit(_ entry: CommandEntry) -> FileHit {

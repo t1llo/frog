@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import FrogCore
@@ -15,6 +16,8 @@ import XCTest
     private var store: SettingsStore!
     private var macOS = MacWindowManagerSettings(edgeTiling: false, topEdgeTiling: false)
     private var refocused: [pid_t?] = []
+    private var modifiersDown = true
+    private var workspaceCenter = NotificationCenter()
     /// What the fake WindowServer shows: one window of app 42.
     private var serverWindows: [DragWindow: CGRect] = [:]
     private let window = DragWindow(pid: 42, number: 7)
@@ -34,11 +37,38 @@ import XCTest
         windows.focused = windowID
     }
 
-    private func makeFeature() -> WindowManagementFeature {
+    @MainActor private final class FakePickerPanel: WindowPanelPresenting {
+        private(set) var isShown = false
+        var onHide: (() -> Void)?
+        var nativePanel: NSPanel? { nil }
+        func show() { isShown = true }
+        func hide() {
+            guard isShown else { return }
+            isShown = false
+            onHide?()
+        }
+        func tearDown() { hide() }
+    }
+
+    @MainActor private final class FakeCheatSheetPanel: CheatSheetPanelPresenting {
+        private(set) var isShown = false
+        private(set) var sections: [WindowCheatSheet.Section] = []
+        private(set) var tearDowns = 0
+        func show(sections: [WindowCheatSheet.Section]) { self.sections = sections; isShown = true }
+        func hide() { isShown = false }
+        func tearDown() { hide(); tearDowns += 1 }
+    }
+
+    private func makeFeature(pickerPanel: FakePickerPanel? = nil,
+                             cheatSheetPanel: FakeCheatSheetPanel? = nil) -> WindowManagementFeature {
         let services = Services()
         services.register((any InputService).self, input)
         services.register((any WindowService).self, windows)
         let context = FeatureContext(id: WindowManagementFeature.info.id, services: services, actions: actions, settingsStore: store)
+        var makePicker: (@MainActor (LayoutPickerState) -> any WindowPanelPresenting)?
+        if let pickerPanel { makePicker = { _ in pickerPanel } }
+        var makeSheet: (@MainActor (CheatSheetState) -> any CheatSheetPanelPresenting)?
+        if let cheatSheetPanel { makeSheet = { _ in cheatSheetPanel } }
         let environment = WindowsEnvironment(
             macOS: { [unowned self] in macOS },
             displays: { [Displays.laptop] },
@@ -50,7 +80,12 @@ import XCTest
             modifiers: { (false, false) },
             frontAppName: { "Notes" },
             refocus: { [unowned self] in refocused.append($0) },
-            panels: false)
+            panels: false,
+            areModifiersDown: { [unowned self] _ in modifiersDown },
+            heldWatchdogInterval: .milliseconds(20),
+            workspaceCenter: workspaceCenter,
+            makePickerPanel: makePicker,
+            makeCheatSheetPanel: makeSheet)
         return WindowManagementFeature(context: context, environment: environment)
     }
 
@@ -467,6 +502,95 @@ import XCTest
         history.record(windowID, before: original, move: move, action: .restore)
         XCTAssertNil(WindowManagementFeature.dragPlacement(history.entry(for: windowID)))
         XCTAssertNil(WindowManagementFeature.dragPlacement(nil))
+    }
+
+    func testUseSuggestedShortcutsRespectsConflictsWhileStopped() async {
+        let other = try! input.register(WindowShortcutScheme.cheatSheet, for: "clipboard.open") {}
+        let box = store.box(for: "windows", WindowsSettings.self)
+        box.value.shortcuts = [:]
+        // Feature is NOT started: self.input is nil, so inputService must be consulted.
+        let feature = makeFeature()
+        feature.useSuggestedShortcuts()
+        XCTAssertNil(box.value.cheatSheetShortcut, "Conflict on clipboard.open must be skipped even while stopped")
+        XCTAssertEqual(box.value.shortcuts, WindowShortcutScheme.layouts)
+        other.cancel()
+    }
+
+    func testApplyPickerAwaitsPendingTargetWindowResolution() async {
+        store.box(for: "windows", WindowsSettings.self).value.layoutPicker = true
+        windows.setTargetWindowDelay(.milliseconds(40))
+        let pickerPanel = FakePickerPanel()
+        let feature = makeFeature(pickerPanel: pickerPanel)
+        await feature.start()
+
+        feature.togglePicker()
+        XCTAssertTrue(pickerPanel.isShown)
+        // Immediately press Return before targetWindow() resolves: applyPicker awaits pickerTask and still applies.
+        feature.pickerState.apply(.leftHalf)
+        try? await Task.sleep(for: .milliseconds(90))
+        await settle()
+        XCTAssertFalse(pickerPanel.isShown)
+        XCTAssertEqual(windows.performs.map(\.action), [.leftHalf])
+        XCTAssertEqual(windows.performs.map(\.id), [windowID])
+        await feature.stop()
+    }
+
+    func testCheatSheetDismissesOnEscapeWorkspaceSleepAndModifierWatchdog() async {
+        let box = store.box(for: "windows", WindowsSettings.self)
+        box.value.cheatSheetShortcut = WindowShortcutScheme.cheatSheet
+        let sheet = FakeCheatSheetPanel()
+        let feature = makeFeature(cheatSheetPanel: sheet)
+        await feature.start()
+
+        // Escape dismisses held cheat sheet.
+        XCTAssertTrue(input.press(WindowShortcutScheme.cheatSheet, release: false))
+        XCTAssertTrue(sheet.isShown)
+        XCTAssertTrue(input.isSubscribed(to: .nextEscape))
+        input.send(.escape, to: .nextEscape)
+        XCTAssertFalse(sheet.isShown)
+
+        // Workspace sleep / session-resign dismisses cheat sheet.
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
+                     NSWorkspace.sessionDidResignActiveNotification] {
+            XCTAssertTrue(input.press(WindowShortcutScheme.cheatSheet, release: false))
+            XCTAssertTrue(sheet.isShown)
+            workspaceCenter.post(name: name, object: nil)
+            XCTAssertFalse(sheet.isShown)
+        }
+
+        // Modifier watchdog dismisses held cheat sheet when modifiers release off-tap.
+        XCTAssertTrue(input.press(WindowShortcutScheme.cheatSheet, release: false))
+        XCTAssertTrue(sheet.isShown)
+        modifiersDown = false
+        let deadline = ContinuousClock.now + .seconds(2)
+        while sheet.isShown && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(sheet.isShown)
+
+        await feature.stop()
+        XCTAssertEqual(sheet.tearDowns, 1)
+    }
+
+    func testOverlappingStopAndStartDoesNotWipeNewRun() async throws {
+        windows.setStopDelay(.milliseconds(40))
+        let feature = makeFeature()
+        await feature.start()
+        await settle()
+        XCTAssertEqual(windows.starts, 1)
+
+        let stopping = Task { await feature.stop() }
+        await Task.yield()
+        let starting = Task { await feature.start() }
+        await stopping.value
+        await starting.value
+
+        XCTAssertTrue(feature.running)
+        try await actions.run(WindowAction.leftHalf.actionID, ActionInput(source: .commandBar))
+        XCTAssertEqual(windows.performs.map(\.action), [.leftHalf])
+        await feature.stop()
+        XCTAssertEqual(windows.starts, 2)
+        XCTAssertEqual(windows.stops, 2)
     }
 }
 

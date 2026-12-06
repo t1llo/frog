@@ -18,12 +18,17 @@ public final class WindowSwitcherFeature: Feature {
 
     private let context: FeatureContext
     private let settings: SettingsBox<WindowSwitcherSettings>
+    let model = SwitcherModel()
     private(set) var controller: WindowSwitcherController?
     private var leaseTask: Task<WindowLease, Never>?
+    private var stopTask: Task<Void, Never>?
     private var prewarm: Task<Void, Never>?
     private var watchGeneration = 0
+    private var lifecycleGeneration = 0
     /// Builds the panel. Tests swap in a fake so nothing is put on screen.
     var makePresenter: @MainActor (SwitcherModel) -> any SwitcherPresenter = { PanelSwitcherPresenter(model: $0) }
+    /// Checks whether the chord's modifiers are physically held. Tests override so hardware state is never read.
+    var areModifiersDown: @MainActor (KeyCombo.Modifiers) -> Bool = WindowSwitcherController.modifiersPhysicallyDown
     /// Tests replace the workspace observers' source of truth.
     var observesWorkspace = true
 
@@ -36,9 +41,17 @@ public final class WindowSwitcherFeature: Feature {
     private var input: any InputService { context.service((any InputService).self) }
 
     public func start() async {
+        guard controller == nil || stopTask != nil else { return }
+        let targetGeneration = lifecycleGeneration &+ 1
+        lifecycleGeneration = targetGeneration
+        if let stopTask {
+            await stopTask.value
+            guard lifecycleGeneration == targetGeneration else { return }
+        }
         guard controller == nil else { return }
-        let controller = WindowSwitcherController(windows: windows, input: input, makePresenter: makePresenter)
+        let controller = WindowSwitcherController(model: model, windows: windows, input: input, makePresenter: makePresenter)
         controller.observesWorkspace = observesWorkspace
+        controller.areModifiersDown = areModifiersDown
         controller.start(settings: settings.value)
         self.controller = controller
         context.actions.register([
@@ -61,20 +74,29 @@ public final class WindowSwitcherFeature: Feature {
     }
 
     public func stop() async {
+        lifecycleGeneration &+= 1
         watchGeneration += 1
         prewarm?.cancel(); prewarm = nil
         context.actions.removeAll(owner: Self.info.id)
         controller?.stop()
         controller = nil
-        if let leaseTask {
-            self.leaseTask = nil
-            let lease = await leaseTask.value
-            await lease.release()
+        let pendingLease = leaseTask
+        leaseTask = nil
+        let previousStop = stopTask
+        let task = Task {
+            await previousStop?.value
+            if let pendingLease {
+                let lease = await pendingLease.value
+                await lease.release()
+            }
         }
+        stopTask = task
+        await task.value
+        if stopTask == task { stopTask = nil }
     }
 
     public func settingsView() -> AnyView {
-        AnyView(WindowSwitcherPage(settings: settings, input: input, model: controller?.model))
+        AnyView(WindowSwitcherPage(settings: settings, input: input, model: model))
     }
 
     /// Re-applies the settings after every change for as long as the feature runs.

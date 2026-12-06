@@ -115,13 +115,17 @@ private struct BindingIcon: View {
 
     var body: some View {
         if let app = binding.app {
-            if let path = app.path ?? feature.model.apps.first(where: { $0.bundleID == app.bundleID })?.url.path,
-               FileManager.default.fileExists(atPath: path) {
-                Image(nsImage: feature.referenceModel.icon(path) ?? NSWorkspace.shared.icon(forFile: path))
-                    .resizable().frame(width: 20, height: 20).accessibilityHidden(true)
-            } else {
-                Image(systemName: "questionmark.app").frame(width: 20, height: 20).foregroundStyle(FrogStyle.muted)
-                    .accessibilityHidden(true)
+            let path = app.path ?? feature.model.apps.first(where: { $0.bundleID == app.bundleID })?.url.path
+            Group {
+                if let path, let icon = feature.icons.image(for: path) {
+                    Image(nsImage: icon).resizable().frame(width: 20, height: 20)
+                } else {
+                    Image(systemName: "questionmark.app").frame(width: 20, height: 20).foregroundStyle(FrogStyle.muted)
+                }
+            }
+            .accessibilityHidden(true)
+            .task(id: path) {
+                if let path { feature.icons.request(path) }
             }
         } else {
             FrogIconTile(symbol: symbol, tint: .blue, size: .sidebar)
@@ -247,7 +251,7 @@ private struct AppPickerList: View {
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(FrogStyle.space10)
                         }
                         ForEach(apps) { app in
-                            AppPickerRow(app: app, icon: feature.context.service((any AppsService).self).icon(for: app, size: 16),
+                            AppPickerRow(app: app, icons: feature.icons,
                                          highlighted: app.id == highlighted, added: bound.contains(app.url.path)) {
                                 choose(app)
                             }
@@ -278,7 +282,7 @@ private struct AppPickerList: View {
 
 private struct AppPickerRow: View {
     let app: AppInfo
-    let icon: NSImage
+    let icons: ShortcutIconCache
     let highlighted: Bool
     let added: Bool
     let action: () -> Void
@@ -286,7 +290,15 @@ private struct AppPickerRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: FrogStyle.space8) {
-                Image(nsImage: icon).resizable().frame(width: 16, height: 16).accessibilityHidden(true)
+                Group {
+                    if let icon = icons.image(for: app.url.path) {
+                        Image(nsImage: icon).resizable()
+                    } else {
+                        Image(systemName: "app").foregroundStyle(FrogStyle.muted)
+                    }
+                }
+                .frame(width: 16, height: 16).accessibilityHidden(true)
+                .task(id: app.url.path) { icons.request(app.url.path) }
                 Text(app.name).font(FrogType.body).lineLimit(1)
                 if added { FrogBadge("Added") }
                 Spacer(minLength: FrogStyle.space8)

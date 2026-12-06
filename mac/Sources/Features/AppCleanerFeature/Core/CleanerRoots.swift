@@ -95,9 +95,9 @@ struct CleanerRoots: Sendable, Equatable {
     func resolved(_ url: URL) -> URL {
         let path = url.standardizedFileURL.path
         for alias in aliases {
-            if path == alias.given { return URL(fileURLWithPath: alias.resolved, isDirectory: true) }
-            if path.hasPrefix(alias.given + "/") {
-                return URL(fileURLWithPath: alias.resolved + path.dropFirst(alias.given.count))
+            if Self.isEqual(path, alias.given) { return URL(fileURLWithPath: alias.resolved, isDirectory: true) }
+            if let relative = Self.relative(path, below: alias.given) {
+                return URL(fileURLWithPath: alias.resolved == "/" ? "/" + relative : alias.resolved + "/" + relative)
             }
         }
         return URL(fileURLWithPath: path)
@@ -122,19 +122,25 @@ struct CleanerRoots: Sendable, Equatable {
     /// "~/Library/Caches/com.example" for paths in home; the full path otherwise.
     func displayPath(_ url: URL) -> String {
         let path = resolved(url).path
-        if path == home.path { return "~" }
+        if Self.isEqual(path, home.path) { return "~" }
         if let relative = Self.relative(path, below: home.path) { return "~/" + relative }
         return path
     }
 
-    /// The part of `path` below `root`, or nil when `path` is not strictly inside it.
+    /// Case-insensitive path equality matching macOS default case-insensitive APFS.
+    static func isEqual(_ first: String, _ second: String) -> Bool {
+        first.caseInsensitiveCompare(second) == .orderedSame
+    }
+
+    /// The part of `path` below `root` (compared case-insensitively), or nil when `path` is not strictly inside it.
     static func relative(_ path: String, below root: String) -> String? {
         let prefix = root.hasSuffix("/") ? root : root + "/"
-        guard path.hasPrefix(prefix), path.count > prefix.count else { return nil }
-        return String(path.dropFirst(prefix.count))
+        guard let range = path.range(of: prefix, options: [.anchored, .caseInsensitive]),
+              range.upperBound < path.endIndex else { return nil }
+        return String(path[range.upperBound...])
     }
 
     static func isInside(_ path: String, _ root: String, orEqual: Bool) -> Bool {
-        (orEqual && path == root) || relative(path, below: root) != nil
+        (orEqual && isEqual(path, root)) || relative(path, below: root) != nil
     }
 }

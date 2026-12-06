@@ -19,7 +19,8 @@ public final class ShortcutsFeature: Feature {
     let context: FeatureContext
     let settings: SettingsBox<ShortcutsSettings>
     let model = ShortcutsModel()
-    let referenceModel = ReferenceModel()
+    let icons = ShortcutIconCache()
+    let referenceModel: ReferenceModel
     private let environment: ShortcutsEnvironment
     private let log: Log
 
@@ -33,10 +34,15 @@ public final class ShortcutsFeature: Feature {
     private var registrations: [UUID: Registration] = [:]
     private var referenceRegistration: Registration?
     private var escape: InputSubscription?
+    private var referenceWatchdog: Task<Void, Never>?
+    private var referenceObservers: [any NSObjectProtocol] = []
     private var runs: [UUID: Task<Void, Never>] = [:]
+    private var runTokens: [UUID: UUID] = [:]
     private var panel: (any ReferencePresenting)?
     /// Goes up on every start and stop, so an observation armed before a stop never acts after it.
     private var generation = 0
+
+    var activeRunCount: Int { runs.count }
 
     public convenience init(context: FeatureContext) {
         self.init(context: context, environment: .live)
@@ -45,6 +51,7 @@ public final class ShortcutsFeature: Feature {
     init(context: FeatureContext, environment: ShortcutsEnvironment) {
         self.context = context
         self.environment = environment
+        referenceModel = ReferenceModel(icons: icons)
         settings = context.settings(ShortcutsSettings.self)
         log = context.log
     }
@@ -56,10 +63,6 @@ public final class ShortcutsFeature: Feature {
         isRunning = true
         generation &+= 1
         input = context.service((any InputService).self)
-        let apps = context.service((any AppsService).self)
-        referenceModel.icon = { [weak apps] path in
-            apps?.icon(for: AppInfo(bundleID: nil, name: "", url: URL(fileURLWithPath: path)), size: 18)
-        }
         panel = environment.makePanel(referenceModel)
         context.actions.register(ownActions(), owner: Self.info.id)
         sync()
@@ -74,12 +77,15 @@ public final class ShortcutsFeature: Feature {
         registrations = [:]
         referenceRegistration?.subscription.cancel()
         referenceRegistration = nil
-        escape?.cancel()
-        escape = nil
+        hideReference()
         runs.values.forEach { $0.cancel() }
         runs = [:]
-        panel?.hide()
+        runTokens = [:]
+        model.appsTask?.cancel()
+        model.appsTask = nil
+        panel?.tearDown()
         panel = nil
+        icons.clear()
         referenceModel.groups = []
         context.actions.removeAll(owner: Self.info.id)
         model.problems = [:]
@@ -127,6 +133,7 @@ public final class ShortcutsFeature: Feature {
         if let current = referenceRegistration, current.combo != value.referenceShortcut {
             current.subscription.cancel()
             referenceRegistration = nil
+            hideReference()
         }
 
         var problems: [UUID: String] = [:]
@@ -176,7 +183,15 @@ public final class ShortcutsFeature: Feature {
         guard isRunning, let binding = settings.value.binding(id) else { return }
         // Pressed again before the last run ended: the newer press wins.
         runs[id]?.cancel()
-        runs[id] = Task { [weak self] in await self?.run(binding) }
+        let token = UUID()
+        runTokens[id] = token
+        runs[id] = Task { [weak self] in
+            await self?.run(binding)
+            if let self, self.runTokens[id] == token {
+                self.runs[id] = nil
+                self.runTokens[id] = nil
+            }
+        }
     }
 
     func run(_ binding: ShortcutBinding) async {
@@ -277,18 +292,68 @@ public final class ShortcutsFeature: Feature {
             if !held { hideReference() }
             return
         }
+        if held, let combo = referenceRegistration?.combo, !combo.modifiers.isEmpty,
+           !environment.areModifiersDown(combo.modifiers) {
+            return
+        }
         let groups = referenceGroups()
+        for item in groups.flatMap(\.items) {
+            if let path = item.appPath { icons.request(path) }
+        }
         referenceModel.groups = groups
         panel.show(height: ReferenceLayout.height(for: groups, maximum: environment.maximumPanelHeight()))
-        if !held, let input {
+        if let input {
+            escape?.cancel()
             escape = input.subscribe(.nextEscape) { [weak self] _ in self?.hideReference() }
+        }
+        observeReferenceDismissal()
+        if held, let combo = referenceRegistration?.combo, !combo.modifiers.isEmpty {
+            startReferenceWatchdog(modifiers: combo.modifiers)
         }
     }
 
     func hideReference() {
         escape?.cancel()
         escape = nil
+        referenceWatchdog?.cancel()
+        referenceWatchdog = nil
+        for observer in referenceObservers { environment.workspaceCenter.removeObserver(observer) }
+        referenceObservers = []
         panel?.hide()
+    }
+
+    private func observeReferenceDismissal() {
+        for observer in referenceObservers { environment.workspaceCenter.removeObserver(observer) }
+        referenceObservers = []
+        let names = [NSWorkspace.sessionDidResignActiveNotification,
+                     NSWorkspace.screensDidSleepNotification,
+                     NSWorkspace.willSleepNotification]
+        for name in names {
+            let observer = environment.workspaceCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.hideReference() }
+            }
+            referenceObservers.append(observer)
+        }
+    }
+
+    private func startReferenceWatchdog(modifiers: KeyCombo.Modifiers) {
+        referenceWatchdog?.cancel()
+        let interval = environment.heldWatchdogInterval
+        let areModifiersDown = environment.areModifiersDown
+        referenceWatchdog = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: interval) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                guard self.panel?.isShown == true else {
+                    self.referenceWatchdog = nil
+                    return
+                }
+                if !areModifiersDown(modifiers) {
+                    self.hideReference()
+                    return
+                }
+            }
+        }
     }
 
     /// Every shortcut Frog answers to now, grouped by feature.
@@ -379,10 +444,24 @@ struct ShortcutsEnvironment {
     var lockScreen: @MainActor () async throws -> Void
     var makePanel: @MainActor (ReferenceModel) -> any ReferencePresenting
     var maximumPanelHeight: @MainActor () -> CGFloat
+    var areModifiersDown: @MainActor (KeyCombo.Modifiers) -> Bool = ShortcutsEnvironment.modifiersPhysicallyDown
+    var heldWatchdogInterval: Duration = .milliseconds(150)
+    var workspaceCenter: NotificationCenter = NSWorkspace.shared.notificationCenter
 
     static var live: ShortcutsEnvironment {
         ShortcutsEnvironment(switcher: LiveAppSwitching(), lockScreen: { try await ScreenLock.lock() },
                              makePanel: { ReferencePanel(model: $0) }, maximumPanelHeight: { ReferencePanel.maximumHeight() })
+    }
+
+    static func modifiersPhysicallyDown(_ modifiers: KeyCombo.Modifiers) -> Bool {
+        guard !modifiers.isEmpty else { return false }
+        let flags = CGEventSource.flagsState(.combinedSessionState)
+        if modifiers.contains(.command), !flags.contains(.maskCommand) { return false }
+        if modifiers.contains(.option), !flags.contains(.maskAlternate) { return false }
+        if modifiers.contains(.control), !flags.contains(.maskControl) { return false }
+        if modifiers.contains(.shift), !flags.contains(.maskShift) { return false }
+        if modifiers.contains(.function), !flags.contains(.maskSecondaryFn) { return false }
+        return true
     }
 }
 

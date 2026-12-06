@@ -2,6 +2,7 @@ import Foundation
 import FrogCore
 import FrogInput
 import FrogWindows
+import SwiftUI
 import Testing
 @testable import WindowSwitcherFeature
 
@@ -15,6 +16,7 @@ import Testing
         let presenter = FakePresenter()
         let controller: WindowSwitcherController
         var front: pid_t? = 1
+        var modifiersDown = true
 
         @MainActor
         init(_ snapshot: WindowListSnapshot = snapshot(sampleWindows, focused: 1, front: 1),
@@ -27,8 +29,10 @@ import Testing
             controller.observesWorkspace = false
             controller.keyText = { code in [0: "a", 1: "s", 13: "w", 17: "t"][code] }
             controller.pointerLocation = { .zero }
+            controller.heldWatchdogInterval = .milliseconds(20)
             controller.start(settings: settings)
             controller.frontmostPID = { [unowned self] in self.front }
+            controller.areModifiersDown = { [unowned self] _ in self.modifiersDown }
         }
 
         @MainActor func send(_ event: SwitcherEvent) {
@@ -326,5 +330,72 @@ import Testing
         #expect(rig.controller.model.rows.count == 4)
         #expect(rig.presenter.sizes.last == SwitcherLayout.size(rowCount: 4))
         rig.controller.cancel()
+    }
+
+    @Test func panelDueCommitsImmediatelyWhenModifiersAreAlreadyUp() async {
+        let rig = Rig()
+        rig.modifiersDown = false
+        rig.send(.began(backwards: false))
+        await until { !rig.windows.focused.isEmpty }
+        #expect(rig.presenter.shows.isEmpty)
+        #expect(!rig.controller.session.isOpen)
+        #expect(rig.windows.focused == [id(2)])
+        #expect(rig.input.endedSwitcherSessions == 1)
+    }
+
+    @Test func heldWatchdogCommitsWhenModifiersReleaseOffTap() async {
+        let rig = Rig()
+        rig.send(.began(backwards: false))
+        await until { !rig.presenter.shows.isEmpty }
+        #expect(rig.presenter.isShown)
+        rig.modifiersDown = false
+        await until { !rig.windows.focused.isEmpty }
+        #expect(!rig.presenter.isShown)
+        #expect(!rig.controller.session.isOpen)
+        #expect(rig.windows.focused == [id(2)])
+        #expect(rig.input.endedSwitcherSessions == 1)
+    }
+
+    @Test func clickingARowOrDismissingHeldSessionEndsInputSwitcherSession() async {
+        let rig = Rig()
+        rig.send(.began(backwards: false))
+        await until { rig.presenter.isShown }
+        rig.controller.model.onChoose(id(3))
+        await until { rig.windows.focused == [id(3)] }
+        #expect(rig.input.endedSwitcherSessions == 1)
+
+        rig.send(.began(backwards: false))
+        await until { rig.presenter.isShown }
+        rig.controller.model.onCancel()
+        #expect(!rig.controller.session.isOpen)
+        #expect(rig.input.endedSwitcherSessions == 2)
+
+        rig.send(.began(backwards: false))
+        await until { rig.presenter.isShown }
+        rig.presenter.closeByItself()
+        #expect(!rig.controller.session.isOpen)
+        #expect(rig.input.endedSwitcherSessions == 3)
+    }
+
+    @Test func searchKeyHandlerIgnoresKeysDuringIMEComposition() {
+        let model = SwitcherModel()
+        var steps: [Bool] = []
+        var cancels = 0
+        model.onStep = { steps.append($0) }
+        model.onCancel = { cancels += 1 }
+
+        #expect(SwitcherSearchKeyHandler.handle(.downArrow, composing: true, model: model) == .ignored)
+        #expect(SwitcherSearchKeyHandler.handle(.upArrow, composing: true, model: model) == .ignored)
+        #expect(SwitcherSearchKeyHandler.handle(.tab, shift: true, composing: true, model: model) == .ignored)
+        #expect(SwitcherSearchKeyHandler.handle(.escape, composing: true, model: model) == .ignored)
+        #expect(steps.isEmpty)
+        #expect(cancels == 0)
+
+        #expect(SwitcherSearchKeyHandler.handle(.downArrow, composing: false, model: model) == .handled)
+        #expect(SwitcherSearchKeyHandler.handle(.upArrow, composing: false, model: model) == .handled)
+        #expect(SwitcherSearchKeyHandler.handle(.tab, shift: true, composing: false, model: model) == .handled)
+        #expect(SwitcherSearchKeyHandler.handle(.escape, composing: false, model: model) == .handled)
+        #expect(steps == [false, true, true])
+        #expect(cancels == 1)
     }
 }

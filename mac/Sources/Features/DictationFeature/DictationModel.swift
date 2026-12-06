@@ -102,7 +102,7 @@ public final class DictationModel {
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     @ObservationIgnored private var historyLoadTask: Task<Void, Never>?
     @ObservationIgnored private var historyWriteTasks: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored private var pendingSessionCancel: Task<Void, Never>?
+    @ObservationIgnored private var pendingSessionCancels: [UUID: Task<Void, Never>] = [:]
 
     @ObservationIgnored private var escapeSubscription: InputSubscription?
     @ObservationIgnored private var cancelShortcutSubscription: InputSubscription?
@@ -499,14 +499,24 @@ public final class DictationModel {
                     transcriptState: "complete"
                 )
 
-                let outcome = try await DictationDelivery.deliver(
-                    finalText,
-                    output: current.output,
-                    target: target,
-                    restoreClipboard: current.restoreClipboard,
-                    pasteboard: self.pasteboard,
-                    isCurrent: { self.sessionToken == token }
-                )
+                let outcome: DictationDeliveryOutcome
+                do {
+                    outcome = try await DictationDelivery.deliver(
+                        finalText,
+                        output: current.output,
+                        target: target,
+                        restoreClipboard: current.restoreClipboard,
+                        pasteboard: self.pasteboard,
+                        isCurrent: { self.sessionToken == token }
+                    )
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard !Task.isCancelled, self.sessionToken == token else { return }
+                    self.log.error("Dictation delivery failed: \(error.localizedDescription)")
+                    self.showNotice(error.localizedDescription, isError: true)
+                    return
+                }
                 guard !Task.isCancelled, self.sessionToken == token else { return }
 
                 switch outcome {
@@ -549,14 +559,14 @@ public final class DictationModel {
             interruption: nil,
             transcriptState: "failed"
         )
-        if retryable {
+        if retryable, activeSession != nil {
             // Keep the session (with its recorded audio) so Retry can call `session.transcribe()` again.
             disarmCancelInputs()
             phase = .failed(message: error.localizedDescription, canRetry: true)
             syncPanel(forceShow: true)
         } else {
             activeSession = nil
-            pendingSessionCancel = Task { await session.cancel() }
+            trackSessionCancel(session)
             showNotice(error.localizedDescription, isError: true)
         }
     }
@@ -579,7 +589,7 @@ public final class DictationModel {
 
         let session = tearDownActiveSession()
         if let session {
-            pendingSessionCancel = Task { await session.cancel() }
+            trackSessionCancel(session)
         }
         if wasRecordable, let token {
             persistRun(
@@ -601,7 +611,7 @@ public final class DictationModel {
     public func discardSession() {
         let session = tearDownActiveSession()
         if let session {
-            pendingSessionCancel = Task { await session.cancel() }
+            trackSessionCancel(session)
         }
     }
 
@@ -612,13 +622,17 @@ public final class DictationModel {
         historyLoadTask?.cancel()
         historyLoadTask = nil
 
+        let inFlightWork = workTask
         let session = tearDownActiveSession()
+        await inFlightWork?.value
         if let session {
             await session.cancel()
         }
-        if let pending = pendingSessionCancel {
-            await pending.value
-            pendingSessionCancel = nil
+        while !pendingSessionCancels.isEmpty {
+            let tasks = Array(pendingSessionCancels.values)
+            for task in tasks {
+                await task.value
+            }
         }
         for task in historyWriteTasks.values {
             task.cancel()
@@ -628,10 +642,18 @@ public final class DictationModel {
         cancelShortcutProblem = nil
     }
 
+    private func trackSessionCancel(_ session: any RecordingSession) {
+        let cancelID = UUID()
+        pendingSessionCancels[cancelID] = Task { [weak self] in
+            defer { self?.pendingSessionCancels[cancelID] = nil }
+            await session.cancel()
+        }
+    }
+
     private func finishToIdle() {
         let session = tearDownActiveSession()
         if let session {
-            pendingSessionCancel = Task { await session.cancel() }
+            trackSessionCancel(session)
         }
     }
 
@@ -768,9 +790,9 @@ public final class DictationModel {
             guard let self else { return }
             do {
                 let store = try await self.resolveHistoryStore()
-                let records = try await store.latest(limit: limit * 2)
+                let records = try await store.latest(category: "audio", limit: limit)
                 guard !Task.isCancelled else { return }
-                self.recentRuns = Array(records.filter { $0.category == "audio" }.prefix(limit))
+                self.recentRuns = records
                 self.historyLoaded = true
             } catch is CancellationError {
                 return
@@ -806,7 +828,6 @@ public final class DictationModel {
 
     /// Removes only dictation (`category == "audio"`) entries from `RunHistoryStore`, leaving Writing/Explain intact.
     public func clearHistory() {
-        let currentIDs = recentRuns.map(\.id)
         recentRuns = []
         let taskID = UUID()
         historyWriteTasks[taskID] = Task { [weak self] in
@@ -814,11 +835,7 @@ public final class DictationModel {
             guard let self else { return }
             do {
                 let store = try await self.resolveHistoryStore()
-                let stored = try await store.latest(limit: 500)
-                let ids = Set(currentIDs).union(stored.filter { $0.category == "audio" }.map(\.id))
-                for id in ids {
-                    try await store.delete(id: id)
-                }
+                try await store.clear(category: "audio")
             } catch {
                 self.log.error("Could not clear dictation history: \(error.localizedDescription)")
             }

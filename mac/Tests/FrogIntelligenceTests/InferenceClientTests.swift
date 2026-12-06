@@ -52,6 +52,29 @@ final class FakeTransport: InferenceTransport {
     func close() { state.withLock { $0.closed = true; $0.connected = false } }
 }
 
+/// Custom transport whose behavior is supplied per request for testing concurrency & transient flags.
+private final class ScriptedTransport: InferenceTransport {
+    private let connected = Mutex(true)
+    private let closedFlag = Mutex(false)
+    let handler: @Sendable (InferenceRequest) async throws -> InferenceReply
+
+    init(_ handler: @escaping @Sendable (InferenceRequest) async throws -> InferenceReply) {
+        self.handler = handler
+    }
+
+    var isConnected: Bool { connected.withLock { $0 } }
+    var closed: Bool { closedFlag.withLock { $0 } }
+
+    func send(_ request: InferenceRequest) async throws -> InferenceReply {
+        try await handler(request)
+    }
+
+    func close() {
+        closedFlag.withLock { $0 = true }
+        connected.withLock { $0 = false }
+    }
+}
+
 /// Hands out the scripted transports in order, one per connection.
 final class FakeConnector: Sendable {
     private let queue: Mutex<[FakeTransport]>
@@ -162,6 +185,75 @@ struct InferenceClientTests {
         #expect(decoded == reply)
         #expect(InferenceService.serviceName(appBundleIdentifier: "xyz.beffa.frog.next") == "xyz.beffa.frog.next.inference")
     }
+
+    @Test func serviceErrorPreservesTransientFlagInUserFacingError() async {
+        let transientTransport = ScriptedTransport { _ in
+            InferenceReply(error: "Model busy, try again.", transient: true)
+        }
+        let transientClient = InferenceClient(timeout: .seconds(2)) { transientTransport }
+        do {
+            _ = try await transientClient.ping()
+            Issue.record("Expected transient service error")
+        } catch let error as InferenceError {
+            #expect(error == .service("Model busy, try again.", transient: true))
+            #expect(error.userFacing.isTransient == true)
+            #expect(error.userFacing.message == "Model busy, try again.")
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+
+        let permanentTransport = ScriptedTransport { _ in
+            InferenceReply(error: "Unsupported model.", transient: false)
+        }
+        let permanentClient = InferenceClient(timeout: .seconds(2)) { permanentTransport }
+        do {
+            _ = try await permanentClient.ping()
+            Issue.record("Expected non-transient service error")
+        } catch let error as InferenceError {
+            #expect(error == .service("Unsupported model.", transient: false))
+            #expect(error.userFacing.isTransient == false)
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+    }
+
+    @Test func isolatedTimeoutDoesNotDropSharedConnectionWhileConcurrentCallRuns() async throws {
+        let transport = ScriptedTransport { request in
+            switch request.command {
+            case .status:
+                try? await Task.sleep(for: .milliseconds(300))
+                return InferenceReply(status: InferenceStatus(processID: 1, uptime: 1, memoryFootprint: 0, loadedModels: [], version: "1"))
+            case .transcribe:
+                try? await Task.sleep(for: .milliseconds(120))
+                return InferenceReply(transcript: "survived concurrent timeout")
+            case .ping:
+                return InferenceReply()
+            default:
+                return InferenceReply()
+            }
+        }
+        let client = InferenceClient(timeout: .seconds(2)) { transport }
+        let spec = ModelSpec(id: "parakeet-ultra", name: "Parakeet", kind: .speech, runtime: .parakeet, path: "/tmp/p")
+
+        // Start a concurrent transcribe and a short-timeout status on the same client.
+        async let transcriptTask = client.transcribe([0.1, 0.2], language: "en", model: spec, timeout: .seconds(2))
+        try? await Task.sleep(for: .milliseconds(15))
+        await #expect(throws: InferenceError.timedOut) {
+            _ = try await client.status(timeout: .milliseconds(30))
+        }
+        // The shared connection must remain open so the concurrent transcribe finishes cleanly.
+        #expect(!transport.closed)
+        let transcript = try await transcriptTask
+        #expect(transcript == "survived concurrent timeout")
+        #expect(await client.connections == 1)
+
+        // When status times out with no other call in flight, ping probe succeeds -> transport stays open.
+        await #expect(throws: InferenceError.timedOut) {
+            _ = try await client.status(timeout: .milliseconds(30))
+        }
+        #expect(!transport.closed)
+        #expect(await client.connections == 1)
+    }
 }
 
 // MARK: - InferenceResponder & streaming
@@ -175,6 +267,8 @@ private actor FakeLanguageRuntime: LanguageRuntime {
     var chunkDelay: Duration = .zero
     var failLoad: (any Error)?
     var failGenerate: (any Error)?
+    var cancellationCount = 0
+    var emittedChunks = 0
 
     func configure(chunks: [String]? = nil, end: GenerationPieces.End? = nil,
                    chunkDelay: Duration? = nil, failLoad: (any Error)? = nil, failGenerate: (any Error)? = nil) {
@@ -193,12 +287,18 @@ private actor FakeLanguageRuntime: LanguageRuntime {
 
     func generate(_ request: GenerationRequest, onPiece: @escaping @Sendable (String) -> Void) async throws -> GenerationPieces.End {
         if let failGenerate { throw failGenerate }
-        for chunk in chunks {
-            try Task.checkCancellation()
-            if chunkDelay > .zero { try await Task.sleep(for: chunkDelay) }
-            onPiece(chunk)
+        do {
+            for chunk in chunks {
+                try Task.checkCancellation()
+                if chunkDelay > .zero { try await Task.sleep(for: chunkDelay) }
+                emittedChunks += 1
+                onPiece(chunk)
+            }
+            return end
+        } catch is CancellationError {
+            cancellationCount += 1
+            throw CancellationError()
         }
-        return end
     }
 
     func unload() async {
@@ -304,28 +404,37 @@ struct InferenceResponderTests {
         #expect(await language.loadedID == "qwen3.5-2b")
     }
 
-    @Test func cancellingGenerationStopsRuntime() async throws {
+    @Test func cancellingGenerationStopsRuntimeAndReachesIdle() async throws {
+        let idleCalls = Mutex(0)
         let language = FakeLanguageRuntime()
         await language.configure(chunks: Array(repeating: "tok", count: 50), chunkDelay: .milliseconds(30))
-        let responder = InferenceResponder(language: language, speech: FakeSpeechRuntime(), pollWait: .milliseconds(50))
+        let responder = InferenceResponder(language: language, speech: FakeSpeechRuntime(), pollWait: .milliseconds(50),
+                                           onIdle: { idleCalls.withLock { $0 += 1 } })
         let session = UUID()
         let request = GenerationRequest(session: session, messages: [.user("Hi")], instructions: "Go", options: .answer)
 
         let startReply = await responder.reply(to: InferenceRequest(.generate, model: llmSpec, generation: request))
         #expect(startReply.error == nil)
-        // Wait for first piece then cancel.
+        // Wait for first piece then cancel without polling again (matching InferenceClient.generate onTermination).
         _ = await responder.reply(to: InferenceRequest(.poll, session: session, after: 0))
         _ = await responder.reply(to: InferenceRequest(.cancel, session: session))
 
-        var end: GenerationPieces.End?
-        var after = 0
-        for _ in 0..<20 {
-            let poll = await responder.reply(to: InferenceRequest(.poll, session: session, after: after))
-            guard let pieces = poll.pieces else { break }
-            after += pieces.texts.count
-            if let finished = pieces.end { end = finished; break }
+        // Wait for the runtime to observe cancellation and for the responder to remove the cancelled generation.
+        for _ in 0..<40 {
+            if await language.cancellationCount == 1 { break }
+            try? await Task.sleep(for: .milliseconds(10))
         }
-        #expect(end == .cancelled)
+        #expect(await language.cancellationCount == 1)
+        #expect(await language.emittedChunks < 50)
+
+        // Unloading the model now reaches idle (cancelled generation must not leak in `generations`) and fires `onIdle`.
+        _ = await responder.reply(to: InferenceRequest(.unload))
+        for _ in 0..<40 {
+            if await responder.isIdle && idleCalls.withLock({ $0 }) >= 1 { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await responder.isIdle == true)
+        #expect(idleCalls.withLock { $0 } >= 1)
     }
 
     @Test func transcribeLoadsSpeechModelAndRoundTripsFloats() async throws {

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import FrogCore
 import FrogInput
@@ -207,6 +208,96 @@ struct PanelTests {
         let id = try #require(harness.model.selected?.id)
         try await eventually { harness.model.details[id]?.text == long }
         #expect(harness.model.selected?.row.preview.count ?? 0 <= ClipboardStore.previewLength)
+        await harness.feature.stop()
+    }
+
+    @Test func keyEquivalentsRespectIMEPhysicalDigitsAndTextSelection() async throws {
+        let harness = try await harness(copying: ["one", "two", "three"])
+        try await open(harness)
+        let pointer = PointerGate()
+        var closed = 0
+        let coordinator = ClipboardSearchField.Coordinator(model: harness.model, pointer: pointer) { closed += 1 }
+
+        func key(_ chars: String, code: UInt16, flags: NSEvent.ModifierFlags) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                                          windowNumber: 0, context: nil, characters: chars,
+                                          charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code))
+        }
+
+        // IME composition suppresses all key equivalents.
+        #expect(!coordinator.handleKeyEquivalent(try key("c", code: 8, flags: .command), composing: true, hasSelection: false))
+        #expect(!coordinator.handleKeyEquivalent(try key("p", code: 35, flags: .command), composing: true, hasSelection: false))
+        #expect(!coordinator.handleKeyEquivalent(try key("&", code: 18, flags: .command), composing: true, hasSelection: false))
+        #expect(!coordinator.handleKeyEquivalent(try key("\r", code: 36, flags: .shift), composing: true, hasSelection: false))
+
+        // ⌘C passes through when text is selected (search field or preview), and copies the entry when nothing is selected.
+        #expect(!coordinator.handleKeyEquivalent(try key("c", code: 8, flags: .command), composing: false, hasSelection: true))
+        #expect(harness.panel?.isShown == true)
+
+        let textView = NSTextView()
+        textView.string = "preview text"
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        #expect(!ClipboardTextField.hasTextSelection(in: textView))
+        textView.setSelectedRange(NSRange(location: 0, length: 7))
+        #expect(ClipboardTextField.hasTextSelection(in: textView))
+
+        // ⌘C with no selection copies the selected entry and closes.
+        #expect(coordinator.handleKeyEquivalent(try key("c", code: 8, flags: [.command, .capsLock]), composing: false, hasSelection: false))
+        #expect(harness.panel?.isShown == false)
+        try await eventually { harness.pasteboard.access.string(item: 0, type: PasteboardType.string) == "three" }
+
+        // ⌘1–⌘9 match physical keyCodes (AZERTY "&" on keyCode 18 and numpad 2 on keyCode 84 with .numericPad).
+        try await open(harness)
+        #expect(coordinator.handleKeyEquivalent(try key("&", code: 18, flags: [.command, .capsLock]), composing: false, hasSelection: false))
+        await harness.model.delivery?.value
+        #expect(harness.pasteboard.access.string(item: 0, type: PasteboardType.string) == "three")
+
+        try await open(harness)
+        #expect(coordinator.handleKeyEquivalent(try key("2", code: 84, flags: [.command, .numericPad]), composing: false, hasSelection: false))
+        await harness.model.delivery?.value
+        #expect(harness.pasteboard.access.string(item: 0, type: PasteboardType.string) == "two")
+
+        // Top-row and numpad digit maps cover 1...9.
+        #expect((1...9).allSatisfy { d in [18, 19, 20, 21, 23, 22, 26, 28, 25].compactMap(ClipboardSearchField.Coordinator.digit).contains(d) })
+        #expect((1...9).allSatisfy { d in [83, 84, 85, 86, 87, 88, 89, 91, 92].compactMap(ClipboardSearchField.Coordinator.digit).contains(d) })
+
+        // ⌘⌫ only deletes when query is empty.
+        try await open(harness)
+        harness.model.query = "two"
+        #expect(!coordinator.handleKeyEquivalent(try key("\u{7f}", code: 51, flags: .command), composing: false, hasSelection: false))
+        harness.model.query = ""
+        #expect(coordinator.handleKeyEquivalent(try key("\u{7f}", code: 51, flags: .command), composing: false, hasSelection: false))
+        try await eventually { harness.model.latest.count == 2 }
+
+        _ = closed
+        await harness.feature.stop()
+    }
+
+    @Test func cachedTotalWhitespaceListsChangedAndSearchErrorClearResults() async throws {
+        enum FakeSearchError: Error { case broken }
+
+        let harness = try await harness(copying: ["alpha", "beta", "gamma"])
+        try await open(harness)
+        let model = harness.model
+        #expect(model.total == 3)
+
+        // Whitespace-only query stays on the full list even when new copies arrive.
+        model.query = "   "
+        await harness.pasteboard.copy("delta")
+        try await eventually { model.latest.count == 4 }
+        #expect(model.total == 4)
+        #expect(model.visible.count == 4)
+
+        // Successful search shows matches; a subsequent search error clears stale searchResults instead of keeping them.
+        model.query = "alpha"
+        try await eventually { model.visible.map(\.row.preview) == ["alpha"] }
+
+        model.searchOverride = { _, _ in throw FakeSearchError.broken }
+        model.query = "beta"
+        try await eventually { model.visible.isEmpty }
+        #expect(model.visible.isEmpty)
+
+        model.searchOverride = nil
         await harness.feature.stop()
     }
 }

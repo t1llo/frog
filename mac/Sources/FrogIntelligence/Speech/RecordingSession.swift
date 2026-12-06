@@ -35,6 +35,7 @@ final class LiveRecordingSession: RecordingSession, @unchecked Sendable {
     private var stateValue = State.recording
     private var lastLevel: TimeInterval = 0
     private var partialsTask: Task<Void, Never>?
+    private var stopTask: Task<Double, Never>?
     private let log = Log(category: "recording")
 
     var state: State { lock.withLock { stateValue } }
@@ -87,21 +88,29 @@ final class LiveRecordingSession: RecordingSession, @unchecked Sendable {
 
     @discardableResult
     func stop() async -> Double {
-        let wasRecording = lock.withLock { () -> Bool in
-            guard stateValue == .recording else { return false }
-            return true
-        }
-        if wasRecording {
-            // The last buffers arrive while the engine drains; the state changes only after them.
-            await engine.stop()
-            muting?.restore()
-            lock.withLock {
-                if stateValue == .recording {
-                    recordedSamples = samples.count
-                    stateValue = .stopped
+        let task: Task<Double, Never>? = lock.withLock {
+            if let existing = stopTask { return existing }
+            guard stateValue == .recording else { return nil }
+            let created = Task {
+                // The last buffers arrive while the engine drains; the state changes only after them.
+                await engine.stop()
+                muting?.restore()
+                let count = lock.withLock { () -> Int in
+                    if stateValue == .recording {
+                        recordedSamples = samples.count
+                        stateValue = .stopped
+                    }
+                    stopTask = nil
+                    return max(samples.count, recordedSamples)
                 }
+                continuation.finish()
+                return Double(count) / 16_000
             }
-            continuation.finish()
+            stopTask = created
+            return created
+        }
+        if let task {
+            return await task.value
         }
         return Double(lock.withLock { max(samples.count, recordedSamples) }) / 16_000
     }
@@ -150,11 +159,16 @@ final class LiveRecordingSession: RecordingSession, @unchecked Sendable {
     }
 
     func cancel() async {
-        let wasRecording = lock.withLock { () -> Bool in
-            defer { stateValue = .cancelled; samples = [] }
-            return stateValue == .recording
+        let (wasRecording, pendingStop) = lock.withLock { () -> (Bool, Task<Double, Never>?) in
+            let pending = stopTask
+            let recording = stateValue == .recording && pending == nil
+            stateValue = .cancelled
+            samples = []
+            return (recording, pending)
         }
-        if wasRecording {
+        if let pendingStop {
+            _ = await pendingStop.value
+        } else if wasRecording {
             await engine.stop()
             muting?.restore()
         }

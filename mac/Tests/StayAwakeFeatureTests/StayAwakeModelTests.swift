@@ -217,6 +217,26 @@ import Testing
         #expect(await eventually { !model.lid.ownsSession })
         #expect(model.lid.notice == "Low battery · Sleep restored")
         #expect(model.isEnabled && harness.power.held.count == 2)
+
+        // Opening the popup or page triggers refresh() and accessMayHaveChanged(): neither may undo the low-battery
+        // restore or wipe the notice, even if the Mac is plugged back in.
+        await model.refresh()
+        await model.lid.refreshAccess()
+        model.accessMayHaveChanged()
+        await model.waitForLid()
+        #expect(!model.lid.ownsSession)
+        #expect(!model.lid.isEnabled)
+        #expect(model.lid.notice == "Low battery · Sleep restored")
+
+        await harness.system.setBattery(PowerBattery(onBattery: false, percent: 80))
+        await model.refresh()
+        model.accessMayHaveChanged()
+        await model.waitForLid()
+        #expect(!model.lid.ownsSession, "Plugging back in and opening the popup must not silently re-enable lid-closed sleep")
+        #expect(!model.lid.isEnabled)
+        #expect(model.lid.notice == "Low battery · Sleep restored")
+        #expect(await harness.system.writes == [true, false])
+
         model.turnOff()
         await model.waitForLid()
     }

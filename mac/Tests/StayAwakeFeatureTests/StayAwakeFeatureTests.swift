@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import FrogCore
 import FrogInput
@@ -224,6 +225,28 @@ import Testing
         defer { harness.cleanup() }
         let feature = harness.feature()
         _ = feature.settingsView()
+    }
+
+    @Test func liveMenuBarItemDoesNotRetainFeatureAndDeinitRemovesTerminateObserver() async {
+        let harness = Harness()
+        defer { harness.cleanup() }
+        weak var weakFeature: StayAwakeFeature?
+        let heldItem: any StayAwakeMenuBarPresence
+        do {
+            let feature = harness.feature()
+            weakFeature = feature
+            // Build the real live MenuBarItem and keep it alive outside this scope to prove its closures do not retain feature.
+            heldItem = StayAwakeFeature.makeLiveMenuBarItem(feature)
+            await feature.start()
+            feature.setEnabled(true)
+            #expect(harness.store.record != nil)
+            // Drop feature without stop() to verify both deallocation (no retain cycle) and deinit observer removal.
+        }
+        #expect(!heldItem.isVisible)
+        #expect(weakFeature == nil, "MenuBarItem closures must not retain StayAwakeFeature")
+        // With feature deallocated, posting willTerminateNotification must not fire a dangling observer.
+        NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: nil)
+        #expect(harness.store.record != nil, "deinit removed terminateObserver so late notification does nothing")
     }
 }
 

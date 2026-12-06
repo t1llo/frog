@@ -20,16 +20,24 @@ protocol ClipboardPanelHosting: AnyObject {
 @MainActor
 final class LiveClipboardPanel: ClipboardPanelHosting {
     private var panel: PrebuiltPanel<ClipboardPanelView>?
+    private let field = ClipboardFieldHandle()
 
     init(model: ClipboardModel, icons: AppIconCache) {
         let pointer = PointerGate()
+        let field = field
         var close: () -> Void = {}
         let panel = PrebuiltPanel(size: ClipboardPanelLayout.size, perfName: "shortcut to clipboard history") {
-            ClipboardPanelView(model: model, icons: icons, pointer: pointer, close: { close() })
+            ClipboardPanelView(model: model, icons: icons, pointer: pointer, field: field, close: { close() })
         }
         panel.panel.title = "Clipboard history"
-        panel.onShow = { [weak model] in model?.panelDidShow() }
-        panel.onHide = { [weak model] in model?.panelDidHide() }
+        panel.onShow = { [weak model, field] in
+            model?.panelDidShow()
+            field.focus(text: model?.query ?? "")
+        }
+        panel.onHide = { [weak model, field] in
+            model?.panelDidHide()
+            field.clear()
+        }
         close = { [weak panel] in panel?.hide() }
         self.panel = panel
     }

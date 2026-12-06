@@ -80,15 +80,50 @@ private struct SwitcherSearchLine: View {
             .font(FrogType.query)
             .focused($focused)
             .onSubmit { model.onCommit() }
-            .onKeyPress(.downArrow) { model.onStep(false); return .handled }
-            .onKeyPress(.upArrow) { model.onStep(true); return .handled }
-            .onKeyPress(.tab, phases: .down) { press in
-                model.onStep(press.modifiers.contains(.shift)); return .handled
+            .onKeyPress(.downArrow) {
+                SwitcherSearchKeyHandler.handle(.downArrow, composing: SwitcherSearchKeyHandler.isComposing(), model: model)
             }
-            .onKeyPress(.escape) { model.onCancel(); return .handled }
+            .onKeyPress(.upArrow) {
+                SwitcherSearchKeyHandler.handle(.upArrow, composing: SwitcherSearchKeyHandler.isComposing(), model: model)
+            }
+            .onKeyPress(.tab, phases: .down) { press in
+                SwitcherSearchKeyHandler.handle(.tab, shift: press.modifiers.contains(.shift),
+                                                composing: SwitcherSearchKeyHandler.isComposing(), model: model)
+            }
+            .onKeyPress(.escape) {
+                SwitcherSearchKeyHandler.handle(.escape, composing: SwitcherSearchKeyHandler.isComposing(), model: model)
+            }
             .onAppear { focused = true }
             .onChange(of: presentation?.count) { _, _ in focused = true }
             .accessibilityLabel("Search windows")
+    }
+}
+
+/// Guards navigation and cancel keys in the window list search field while an input method is composing marked text.
+@MainActor
+enum SwitcherSearchKeyHandler {
+    static func isComposing() -> Bool {
+        (NSApp?.keyWindow?.firstResponder as? (any NSTextInputClient))?.hasMarkedText() == true
+    }
+
+    static func handle(_ key: KeyEquivalent, shift: Bool = false, composing: Bool, model: SwitcherModel) -> KeyPress.Result {
+        guard !composing else { return .ignored }
+        switch key {
+        case .downArrow:
+            model.onStep(false)
+            return .handled
+        case .upArrow:
+            model.onStep(true)
+            return .handled
+        case .tab:
+            model.onStep(shift)
+            return .handled
+        case .escape:
+            model.onCancel()
+            return .handled
+        default:
+            return .ignored
+        }
     }
 }
 

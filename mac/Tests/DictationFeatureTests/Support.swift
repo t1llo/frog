@@ -22,6 +22,8 @@ final class FakeRecordingSession: RecordingSession, @unchecked Sendable {
         var durationSeconds: Double = 3.5
         var transcribeResults: [Result<String, any Error>] = [.success("Hello world")]
         var holdTranscribe = false
+        var cancelDelay: Duration = .zero
+        var cancelCompleted = 0
     }
 
     let updates: AsyncStream<RecordingUpdate>
@@ -40,8 +42,13 @@ final class FakeRecordingSession: RecordingSession, @unchecked Sendable {
 
     var stopCount: Int { state.withLock { $0.stopCount } }
     var cancelCount: Int { state.withLock { $0.cancelCount } }
+    var cancelCompleted: Int { state.withLock { $0.cancelCompleted } }
     var transcribeCalls: Int { state.withLock { $0.transcribeCalls } }
     var isMicOpen: Bool { state.withLock { $0.isMicOpen } }
+
+    func setCancelDelay(_ delay: Duration) {
+        state.withLock { $0.cancelDelay = delay }
+    }
 
     func emit(_ update: RecordingUpdate) {
         continuation.yield(update)
@@ -102,9 +109,10 @@ final class FakeRecordingSession: RecordingSession, @unchecked Sendable {
     }
 
     func cancel() async {
-        state.withLock { state in
+        let delay = state.withLock { state -> Duration in
             state.cancelCount += 1
             state.isMicOpen = false
+            return state.cancelDelay
         }
         continuation.finish()
         let waiter = transcribeGate.withLock { gate -> CheckedContinuation<Void, any Error>? in
@@ -112,6 +120,10 @@ final class FakeRecordingSession: RecordingSession, @unchecked Sendable {
             return gate
         }
         waiter?.resume(throwing: CancellationError())
+        if delay > .zero {
+            try? await Task.sleep(for: delay)
+        }
+        state.withLock { $0.cancelCompleted += 1 }
     }
 }
 
@@ -130,6 +142,7 @@ final class FakeSpeechService: SpeechService, @unchecked Sendable {
         var nextSession: FakeRecordingSession?
         var startError: (any Error)?
         var holdStart = false
+        var uninterruptibleStartDelay: Duration = .zero
     }
 
     private let state = Mutex(State())
@@ -170,9 +183,12 @@ final class FakeSpeechService: SpeechService, @unchecked Sendable {
     }
 
     func startRecording(_ options: RecordingOptions) async throws -> any RecordingSession {
-        let shouldHold = state.withLock { state -> Bool in
+        let (shouldHold, uninterruptibleDelay) = state.withLock { state -> (Bool, Duration) in
             state.startOptions.append(options)
-            return state.holdStart
+            return (state.holdStart, state.uninterruptibleStartDelay)
+        }
+        if uninterruptibleDelay > .zero {
+            try? await Task.sleep(for: uninterruptibleDelay)
         }
         if shouldHold {
             try await withTaskCancellationHandler {

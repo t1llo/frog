@@ -71,8 +71,8 @@ final class ClipboardModel {
     var shortcutProblem: String?
 
     var selected: ClipboardListItem? { visible.indices.contains(selectedIndex) ? visible[selectedIndex] : nil }
-    /// Entries listed without a search, pinned ones once.
-    var total: Int { latest.count + pinned.filter { pin in !latest.contains { $0.id == pin.id } }.count }
+    /// Entries listed without a search, pinned ones once. Cached in `refresh()`.
+    private(set) var total = 0
 
     // MARK: Wiring
 
@@ -90,6 +90,8 @@ final class ClipboardModel {
     @ObservationIgnored var hidePanel: () -> Void = {}
     /// Tells the person a paste or copy failed. The default beeps; the message goes to the log either way.
     @ObservationIgnored var onError: (any Error) -> Void = { _ in NSSound.beep() }
+    /// Test hook to simulate search errors deterministically.
+    @ObservationIgnored var searchOverride: (@Sendable (String, Int) async throws -> [ClipboardRow])?
     @ObservationIgnored private let log = Log(category: "clipboard")
 
     init(pasteboard: any PasteboardService) {
@@ -160,7 +162,7 @@ final class ClipboardModel {
     }
 
     private func listsChanged() {
-        if query.isEmpty { refresh() } else { runSearch() }
+        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { refresh() } else { runSearch() }
     }
 
     // MARK: Opening and closing
@@ -192,7 +194,7 @@ final class ClipboardModel {
     // MARK: Search
 
     private func queryChanged() {
-        if query.trimmingCharacters(in: .whitespaces).isEmpty {
+        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             search?.cancel(); search = nil
             searchResults = nil
             refresh()
@@ -205,10 +207,15 @@ final class ClipboardModel {
     private func runSearch(resetSelection: Bool = false) {
         guard let store else { return }
         let query = query
+        let searchOverride = searchOverride
         search?.cancel()
         search = Task { [weak self] in
             do {
-                let rows = try await store.search(query, limit: Self.searchLimit)
+                let rows = if let searchOverride {
+                    try await searchOverride(query, Self.searchLimit)
+                } else {
+                    try await store.search(query, limit: Self.searchLimit)
+                }
                 let items = await ClipboardListItem.items(rows)
                 guard !Task.isCancelled, let self, self.query == query else { return }
                 self.searchResults = items
@@ -216,7 +223,11 @@ final class ClipboardModel {
                 if resetSelection { self.select(index: 0) }
             } catch is CancellationError {
             } catch {
-                self?.log.error("Clipboard search failed: \(error.localizedDescription)")
+                guard !Task.isCancelled, let self, self.query == query else { return }
+                self.log.error("Clipboard search failed: \(error.localizedDescription)")
+                self.searchResults = []
+                self.refresh()
+                if resetSelection { self.select(index: 0) }
             }
         }
     }
@@ -225,14 +236,17 @@ final class ClipboardModel {
     /// row. When the item went, the selection stays at its place.
     func refresh() {
         let previous = selected?.id
+        let pinnedIDs = Set(pinned.map(\.id))
+        let unpinnedLatest = latest.filter { !pinnedIDs.contains($0.id) }
+        let nextTotal = pinned.count + unpinnedLatest.count
+        if total != nextTotal { total = nextTotal }
         let lead: [ClipboardListItem], rest: [ClipboardListItem]
-        if let searchResults, !query.isEmpty {
+        if let searchResults, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             lead = searchResults.filter(\.row.pinned)
             rest = searchResults.filter { !$0.row.pinned }
         } else {
             lead = pinned
-            let pinnedIDs = Set(pinned.map(\.id))
-            rest = latest.filter { !pinnedIDs.contains($0.id) }
+            rest = unpinnedLatest
         }
         let next = lead + rest
         if next != visible { visible = next }

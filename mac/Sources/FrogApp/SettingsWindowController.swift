@@ -12,6 +12,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     let window: NSWindow
     let model: SettingsModel
+    var onClose: ((SettingsRoute) -> Void)?
     private let log = Log(category: "settings-window")
 
     init(model: SettingsModel) {
@@ -31,29 +32,41 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.isMovableByWindowBackground = true
         window.contentMinSize = SettingsRootView.minimumSize
-        window.collectionBehavior = [.fullScreenPrimary]
+        window.collectionBehavior = [.fullScreenNone]
         window.tabbingMode = .disallowed
-        let hosting = NSHostingController(rootView: SettingsRootView(model: model))
-        hosting.sizingOptions = [.minSize]
-        window.contentViewController = hosting
+        attachContent()
         window.setContentSize(size)
         window.delegate = self
         if !window.setFrameUsingName(Self.frameName) { window.center() }
         window.setFrameAutosaveName(Self.frameName)
     }
 
+    private func attachContent() {
+        let hosting = NSHostingController(rootView: SettingsRootView(model: model))
+        hosting.sizingOptions = [.minSize]
+        window.contentViewController = hosting
+    }
+
     /// Shows the window on `route` (or where it was), in front, with Frog active.
     func show(_ route: SettingsRoute? = nil) {
         if let route { model.route = route }
-        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+        if window.contentViewController == nil { attachContent() }
+        if let app = NSApp, app.activationPolicy() != .regular { app.setActivationPolicy(.regular) }
+        if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
-        NSApp.activate()
+        NSApp?.activate()
     }
 
     func windowWillClose(_ notification: Notification) {
         window.saveFrame(usingName: Self.frameName)
+        let lastRoute = model.route
+        // Release the SwiftUI hosting hierarchy so active page tasks and observers stop while Settings is closed.
+        window.contentViewController = nil
         // Back to the menu bar alone, unless another regular window is still open.
-        let others = NSApp.windows.contains { $0 !== window && $0.isVisible && !($0 is NSPanel) && $0.styleMask.contains(.titled) }
-        if !others { NSApp.setActivationPolicy(.accessory) }
+        if let app = NSApp {
+            let others = app.windows.contains { $0 !== window && $0.isVisible && !($0 is NSPanel) && $0.styleMask.contains(.titled) }
+            if !others { app.setActivationPolicy(.accessory) }
+        }
+        onClose?(lastRoute)
     }
 }

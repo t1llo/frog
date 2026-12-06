@@ -3,6 +3,7 @@ import FrogCore
 import FrogInput
 import FrogPasteboard
 import FrogStorage
+import Synchronization
 import Testing
 @testable import ClipboardFeature
 
@@ -165,6 +166,56 @@ struct ShortcutTests {
         try await eventually { harness.panel?.isShown == true }
         try await harness.actions.run(ClipboardFeature.clearAction, ActionInput(source: .commandBar))
         try await eventually { harness.model.latest.isEmpty }
+        await harness.feature.stop()
+    }
+
+    @Test func stopAndRestartDuringOpenPanelDoesNotClearNewOpeningTask() async throws {
+        let harness = Harness()
+        try await harness.start()
+
+        let firstEntered = AsyncStream.makeStream(of: Void.self)
+        let releaseFirst = AsyncStream.makeStream(of: Void.self)
+        let secondEntered = AsyncStream.makeStream(of: Void.self)
+        let releaseSecond = AsyncStream.makeStream(of: Void.self)
+        let call = Synchronization.Mutex(0)
+
+        harness.pasteboard.system.update { state in
+            state.frontmostHook = {
+                let n = call.withLock { $0 += 1; return $0 }
+                if n == 1 {
+                    firstEntered.continuation.yield()
+                    for await _ in releaseFirst.stream { break }
+                } else if n == 2 {
+                    secondEntered.continuation.yield()
+                    for await _ in releaseSecond.stream { break }
+                }
+            }
+        }
+
+        // First openPanel suspends inside prepareToOpen().
+        harness.feature.openPanel()
+        for await _ in firstEntered.stream { break }
+
+        // Stop and restart, then start a second openPanel() while the first is still suspended.
+        await harness.feature.stop()
+        try await harness.start()
+        harness.feature.openPanel()
+        for await _ in secondEntered.stream { break }
+
+        // Now let the first (stale) openPanel task finish: it must NOT show the old panel or clear the new opening task.
+        releaseFirst.continuation.yield()
+        releaseFirst.continuation.finish()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(harness.panel?.isShown == false)
+        // A duplicate openPanel() while the second opening is still in flight is still ignored (opening wasn't cleared!).
+        harness.feature.openPanel()
+        #expect(call.withLock { $0 } == 2)
+
+        // Let the second openPanel complete cleanly.
+        releaseSecond.continuation.yield()
+        releaseSecond.continuation.finish()
+        try await eventually { harness.panel?.isShown == true }
+
         await harness.feature.stop()
     }
 }

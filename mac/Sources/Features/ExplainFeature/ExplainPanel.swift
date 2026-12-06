@@ -45,6 +45,7 @@ public enum ExplainRecovery: Equatable, Sendable {
 protocol ExplainPanelHosting: AnyObject {
     var isShown: Bool { get }
     var isPinned: Bool { get set }
+    var isKeyWindow: Bool { get }
     var model: ExplainPanelModel { get }
     var onEscapeInPanel: (() -> Void)? { get set }
     var onDismissEvent: ((PanelEvent) -> Void)? { get set }
@@ -97,6 +98,7 @@ final class LiveExplainPanel: ExplainPanelHosting {
     }
 
     var isShown: Bool { prebuilt?.isShown ?? false }
+    var isKeyWindow: Bool { prebuilt?.panel.isKeyWindow == true }
 
     var isPinned: Bool {
         get { model.pinned }

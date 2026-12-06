@@ -95,12 +95,13 @@ public final class LLMUsageFeature: Feature {
         item?.isVisible = false
         item = nil
         holds = 0
-        if let model {
-            model.onPresentedChange = nil
-            model.shutdown()
-            await model.local.flush()
-        }
+        let stopped = host.model
         host.model = nil
+        if let stopped {
+            stopped.onPresentedChange = nil
+            stopped.shutdown()
+            await stopped.local.flush()
+        }
     }
 
     public func settingsView() -> AnyView {

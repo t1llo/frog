@@ -92,4 +92,43 @@ struct LifecycleTests {
 
         await harness.feature.stop()
     }
+
+    @Test func shutdownAwaitsInFlightStartRecordingAndAllPendingSessionCancels() async throws {
+        let harness = DictationHarness()
+        await harness.start()
+
+        // Create two cancelled sessions with delayed cancel() so both remain in flight concurrently.
+        let session1 = FakeRecordingSession()
+        session1.setCancelDelay(.milliseconds(60))
+        let session2 = FakeRecordingSession()
+        session2.setCancelDelay(.milliseconds(60))
+
+        harness.speech.configure { $0.nextSession = session1 }
+        harness.model.startSession()
+        try await eventually { harness.model.phase == .recording }
+        harness.model.discardSession()
+
+        harness.speech.configure { $0.nextSession = session2 }
+        harness.model.startSession()
+        try await eventually { harness.model.phase == .recording }
+        harness.model.discardSession()
+
+        // Now start a third session whose startRecording() cannot be interrupted until its delay finishes,
+        // then call stop()/shutdown() while it is still in flight.
+        let session3 = FakeRecordingSession()
+        harness.speech.configure {
+            $0.uninterruptibleStartDelay = .milliseconds(80)
+            $0.nextSession = session3
+        }
+        harness.model.startSession()
+        try await eventually { harness.model.phase == .preparing && harness.speech.startOptions.count == 3 }
+
+        await harness.feature.stop()
+
+        // By the time stop() returns, ALL three sessions must have completed cancellation and closed their mics.
+        #expect(session1.cancelCompleted == 1)
+        #expect(session2.cancelCompleted == 1)
+        #expect(session3.cancelCompleted == 1)
+        #expect(session3.isMicOpen == false)
+    }
 }

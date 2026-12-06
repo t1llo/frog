@@ -483,4 +483,68 @@ import Testing
         bar.model.choose(0, secondary: false)
         #expect(bar.model.delivery == nil)
     }
+
+    @Test func chooseByIDRunsClickedItemAfterAsyncResultsShiftIndices() async throws {
+        let bar = Harness()
+        await bar.open()
+        await bar.type("safari")
+        let safariID = "app:/Applications/Safari.app"
+        let indexBefore = try #require(bar.model.results.firstIndex { $0.id == safariID })
+        #expect(indexBefore == 0)
+        // Simulate a calculation or async hit arriving at the top and shifting Safari down.
+        bar.model.listFiles([FileHit(path: "/Users/me/Safari.txt", isFolder: false)], recent: false)
+        let targetID = "file:/Users/me/Safari.txt"
+        let fileIndexBefore = try #require(bar.model.results.firstIndex { $0.id == targetID })
+        #expect(fileIndexBefore > 0)
+        // Insert another higher-ranked file so `targetID` shifts index.
+        bar.model.listFiles([
+            FileHit(path: "/Users/me/Safari Guide.txt", isFolder: false),
+            FileHit(path: "/Users/me/Safari.txt", isFolder: false),
+        ], recent: false)
+        let fileIndexAfter = try #require(bar.model.results.firstIndex { $0.id == targetID })
+        #expect(fileIndexAfter != fileIndexBefore)
+
+        bar.model.choose(id: targetID, secondary: false)
+        await bar.model.delivery?.value
+        #expect(bar.opened == ["/Users/me/Safari.txt"])
+    }
+
+    @Test func stopCancelsAllInFlightDeliveryTasks() async {
+        let bar = Harness()
+        var continuations: [CheckedContinuation<Void, Never>] = []
+        bar.waitForReleaseHook = {
+            await withCheckedContinuation { continuations.append($0) }
+        }
+        await bar.open()
+        await bar.type("safari")
+        bar.model.choose(0, secondary: false)
+        for _ in 0..<50 where continuations.count < 1 { await Task.yield() }
+
+        bar.model.open()
+        await bar.type("notes")
+        bar.model.choose(0, secondary: false)
+        for _ in 0..<50 where continuations.count < 2 { await Task.yield() }
+        #expect(bar.model.activeDeliveryCount == 2)
+
+        bar.model.stop()
+        #expect(bar.model.activeDeliveryCount == 0)
+        #expect(bar.model.delivery == nil)
+        for continuation in continuations { continuation.resume() }
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(bar.opened.isEmpty)
+    }
+
+    @Test func backspacingToOneCharacterClearsStaleSpotlightFiles() async {
+        let bar = Harness()
+        bar.files.answer("", [FileHit(path: "/Users/me/Recent.pdf", isFolder: false)])
+        bar.files.answer("sa", [FileHit(path: "/Users/me/Safari notes.txt", isFolder: false)])
+        await bar.open()
+        await bar.type("sa")
+        #expect(bar.ids.contains("file:/Users/me/Safari notes.txt"))
+
+        await bar.type("s")
+        #expect(!bar.ids.contains("file:/Users/me/Safari notes.txt"))
+        // Recent/picked files remain available; no new Spotlight search runs at 1 char.
+        #expect(bar.files.searches == ["", "sa"])
+    }
 }

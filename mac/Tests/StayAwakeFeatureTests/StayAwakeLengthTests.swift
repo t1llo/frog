@@ -20,9 +20,10 @@ import Testing
 
     @Test func refusesWhatIsNotALength() {
         for text in ["0", "0m", "h", "m", "abc", "1x", "24:00", "12:60", "-5", "1.5h", "1m30h", "1h2h", "30m5", "1 h",
-                     "12:", ":30", "1:2:3", "until", "１２"] {
+                     "12:", ":30", "1:2:3", "until", "until 90", "until 1h", "until 1h30m", "until17:30", "until  ", "１２"] {
             #expect(StayAwakeLength(text) == nil, "\(text)")
         }
+        #expect(StayAwakeLength("until   7:05") == .until(hour: 7, minute: 5))
     }
 
     @Test func refusesMoreThanAWeekWithoutOverflowing() {

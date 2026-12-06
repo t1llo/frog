@@ -337,4 +337,34 @@ struct ModelDownloaderTests {
         #expect(show3)
         #expect(show4)
     }
+
+    @Test func ignoresOversizedPartFileInInitialProgressAndRoomCheck() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let (files, payloads) = mlxFixture()
+        let folder = ModelFolder(root: root)
+        let dir = folder.directory(mlxModel.id)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data().write(to: folder.markerURL(mlxModel.id))
+        // Pre-write an oversized .part file larger than config.json's expected size.
+        let configSize = payloads["config.json"]!.count
+        try Data(repeating: 0xAA, count: configSize + 500).write(to: dir.appendingPathComponent("config.json.part"))
+
+        let transport = FakeDownloadTransport(files: files, payloads: payloads, chunkSize: 32)
+        var downloader = ModelDownloader(transport: transport, folder: folder)
+        downloader.freeSpace = { _ in 10_000_000_000 }
+
+        let updates = Mutex<[DownloadProgress]>([])
+        try await downloader.download(mlxModel) { update in
+            updates.withLock { $0.append(update) }
+        }
+
+        let recorded = updates.withLock { $0 }
+        // Initial progress must ignore the oversized .part (bytesReceived == 0, never exceeding bytesExpected).
+        #expect(recorded.first?.bytesReceived == 0)
+        #expect(recorded.allSatisfy { $0.bytesReceived <= $0.bytesExpected })
+        #expect(folder.isInstalled(mlxModel.id))
+        #expect(folder.check(mlxModel).passed)
+    }
 }

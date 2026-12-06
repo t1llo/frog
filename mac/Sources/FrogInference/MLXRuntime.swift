@@ -26,11 +26,25 @@ actor MLXRuntime: LanguageRuntime {
         let loaded: ModelContainer
         do {
             loaded = try await LLMModelFactory.shared.loadContainer(configuration: ModelConfiguration(directory: URL(fileURLWithPath: spec.path)))
+        } catch is CancellationError {
+            MLX.Memory.clearCache()
+            throw CancellationError()
         } catch {
+            if Task.isCancelled {
+                MLX.Memory.clearCache()
+                throw CancellationError()
+            }
             throw IntelligenceError(Self.loadFailure(error, name: spec.name))
         }
-        try Task.checkCancellation()
+        if Task.isCancelled {
+            MLX.Memory.clearCache()
+            throw CancellationError()
+        }
         await Self.warmUp(loaded)
+        if Task.isCancelled {
+            MLX.Memory.clearCache()
+            throw CancellationError()
+        }
         container = loaded
         id = spec.id
         log.info("Loaded \(spec.id) in \(Int((ContinuousClock.now - started).milliseconds)) ms")
@@ -77,11 +91,15 @@ actor MLXRuntime: LanguageRuntime {
     /// Generates one token through the chat template, so the Metal kernels are compiled and the template parsed before
     /// the first request instead of during it. A failure here is left for the request to report.
     static func warmUp(_ container: ModelContainer) async {
+        guard !Task.isCancelled else { return }
         MLX.Memory.cacheLimit = bufferCache
         guard let input = try? await container.prepare(input: UserInput(prompt: .chat([.system("Reply with OK."), .user("OK")]),
                                                                         additionalContext: ["enable_thinking": false])),
+              !Task.isCancelled,
               let stream = try? await container.generate(input: input, parameters: GenerateParameters(maxTokens: 1, temperature: 0)) else { return }
-        for await _ in stream {}
+        for await _ in stream {
+            if Task.isCancelled { break }
+        }
         MLX.Memory.clearCache()
     }
 

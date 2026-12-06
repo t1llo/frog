@@ -69,6 +69,8 @@ final class FakeWindowService: WindowService, @unchecked Sendable {
     private var _stops = 0
     private var _error: WindowError?
     private var _history: [WindowID: WindowFrameHistory.Entry] = [:]
+    private var _targetWindowDelay: Duration = .zero
+    private var _stopDelay: Duration = .zero
     /// The window a nil id means.
     var focused: WindowID?
     /// Optional real `WindowMover` hook so integration tests can verify Restore history end-to-end.
@@ -91,13 +93,23 @@ final class FakeWindowService: WindowService, @unchecked Sendable {
     func setFrame(_ frame: CGRect, of id: WindowID) { lock.withLock { _frames[id] = frame } }
     func frame(of id: WindowID) -> CGRect? { lock.withLock { _frames[id] } }
     func setHistory(_ entry: WindowFrameHistory.Entry) { lock.withLock { _history[entry.window] = entry } }
+    func setTargetWindowDelay(_ delay: Duration) { lock.withLock { _targetWindowDelay = delay } }
+    func setStopDelay(_ delay: Duration) { lock.withLock { _stopDelay = delay } }
 
     func updates() -> AsyncStream<WindowListSnapshot> { AsyncStream { $0.yield(snapshot); $0.finish() } }
     func start() async { lock.withLock { _starts += 1 } }
-    func stop() async { lock.withLock { _stops += 1 } }
+    func stop() async {
+        let delay = lock.withLock { _stopDelay }
+        if delay > .zero { try? await Task.sleep(for: delay) }
+        lock.withLock { _stops += 1 }
+    }
     func refresh(ifOlderThan maxAge: Duration) async {}
     func focus(_ id: WindowID, isCurrent: @escaping @Sendable () -> Bool) async -> Bool { true }
-    func targetWindow() async -> WindowInfo? { focused.flatMap { snapshot.window($0) } }
+    func targetWindow() async -> WindowInfo? {
+        let delay = lock.withLock { _targetWindowDelay }
+        if delay > .zero { try? await Task.sleep(for: delay) }
+        return focused.flatMap { snapshot.window($0) }
+    }
 
     func perform(_ action: WindowAction, on id: WindowID?, displays: [DisplayInfo]?, options: WindowLayoutOptions,
                  from start: CGRect?) async throws(WindowError) {

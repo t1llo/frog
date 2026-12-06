@@ -167,14 +167,17 @@ public final class ClipboardFeature: Feature {
     /// Captures the app in front first, then shows the panel, so Return pastes there.
     func openPanel() {
         guard running, let panel, !panel.isShown, opening == nil else { return }
+        let generation = generation
         opening = Task { [weak self] in
             guard let self else { return }
             await Perf.measure("shortcut to clipboard history") {
                 await self.model.prepareToOpen()
-                guard !Task.isCancelled, self.running else { return }
+                guard !Task.isCancelled, self.running, self.generation == generation else { return }
                 panel.show()
             }
-            self.opening = nil
+            if self.generation == generation && !Task.isCancelled {
+                self.opening = nil
+            }
         }
     }
 

@@ -74,7 +74,7 @@ public final class ExplainFeature: Feature {
             settings: settings,
             modelManager: context.services.resolveIfPresent(ModelManager.self),
             navigation: context.services.resolveIfPresent((any AppNavigation).self),
-            panel: makePanel(),
+            panel: nil,
             pointer: pointer,
             replyLanguage: replyLanguage,
             updateInterval: updateInterval,
@@ -89,10 +89,11 @@ public final class ExplainFeature: Feature {
         running = true
 
         let activeController = controller
+        let panel = makePanel()
+        activeController.attachPanel(panel)
         context.actions.register(actions(), owner: Self.info.id)
         registerShortcut(settings.value.shortcut)
 
-        let panel = activeController.panel
         prewarming = Task { [weak panel] in
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled else { return }
@@ -115,7 +116,6 @@ public final class ExplainFeature: Feature {
         shortcutToken?.cancel(); shortcutToken = nil
         registeredCombo = nil
         _controller?.tearDown()
-        _controller = nil
         context.actions.removeAll(owner: Self.info.id)
     }
 

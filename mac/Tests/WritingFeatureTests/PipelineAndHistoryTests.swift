@@ -268,4 +268,65 @@ struct PipelineAndHistoryTests {
 
         await harness.stop()
     }
+
+    @Test func startRuleWhileBusyPreservesActiveTaskAndWorkingIndicator() async throws {
+        let harness = WritingHarness()
+        await harness.start()
+
+        harness.selection.setCapture(.success(FakeSelectionService.sample("First text.")))
+        harness.languageModel.setHandler { _ in
+            try await Task.sleep(for: .seconds(10))
+            return "Never returned"
+        }
+
+        let first = harness.feature.model.startRule(WritingRule.proofreadID)
+        try await eventually { harness.feature.model.isProcessing && harness.input.isSubscribed(to: .nextEscape) }
+
+        // Triggering a second startRule while busy must NOT overwrite activeTask or clobber the working indicator.
+        let busyTask = harness.feature.model.startRule(WritingRule.spellingID)
+        let busyOutcome = await busyTask.value
+        #expect(busyOutcome == .failed(rule: "Spelling only", message: WritingError.busy.localizedDescription))
+        #expect(harness.currentIndicator?.events == [.working("Proofread")])
+
+        // Escape must still cancel the original active run cleanly.
+        harness.input.send(.escape, to: .nextEscape)
+        let firstOutcome = await first.value
+        #expect(firstOutcome == .cancelled(rule: "Proofread"))
+        #expect(!harness.feature.model.isProcessing)
+
+        await harness.stop()
+    }
+
+    @Test func subsequentFailureClearsStaleLastResultAndHistoryUsesCategorySQL() async throws {
+        let harness = WritingHarness()
+        await harness.start()
+
+        // 1. Run 1 succeeds -> sets lastResult.
+        harness.selection.setCapture(.success(FakeSelectionService.sample("Original.")))
+        harness.languageModel.setResult(.success("Rewritten once."))
+        let first = await harness.feature.model.runRule(WritingRule.proofreadID)
+        #expect(first == .done(rule: "Proofread", summary: "2 words changed"))
+        #expect(harness.feature.model.lastResult == "Rewritten once.")
+
+        // 2. Run 2 fails at capture -> must clear stale lastResult so failure banner doesn't offer old text.
+        harness.selection.setCapture(.failure(.secureField))
+        let second = await harness.feature.model.runRule(WritingRule.proofreadID)
+        #expect(second.isFailure)
+        #expect(harness.feature.model.lastResult == nil)
+
+        // 3. Category SQL queries find "text" runs even behind >100 "audio" runs and clear only "text".
+        let store = try await harness.storage.runHistory()
+        for i in 0..<120 {
+            try await store.save(RunRecord(category: "audio", action: "Dictation", input: "0:01", output: "spoken \(i)"))
+        }
+        await harness.feature.model.refreshHistory()
+        #expect(harness.feature.model.history.count == 1)
+        #expect(harness.feature.model.history[0].output == "Rewritten once.")
+
+        await harness.feature.model.clearHistory()
+        #expect(try await store.latest(category: "text", limit: 10).isEmpty)
+        #expect(try await store.latest(category: "audio", limit: 200).count == 120)
+
+        await harness.stop()
+    }
 }

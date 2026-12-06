@@ -214,11 +214,19 @@ public final class MenuBarOrganizer {
         isExpanded = true
         isEditingArrangement = editing
         let env = environment()
-        if !editing, let problem = arrangementIssue(env) {
-            isEditingArrangement = true
-            issue = problem
-        } else { issue = nil }
-        applyLengths(env)
+        let judged = (!items.isVisible(.toggle) || geometryAvailable) && now() >= layoutSettlesAt
+        if !editing {
+            if judged, let problem = arrangementIssue(env) {
+                isEditingArrangement = true
+                issue = problem
+            } else {
+                issue = nil
+                if !judged { validationDue = true }
+            }
+        } else {
+            issue = nil
+        }
+        applyLengths(env, allowPermanentCollapse: editing || judged)
         resetDeadline()
         scheduleTicks()
     }
@@ -321,7 +329,10 @@ public final class MenuBarOrganizer {
     }
 
     private var geometryAvailable: Bool {
-        installed.allSatisfy { role in
+        // While collapsed, the inflated single divider can push the permanent divider off-screen, where macOS may
+        // report no frame for it. Only the arrow and single divider are required to judge a collapsed bar.
+        let required: Set<HelperItem> = isExpanded ? installed : installed.intersection([.toggle, .divider])
+        return required.allSatisfy { role in
             guard let frame = items.frame(of: role) else { return false }
             return frame.width > 0 && frame.height > 0
         }
@@ -344,7 +355,7 @@ public final class MenuBarOrganizer {
         guard divider.maxX <= arrow.minX + 1, abs(divider.midY - arrow.midY) < 4 else {
             return "Command-drag Frog's divider to the left of its arrow. Frog keeps everything shown until the arrow is safely on the right."
         }
-        if settings.alwaysHiddenSection {
+        if settings.alwaysHiddenSection && isExpanded {
             guard let permanent = items.frame(of: .permanentDivider), permanent.width > 0,
                   permanent.maxX <= divider.minX + 1, abs(permanent.midY - divider.midY) < 4 else {
                 return "Command-drag the double divider to the left of the single divider. Frog keeps everything shown until it is there."

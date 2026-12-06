@@ -8,13 +8,13 @@ public enum InferenceError: Error, Equatable, Sendable, LocalizedError {
     /// The service could not be reached, crashed, or was interrupted. The next call reconnects.
     case connectionFailed(String)
     /// The service answered with an error.
-    case service(String)
+    case service(String, transient: Bool = false)
 
     public var errorDescription: String? {
         switch self {
         case .timedOut: "FrogInference stopped answering. Try again; it restarts on its own."
         case .connectionFailed: "FrogInference stopped. Try again; it restarts on its own."
-        case .service(let message): message
+        case .service(let message, _): message
         }
     }
 
@@ -22,7 +22,7 @@ public enum InferenceError: Error, Equatable, Sendable, LocalizedError {
     var userFacing: IntelligenceError {
         switch self {
         case .timedOut, .connectionFailed: IntelligenceError(errorDescription ?? "", transient: true)
-        case .service(let message): IntelligenceError(message)
+        case .service(let message, let transient): IntelligenceError(message, transient: transient)
         }
     }
 }
@@ -47,6 +47,7 @@ public actor InferenceClient {
     private let connect: Connect
     private let timeout: Duration
     private var transport: (any InferenceTransport)?
+    private var inFlight = 0
     private let log = Log(category: "inference")
     /// How many connections this client has made; tests read it to see reconnects.
     public private(set) var connections = 0
@@ -88,7 +89,8 @@ public actor InferenceClient {
     /// Unloads the models of `kinds` (every model when nil) and returns the ids still loaded.
     @discardableResult
     public func unload(_ kinds: [ModelSpec.Kind]? = nil, timeout: Duration? = nil) async throws -> [String] {
-        try await call(InferenceRequest(.unload, kinds: kinds), timeout: timeout ?? self.timeout, retry: true).loaded ?? []
+        let effectiveTimeout = timeout ?? max(self.timeout, .seconds(60))
+        return try await call(InferenceRequest(.unload, kinds: kinds), timeout: effectiveTimeout, retry: true).loaded ?? []
     }
 
     /// Transcribes 16 kHz mono samples, loading the model first when needed. Safe to repeat, so a crashed service is
@@ -152,22 +154,47 @@ public actor InferenceClient {
 
     private func attempt(_ request: InferenceRequest, timeout: Duration) async throws -> InferenceReply {
         let transport = try current()
+        inFlight += 1
         let reply: InferenceReply
         do {
             reply = try await withTimeout(timeout) { try await transport.send(request) }
+            inFlight -= 1
         } catch InferenceError.timedOut {
+            inFlight -= 1
             log.error("Inference \(request.command.rawValue) timed out after \(Int(timeout.milliseconds)) ms")
-            drop(transport)
+            if inFlight == 0 {
+                if request.command == .ping {
+                    drop(transport)
+                } else {
+                    await dropIfUnresponsive(transport)
+                }
+            }
             throw InferenceError.timedOut
         } catch let error as CancellationError {
+            inFlight -= 1
             throw error
         } catch {
+            inFlight -= 1
             drop(transport)
             if let error = error as? InferenceError { throw error }
             throw InferenceError.connectionFailed(String(describing: error))
         }
-        if let message = reply.error { throw InferenceError.service(message) }
+        if let message = reply.error { throw InferenceError.service(message, transient: reply.transient ?? false) }
         return reply
+    }
+
+    private func dropIfUnresponsive(_ candidate: any InferenceTransport) async {
+        guard transport === candidate else { return }
+        let probeTimeout = min(timeout, .seconds(2))
+        do {
+            _ = try await withTimeout(probeTimeout) { try await candidate.send(.ping) }
+        } catch is CancellationError {
+            return
+        } catch {
+            if inFlight == 0 {
+                drop(candidate)
+            }
+        }
     }
 
     private func current() throws -> any InferenceTransport {

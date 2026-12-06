@@ -23,6 +23,7 @@ import Testing
             let feature = WindowSwitcherFeature(context: context)
             let presenter = presenter
             feature.makePresenter = { _ in presenter }
+            feature.areModifiersDown = { _ in true }
             feature.observesWorkspace = false
             return feature
         }
@@ -116,7 +117,32 @@ import Testing
         let feature = rig.feature()
         _ = feature.settingsView()
         await feature.start()
+        #expect(feature.controller?.model === feature.model)
         _ = feature.settingsView()
         await feature.stop()
+    }
+
+    @Test func overlappingStopAndStartSerializesWithoutWipingNewStart() async {
+        let rig = Rig()
+        rig.windows.set(stopDelay: .milliseconds(40))
+        let feature = rig.feature()
+        await feature.start()
+        await until { rig.windows.starts == 1 }
+
+        let stopping = Task { await feature.stop() }
+        await Task.yield()
+        let starting = Task { await feature.start() }
+        await stopping.value
+        await starting.value
+
+        #expect(feature.controller != nil)
+        #expect(rig.input.isSubscribed(to: .switcher(keyCode: 48, modifiers: .command)))
+        await until { rig.windows.starts == 2 && rig.windows.stops == 1 }
+        #expect(rig.windows.starts == 2)
+        #expect(rig.windows.stops == 1)
+
+        await feature.stop()
+        #expect(rig.windows.stops == 2)
+        #expect(feature.controller == nil)
     }
 }

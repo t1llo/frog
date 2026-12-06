@@ -89,8 +89,10 @@ public final class WritingFeature: Feature {
         }
         bubblePanel.onDismiss = { [weak self] in
             self?.clearBubbleEscape()
+            self?.model.currentBubbleSelection = nil
         }
-        bubblePanel.onEditRules = { [context] in
+        bubblePanel.onEditRules = { [weak self, context] in
+            self?.dismissBubble()
             context.showOwnPage()
         }
         indicatorPanel.onShowDetails = { [context] in
@@ -135,7 +137,7 @@ public final class WritingFeature: Feature {
 
         appliedRules = nil
         appliedBubble = nil
-        model.detach()
+        await model.detach()
     }
 
     public func settingsView() -> AnyView {

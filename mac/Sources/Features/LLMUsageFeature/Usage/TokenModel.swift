@@ -97,6 +97,9 @@ final class TokenModel {
     @ObservationIgnored private let live: CodexLiveIO?
     /// The time the charts end at. A test moves it to see them roll over.
     @ObservationIgnored private let clock: @Sendable () -> Date
+    /// The real clock for scan/live polling schedules; injectable in tests.
+    @ObservationIgnored private let scheduleClock: @Sendable () -> Date
+    @ObservationIgnored private let scanSliceDuration: TimeInterval
     @ObservationIgnored private var log: (any UsageLogDatabase)?
     @ObservationIgnored private var scanners: Scanners?
     @ObservationIgnored private var claudeDirectory: URL
@@ -106,7 +109,7 @@ final class TokenModel {
     @ObservationIgnored private var lifecycle = 0
     @ObservationIgnored private var ticker: Task<Void, Never>?
     @ObservationIgnored private(set) var scanTask: Task<Void, Never>?
-    @ObservationIgnored private var liveTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var liveTask: Task<Void, Never>?
     @ObservationIgnored private(set) var aggregationTask: Task<Void, Never>?
     @ObservationIgnored private var scanning = false
     @ObservationIgnored private var pendingScan = false
@@ -117,7 +120,7 @@ final class TokenModel {
     @ObservationIgnored private var summarizedBuckets: [Date?]?
     @ObservationIgnored private var liveSchedule = LiveFetchSchedule()
     @ObservationIgnored private var fetchingLive = false
-    @ObservationIgnored private var nextHistoryAt = Date.distantPast
+    @ObservationIgnored private var historySchedule = HistoryFetchSchedule()
     @ObservationIgnored private var shown = false
 
     /// How long one scan reads Claude Code's transcripts before what it found is shown.
@@ -134,13 +137,17 @@ final class TokenModel {
 
     init(openLog: @escaping @Sendable () async throws -> any UsageLogDatabase, folders: UsageLogFolders,
          claudeDirectory: URL, scanPersistence: any ScanStatePersistence, live: CodexLiveIO?,
-         clock: @escaping @Sendable () -> Date = { UsageClock.now }) {
+         clock: @escaping @Sendable () -> Date = { UsageClock.now },
+         scheduleClock: @escaping @Sendable () -> Date = { Date() },
+         scanSlice: TimeInterval = TokenModel.scanSlice) {
         self.openLog = openLog
         self.folders = folders
         self.claudeDirectory = claudeDirectory
         self.scanPersistence = scanPersistence
         self.live = live
         self.clock = clock
+        self.scheduleClock = scheduleClock
+        self.scanSliceDuration = scanSlice
         claudeRoots = folders.claudeRoots(configured: claudeDirectory, accountFolders: [])
     }
 
@@ -215,9 +222,9 @@ final class TokenModel {
         guard active else { return }
         if live != nil { fetchLive() }
         if scanning { pendingScan = pendingScan || forceLocal; return }
-        guard forceLocal || Date() >= nextScanAt else { return }
+        guard forceLocal || scheduleClock() >= nextScanAt else { return }
         scanning = true
-        nextScanAt = Date().addingTimeInterval(Self.scanInterval)
+        nextScanAt = scheduleClock().addingTimeInterval(Self.scanInterval)
         let generation = lifecycle, roots = claudeRoots, statsDirectory = claudeDirectory
         scanTask = Task(priority: workPriority) { [weak self] in
             guard let self else { return }
@@ -245,13 +252,13 @@ final class TokenModel {
         var complete = false
         // Claude Code's calls are summed slice by slice as they are read: today's first, the rest of the month after.
         while !complete {
-            let slice = await scanners.claude.scan(roots: roots, until: Date().addingTimeInterval(Self.scanSlice))
+            let slice = await scanners.claude.scan(roots: roots, until: Date().addingTimeInterval(scanSliceDuration))
             guard current(generation) else { return }
             complete = slice.complete
             if !slice.records.isEmpty { changed = true; aggregate() }
             if readingOlder == complete { readingOlder = !complete }
-            if !complete, slice.records.isEmpty, !Task.isCancelled {
-                // A slice that read nothing new and stopped early: the database or the disk is in trouble. Try later.
+            if slice.failed {
+                // Writing to the usage log failed; stop this pass and try again on the next one.
                 break
             }
         }
@@ -296,7 +303,7 @@ final class TokenModel {
         } catch {
             guard generation == lifecycle else { return nil }
             storageError = "The usage log could not be opened."
-            nextScanAt = Date().addingTimeInterval(Self.scanInterval)
+            nextScanAt = scheduleClock().addingTimeInterval(Self.scanInterval)
             return nil
         }
     }
@@ -305,7 +312,8 @@ final class TokenModel {
 
     /// Every two minutes at most, doubling up to ten after a 429 or 5xx until an answer comes.
     private func fetchLive() {
-        guard let live, !fetchingLive, liveSchedule.begin(at: Date()) else { return }
+        let now = scheduleClock()
+        guard let live, !fetchingLive, liveSchedule.begin(at: now) else { return }
         fetchingLive = true
         checkingLive = true
         let generation = lifecycle, readAuth = live.readAuth, http = live.http
@@ -321,31 +329,53 @@ final class TokenModel {
                     liveError = liveLimits == nil ? nil : "ChatGPT login unavailable"
                     return
                 }
-                let wantsHistory = Date() >= nextHistoryAt
+                let wantsHistory = historySchedule.isDue(at: scheduleClock())
                 // Limits first; the optional history must not delay their display.
-                async let history: PlanHistory? = wantsHistory ? try? fetchPlanHistory(auth, http: http) : nil
-                async let account: AccountActivity?? = wantsHistory ? try? fetchAccountActivity(auth, http: http) : nil
+                async let historyResult: Result<PlanHistory, any Error>? = wantsHistory ? {
+                    do { return .success(try await fetchPlanHistory(auth, http: http)) }
+                    catch { return .failure(error) }
+                }() : nil
+                async let accountResult: Result<AccountActivity?, any Error>? = wantsHistory ? {
+                    do { return .success(try await fetchAccountActivity(auth, http: http)) }
+                    catch { return .failure(error) }
+                }() : nil
                 let fresh = try await fetchCodexLimits(auth, http: http)
                 guard current(generation) else { return }
                 liveSchedule.succeeded()
                 if let credits = fresh.credits { liveCredits = credits }
                 if fresh.hasData { liveLimits = fresh }
                 liveError = fresh.hasData ? nil : "no limits or credits for this account"
-                // Both are aggregated daily on the server, so every ten minutes is plenty.
+                // Both are aggregated daily on the server, so every ten minutes is plenty; failures back off.
                 if wantsHistory {
-                    let (h, a) = await (history, account)
+                    let (hResult, aResult) = await (historyResult, accountResult)
                     guard current(generation) else { return }
-                    if let h { planHistory = h.periods.isEmpty ? nil : h }
-                    if let a, let a {
-                        activity = a
-                        aggregate()
+                    var errors: [any Error] = []
+                    var succeeded = false
+                    switch hResult {
+                    case .success(let h):
+                        succeeded = true
+                        planHistory = h.periods.isEmpty ? nil : h
+                    case .failure(let error):
+                        errors.append(error)
+                    case nil: break
                     }
-                    if h != nil || a != nil { nextHistoryAt = Date().addingTimeInterval(600) }
+                    switch aResult {
+                    case .success(let a):
+                        succeeded = true
+                        if let a {
+                            activity = a
+                            aggregate()
+                        }
+                    case .failure(let error):
+                        errors.append(error)
+                    case nil: break
+                    }
+                    historySchedule.record(succeeded: succeeded, errors: errors, at: scheduleClock())
                 }
             } catch {
                 guard current(generation) else { return }
                 liveError = error.localizedDescription
-                liveSchedule.failed(error, at: Date())
+                liveSchedule.failed(error, at: scheduleClock())
             }
         }
     }

@@ -324,4 +324,35 @@ final class SnapDragSessionTests: XCTestCase {
                                          macOS: MacWindowManagerSettings.allOff(edgeTiling: true, optionAccelerator: true), optionDown: false),
                        [.highlight(.rightThird), .showPreview(zone(.rightThird))])
     }
+
+    func testDragToTopEdgeConfirmsWhileClampedAtMenuBarAndPreservesRestoreFrame() {
+        // Window starts below the menu bar (y = 60); dragged upward into the top edge so macOS clamps frame.minY to 25.
+        let start = CGRect(x: 300, y: 60, width: 800, height: 600)
+        let down = CGPoint(x: 400, y: 70)
+        var drag = SnapDragSession(window: start, pointer: down, time: 0, lastMove: nil, sizeBeforeMove: nil,
+                                   restoreOnDrag: false, edgesPaused: false, mouseDown: down)
+        let clampedFrame = CGRect(x: 320, y: 25, width: 800, height: 600)
+        let effects = drag.move(to: CGPoint(x: 420, y: 2), time: 0.1, windowFrame: clampedFrame, displays: [laptop])
+        XCTAssertEqual(effects, [.confirmDrag, .showPreview(zone(.maximize))])
+        XCTAssertEqual(drag.end(at: CGPoint(x: 420, y: 2), time: 0.2, displays: [laptop]), zone(.maximize))
+        XCTAssertEqual(drag.frameBeforeDrag, start, "Unclamped grab.y must be preserved so Restore returns to y=60")
+
+        // Window already flush against the menu bar (y = 25), dragged up-right into the top edge: dy == 0, dx == 20.
+        let topStart = CGRect(x: 300, y: 25, width: 800, height: 600)
+        let topDown = CGPoint(x: 400, y: 35)
+        var topDrag = SnapDragSession(window: topStart, pointer: topDown, time: 0, lastMove: nil, sizeBeforeMove: nil,
+                                      restoreOnDrag: false, edgesPaused: false, mouseDown: topDown)
+        let topMoved = CGRect(x: 320, y: 25, width: 800, height: 600)
+        let topEffects = topDrag.move(to: CGPoint(x: 420, y: 1), time: 0.1, windowFrame: topMoved, displays: [laptop])
+        XCTAssertEqual(topEffects, [.confirmDrag, .showPreview(zone(.maximize))])
+        XCTAssertEqual(topDrag.frameBeforeDrag, topStart)
+
+        // Straight-up throw to the top edge (dx == 0, dy == -35) confirms and snaps on release.
+        var throwDrag = SnapDragSession(window: start, pointer: down, time: 0, lastMove: nil, sizeBeforeMove: nil,
+                                        restoreOnDrag: false, edgesPaused: false, mouseDown: down)
+        let release = throwDrag.release(at: CGPoint(x: 400, y: 1), time: 0.1,
+                                        windowFrame: CGRect(x: 300, y: 25, width: 800, height: 600), displays: [laptop])
+        XCTAssertEqual(release, .snap(zone(.maximize)))
+        XCTAssertEqual(throwDrag.frameBeforeDrag, start)
+    }
 }

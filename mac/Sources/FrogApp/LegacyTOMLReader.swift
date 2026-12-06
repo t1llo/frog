@@ -103,9 +103,6 @@ struct LegacyTOMLReader {
                 } else {
                     try parsePair()
                 }
-                skipHorizontalSpace()
-                if peek == UInt8(ascii: "#") { skipComment() }
-                guard atLineEnd else { throw ParseError.syntax }
                 consumeNewline()
             } catch {
                 // Resilient: discard only the damaged line and keep parsing subsequent lines.
@@ -129,6 +126,9 @@ struct LegacyTOMLReader {
         if isArrayTable {
             guard peek == UInt8(ascii: "]") else { throw ParseError.syntax }
             index += 1
+        }
+        try consumeLineRemainder()
+        if isArrayTable {
             Self.appendTable(at: path, into: &root)
         } else {
             Self.ensureTable(at: path, into: &root)
@@ -145,7 +145,14 @@ struct LegacyTOMLReader {
         skipHorizontalSpace()
         guard !atLineEnd, peek != UInt8(ascii: "#") else { throw ParseError.syntax }
         let value = try parseValue()
+        try consumeLineRemainder()
         Self.insert(value: value, at: currentTable + keyPath, into: &root)
+    }
+
+    private mutating func consumeLineRemainder() throws {
+        skipHorizontalSpace()
+        if peek == UInt8(ascii: "#") { skipComment() }
+        guard atLineEnd else { throw ParseError.syntax }
     }
 
     private mutating func parseKeyPath() throws -> [String] {

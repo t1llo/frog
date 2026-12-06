@@ -9,7 +9,7 @@ import Synchronization
 /// reads on the shortcut path is in memory: the window list is `WindowService.snapshot`.
 @MainActor
 final class WindowSwitcherController {
-    let model = SwitcherModel()
+    let model: SwitcherModel
     private(set) var session = SwitcherSession()
     private let windows: any WindowService
     private let input: any InputService
@@ -23,6 +23,7 @@ final class WindowSwitcherController {
     private(set) var subscribedChord: KeyCombo?
     private var updates: Task<Void, Never>?
     private var showTimer: Task<Void, Never>?
+    private var heldWatchdog: Task<Void, Never>?
     private var observers: [(NotificationCenter, any NSObjectProtocol)] = []
     private var pointer = SwitcherPointer()
 
@@ -39,10 +40,14 @@ final class WindowSwitcherController {
     var pointerLocation: @MainActor () -> CGPoint = { NSEvent.mouseLocation }
     var now: @MainActor () -> ContinuousClock.Instant = { .now }
     var keyText: @MainActor (UInt16) -> String? = { KeyboardLayoutText.text(forKeyCode: $0) }
+    var areModifiersDown: @MainActor (KeyCombo.Modifiers) -> Bool = WindowSwitcherController.modifiersPhysicallyDown
+    var heldWatchdogInterval: Duration = .milliseconds(150)
     var observesWorkspace = true
 
-    init(windows: any WindowService, input: any InputService, icons: AppIconCache = AppIconCache(pointSize: 28),
+    init(model: SwitcherModel = SwitcherModel(), windows: any WindowService, input: any InputService,
+         icons: AppIconCache = AppIconCache(pointSize: 28),
          makePresenter: @escaping @MainActor (SwitcherModel) -> any SwitcherPresenter) {
+        self.model = model
         self.windows = windows
         self.input = input
         self.icons = icons
@@ -77,6 +82,8 @@ final class WindowSwitcherController {
     }
 
     func stop() {
+        if session.mode == .held { input.endSwitcherSession() }
+        heldWatchdog?.cancel(); heldWatchdog = nil
         run(session.cancel())
         gesture?.cancel(); gesture = nil; subscribedChord = nil
         updates?.cancel(); updates = nil
@@ -107,7 +114,11 @@ final class WindowSwitcherController {
         gesture?.cancel(); gesture = nil; subscribedChord = nil
         guard let chord = settings.shortcut, WindowSwitcherSettings.isUsableChord(chord) else { return }
         // A session closes before its chord changes; its events would otherwise go nowhere.
-        if session.mode == .held { run(session.cancel()) }
+        if session.mode == .held {
+            heldWatchdog?.cancel(); heldWatchdog = nil
+            input.endSwitcherSession()
+            run(session.cancel())
+        }
         gesture = input.subscribe(.switcher(keyCode: chord.keyCode, modifiers: chord.modifiers),
                                   for: WindowSwitcherFeature.switchAction) { [weak self] event in
             self?.handle(event)
@@ -138,10 +149,12 @@ final class WindowSwitcherController {
             keyMoved()
         case .commit:
             guard session.mode == .held else { return }
-            commit()
+            heldWatchdog?.cancel(); heldWatchdog = nil
+            run(session.commit(now: now()))
         case .cancel:
             guard session.mode == .held else { return }
-            cancel()
+            heldWatchdog?.cancel(); heldWatchdog = nil
+            run(session.cancel())
         }
     }
 
@@ -156,6 +169,8 @@ final class WindowSwitcherController {
 
     private func begin(_ mode: SwitcherSession.Mode, backwards: Bool) {
         Perf.measureSync("window switcher open") {
+            if session.mode == .held, mode != .held { input.endSwitcherSession() }
+            heldWatchdog?.cancel(); heldWatchdog = nil
             // A new session retires a switch still on its way: the next choice knows better.
             gate.invalidate()
             activation?.cancel(); activation = nil; activationPID = nil
@@ -163,6 +178,7 @@ final class WindowSwitcherController {
             if let list { requestIcons(list.windows) }
             model.set(\.selectionFromPointer, false)
             run(session.begin(mode, backwards: backwards, list: list, showDelay: settings.showDelay))
+            if session.mode == .held { startHeldWatchdog() }
         }
     }
 
@@ -191,16 +207,40 @@ final class WindowSwitcherController {
         sync()
     }
 
-    private func choose(_ id: WindowID) { run(session.choose(id, now: now())) }
+    private func choose(_ id: WindowID) {
+        let wasHeld = session.mode == .held
+        let commands = session.choose(id, now: now())
+        if wasHeld, !commands.isEmpty {
+            heldWatchdog?.cancel(); heldWatchdog = nil
+            input.endSwitcherSession()
+        }
+        run(commands)
+    }
 
-    func commit() { run(session.commit(now: now())) }
+    func commit() {
+        let wasHeld = session.mode == .held
+        let commands = session.commit(now: now())
+        if wasHeld, !commands.isEmpty {
+            heldWatchdog?.cancel(); heldWatchdog = nil
+            input.endSwitcherSession()
+        }
+        run(commands)
+    }
 
-    func cancel() { run(session.cancel()) }
+    func cancel() {
+        let wasHeld = session.mode == .held
+        let commands = session.cancel()
+        if wasHeld {
+            heldWatchdog?.cancel(); heldWatchdog = nil
+            input.endSwitcherSession()
+        }
+        run(commands)
+    }
 
     /// The panel closed on its own (Escape in the field, or another window took the keyboard).
     private func panelClosed() {
         guard session.isOpen else { return }
-        run(session.cancel())
+        cancel()
     }
 
     // MARK: Commands
@@ -222,11 +262,20 @@ final class WindowSwitcherController {
                     self.run(self.session.panelDue(token))
                 }
             case .showPanel:
+                if session.mode == .held, let modifiers = subscribedChord?.modifiers, !areModifiersDown(modifiers) {
+                    heldWatchdog?.cancel(); heldWatchdog = nil
+                    input.endSwitcherSession()
+                    run(session.commit(now: now()))
+                    return
+                }
                 sync()
                 pointer.rest(at: pointerLocation(), now: now())
                 presenter?.show(takingKeyboard: session.mode == .list)
             case .hidePanel:
                 showTimer?.cancel(); showTimer = nil
+                if !session.isOpen || session.releasedAt != nil {
+                    heldWatchdog?.cancel(); heldWatchdog = nil
+                }
                 presenter?.hide()
             case .focus(let window):
                 focus(window)
@@ -319,7 +368,44 @@ final class WindowSwitcherController {
             gate.invalidate()
             activation?.cancel(); activation = nil; activationPID = nil
         }
-        if session.mode == .held { run(session.cancel()) }
+        if session.mode == .held { cancel() }
+    }
+
+    /// Watches the physical modifier keys while a held session is open, so an off-tap release never leaves the panel stuck.
+    private func startHeldWatchdog() {
+        heldWatchdog?.cancel()
+        guard session.mode == .held, let modifiers = subscribedChord?.modifiers, !modifiers.isEmpty else {
+            heldWatchdog = nil
+            return
+        }
+        let interval = heldWatchdogInterval
+        heldWatchdog = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: interval) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                guard self.session.mode == .held, self.session.releasedAt == nil else {
+                    self.heldWatchdog = nil
+                    return
+                }
+                if !self.areModifiersDown(modifiers) {
+                    self.heldWatchdog = nil
+                    self.input.endSwitcherSession()
+                    self.run(self.session.commit(now: self.now()))
+                    return
+                }
+            }
+        }
+    }
+
+    static func modifiersPhysicallyDown(_ modifiers: KeyCombo.Modifiers) -> Bool {
+        guard !modifiers.isEmpty else { return false }
+        let flags = CGEventSource.flagsState(.combinedSessionState)
+        if modifiers.contains(.command), !flags.contains(.maskCommand) { return false }
+        if modifiers.contains(.option), !flags.contains(.maskAlternate) { return false }
+        if modifiers.contains(.control), !flags.contains(.maskControl) { return false }
+        if modifiers.contains(.shift), !flags.contains(.maskShift) { return false }
+        if modifiers.contains(.function), !flags.contains(.maskSecondaryFn) { return false }
+        return true
     }
 
     private func observeWorkspace() {

@@ -238,8 +238,9 @@ import Testing
         let time = Int64(Date().timeIntervalSince1970 * 1000)
         #expect(sqlite3_exec(db, "INSERT INTO message VALUES (\(time), '{incomplete');", nil, nil, nil) == SQLITE_OK)
         let json = try JSONSerialization.data(withJSONObject: ["role": "assistant", "providerID": "anthropic",
-                                                               "modelID": "claude-sonnet-4-6", "tokens": ["input": 5, "output": 10, "reasoning": 2,
-                                                                                                          "cache": ["read": 30, "write": 4]]])
+                                                               "modelID": "claude-sonnet-4-6", "time": ["completed": time + 1],
+                                                               "tokens": ["input": 5, "output": 10, "reasoning": 2,
+                                                                          "cache": ["read": 30, "write": 4]]])
         let sql = "INSERT INTO message VALUES (\(time), '\(String(decoding: json, as: UTF8.self))');"
         #expect(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
         let scan = await OpenCodeReader(root: root, sink: UsageRecordCollector(), persistence: ScanStateMemory()).scan()
@@ -429,11 +430,12 @@ import Testing
         sql("CREATE TABLE message (time_created INTEGER, data TEXT);")
         sql("CREATE TABLE session_message (id TEXT, type TEXT, time_created INTEGER, data TEXT);")
         let time = Int64(Date().timeIntervalSince1970 * 1000)
-        sql("INSERT INTO message VALUES (\(time - 1000), '{\"role\":\"assistant\",\"providerID\":\"openai\",\"modelID\":\"gpt-5.1\",\"tokens\":{\"input\":10}}');")
+        sql("INSERT INTO message VALUES (\(time - 1000), '{\"role\":\"assistant\",\"providerID\":\"openai\",\"modelID\":\"gpt-5.1\",\"time\":{\"completed\":\(time - 999)},\"tokens\":{\"input\":10}}');")
         let v2Data = "{\"model\":{\"providerID\":\"openai\",\"id\":\"gpt-5.1\"},\"time\":{\"created\":\(time),\"completed\":\(time+1)},\"tokens\":{\"input\":100,\"output\":20,\"reasoning\":30,\"cache\":{\"read\":40,\"write\":5}}}"
         sql("INSERT INTO session_message VALUES ('original', 'assistant', \(time), '\(v2Data)'), ('fork-copy', 'assistant', \(time), '\(v2Data)'), ('user', 'user', \(time), '\(v2Data)');")
 
-        let reader = OpenCodeReader(root: root, sink: UsageRecordCollector(), persistence: ScanStateMemory())
+        let sink = UsageRecordCollector()
+        let reader = OpenCodeReader(root: root, sink: sink, persistence: ScanStateMemory())
         let first = await reader.scan()
         #expect(first.warning == nil)
         #expect(first.records.count == 2)
@@ -443,19 +445,103 @@ import Testing
         sql("UPDATE session_message SET data=json_set(data,'$.tokens.input',120) WHERE id IN ('original','fork-copy');")
         let updated = await reader.scan()
         #expect(updated.records.values.reduce(0) { $0 + $1.input } == 130)
+        #expect(await sink.records.count == 2, "Updating a completed message overwrites in place instead of double-counting")
 
         // Closing and removing WAL/SHM simulates OpenCode quitting cleanly.
         sqlite3_close(db); db = nil
         for suffix in ["-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) }
-        let afterQuit = await OpenCodeReader(root: root, sink: UsageRecordCollector(), persistence: ScanStateMemory()).scan()
+        let stampsBefore = OpenCodeReader.stamps(url)
+        let quitReader = OpenCodeReader(root: root, sink: UsageRecordCollector(), persistence: ScanStateMemory())
+        let afterQuit = await quitReader.scan()
         #expect(afterQuit.warning == nil)
         #expect(afterQuit.records.values.reduce(0) { $0 + $1.input } == 130)
+        #expect(!FileManager.default.fileExists(atPath: url.path + "-wal"), "Immutable read must not recreate -wal")
+        #expect(!FileManager.default.fileExists(atPath: url.path + "-shm"), "Immutable read must not recreate -shm")
+        #expect(OpenCodeReader.stamps(url) == stampsBefore, "Immutable read must not mutate the database file")
+        let cachedAfterQuit = await quitReader.scan()
+        #expect(cachedAfterQuit.records.isEmpty, "Unchanged stamps allow stamp caching after OpenCode quits")
+    }
 
-        #expect(OpenCodeReader.Outcome.failed(SQLITE_CANTOPEN).needsReadWrite)
-        #expect(OpenCodeReader.Outcome.failed(SQLITE_READONLY).needsReadWrite)
-        #expect(OpenCodeReader.Outcome.failed(SQLITE_READONLY | 1 << 8).needsReadWrite)
-        #expect(!OpenCodeReader.Outcome.failed(SQLITE_BUSY).needsReadWrite)
-        #expect(!OpenCodeReader.Outcome.noUsageTables.needsReadWrite)
+    @Test func openCodeSkipsInProgressMessagesAndNeverDoubleCountsOnCompletion() async throws {
+        let root = try fixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("opencode.db")
+        var db: OpaquePointer?
+        #expect(sqlite3_open(url.path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        func sql(_ statement: String) { #expect(sqlite3_exec(db, statement, nil, nil, nil) == SQLITE_OK) }
+        sql("PRAGMA journal_mode=WAL;")
+        sql("CREATE TABLE session_message (id TEXT, type TEXT, time_created INTEGER, data TEXT);")
+        let time = Int64(Date().timeIntervalSince1970 * 1000)
+
+        // Pass 1: streaming assistant message with partial tokens and no time.completed yet.
+        let streaming = "{\"model\":{\"providerID\":\"openai\",\"id\":\"gpt-5.1\"},\"time\":{\"created\":\(time)},\"tokens\":{\"input\":100,\"output\":12,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+        sql("INSERT INTO session_message VALUES ('m1', 'assistant', \(time), '\(streaming)');")
+
+        let sink = UsageRecordCollector()
+        let reader = OpenCodeReader(root: root, sink: sink, persistence: ScanStateMemory())
+        let pass1 = await reader.scan()
+        #expect(pass1.records.isEmpty, "In-progress message without time.completed must not be ingested")
+        #expect(await sink.records.isEmpty)
+
+        // Pass 2: message finishes with time.completed and final tokens.
+        let completed = "{\"model\":{\"providerID\":\"openai\",\"id\":\"gpt-5.1\"},\"time\":{\"created\":\(time),\"completed\":\(time + 500)},\"tokens\":{\"input\":100,\"output\":80,\"reasoning\":20,\"cache\":{\"read\":40,\"write\":5}}}"
+        sql("UPDATE session_message SET data = '\(completed)' WHERE id = 'm1';")
+        let pass2 = await reader.scan()
+        #expect(pass2.records.count == 1)
+        let stored = Array(await sink.tokenRecords.values)
+        #expect(stored.count == 1)
+        #expect(stored.first?.input == 100)
+        #expect(stored.first?.output == 100)
+    }
+
+    @Test func codexMultiPassFallbackToResponseRecordNeverDoubleCounts() async throws {
+        let root = try fixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("rollout.jsonl")
+        let now = Date()
+        func line(_ offset: TimeInterval, _ type: String, _ payload: [String: Any]) throws -> Data {
+            try jsonLine(["timestamp": iso(now.addingTimeInterval(offset)), "type": type, "payload": payload])
+        }
+        let turn1 = ["input_tokens": 100, "cached_input_tokens": 80, "output_tokens": 10, "reasoning_output_tokens": 6, "total_tokens": 110]
+        let turn2 = ["input_tokens": 200, "cached_input_tokens": 150, "output_tokens": 30, "reasoning_output_tokens": 5, "total_tokens": 230]
+        let totalAfterTurn2 = ["input_tokens": 300, "cached_input_tokens": 230, "output_tokens": 40, "reasoning_output_tokens": 11, "total_tokens": 340]
+
+        // Pass 1: session_meta, turn_context, and event_msg/token_count arrive before token_usage_record.
+        var pass1Data = try line(-20, "session_meta", ["id": "thread-mp", "model_provider": "openai"])
+        pass1Data += try line(-19, "turn_context", ["model": "gpt-5.1"])
+        pass1Data += try line(-18, "event_msg", ["type": "token_count", "info": ["last_token_usage": turn1, "total_token_usage": turn1]])
+        try pass1Data.write(to: file)
+
+        let sink = UsageRecordCollector()
+        let persistence = ScanStateMemory()
+        let scanner = CodexScanner(root: root, sink: sink, persistence: persistence)
+        let pass1 = await scanner.scan()
+        #expect(pass1.records.count == 1)
+
+        // Pass 2: token_usage_record for turn 1 arrives alongside turn 2's token_count and token_usage_record.
+        var pass2Data = try line(-17, "token_usage_record", ["session_id": "thread-mp", "response_id": "resp-1", "usage": turn1])
+        pass2Data += try line(-10, "event_msg", ["type": "token_count", "info": ["last_token_usage": turn2, "total_token_usage": totalAfterTurn2]])
+        pass2Data += try line(-9, "token_usage_record", ["session_id": "thread-mp", "response_id": "resp-2", "usage": turn2])
+        try append(pass2Data, to: file)
+
+        // Recreate scanner from persisted state to also verify FileState persistence across launches.
+        let scanner2 = CodexScanner(root: root, sink: sink, persistence: persistence)
+        let pass2 = await scanner2.scan()
+        #expect(pass2.records.count == 1, "Turn 1 token_usage_record must be suppressed; only turn 2 is newly emitted")
+
+        // Pass 3: a resumed/duplicate copy of resp-1 arrives later and must stay suppressed.
+        try append(try line(-5, "token_usage_record", ["session_id": "thread-mp", "response_id": "resp-1", "usage": turn1]), to: file)
+        let pass3 = await scanner2.scan()
+        #expect(pass3.records.isEmpty)
+
+        let all = Array(await sink.tokenRecords.values)
+        #expect(all.count == 2)
+        #expect(all.reduce(0) { $0 + $1.input } == 70, "20 (turn 1) + 50 (turn 2)")
+        #expect(all.reduce(0) { $0 + $1.cacheRead } == 230, "80 (turn 1) + 150 (turn 2)")
+        #expect(all.reduce(0) { $0 + $1.output } == 40, "10 (turn 1) + 30 (turn 2)")
     }
 
     @Test func pricingTablesHandleDateSuffixesFastModeCacheWriteTTLsAndUnknownModels() throws {

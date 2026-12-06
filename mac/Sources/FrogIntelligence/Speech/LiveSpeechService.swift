@@ -112,7 +112,9 @@ final class LiveSpeechService: SpeechService {
     }
 
     func startRecording(_ options: RecordingOptions) async throws -> any RecordingSession {
-        guard await requestMicrophoneAccess() else {
+        let granted = await requestMicrophoneAccess()
+        try Task.checkCancellation()
+        guard granted else {
             throw IntelligenceError("Frog can't use the microphone. Allow it in System Settings → Privacy & Security → Microphone.")
         }
         let transcriber = try transcriber(for: resolve(options.model).ref, language: options.language)

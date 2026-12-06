@@ -132,6 +132,7 @@ final class FakeExplainPanel: ExplainPanelHosting {
     var onDismissEvent: ((PanelEvent) -> Void)?
 
     private(set) var isShown = false
+    var isKeyWindow = false
     private(set) var shows: [ShowCall] = []
     private(set) var updates: [AnswerSession] = []
     private(set) var hideCount = 0

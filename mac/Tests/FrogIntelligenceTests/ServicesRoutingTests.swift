@@ -29,7 +29,10 @@ private final class FakeSystemLanguage: SystemLanguageBackend {
 private final class FakeCaptureEngine: AudioCaptureEngine {
     let started = Mutex(false)
     let stopped = Mutex(false)
+    let stopCalls = Mutex(0)
     let startError = Mutex<(any Error)?>(nil)
+    let stopDelay = Mutex<Duration>(.zero)
+    let trailingChunkOnStop = Mutex<[Float]>([])
     private let receiver = Mutex<(@Sendable ([Float]) -> Void)?>(nil)
 
     func start(deviceUID: String?, receive: @escaping @Sendable ([Float]) -> Void) throws {
@@ -43,6 +46,15 @@ private final class FakeCaptureEngine: AudioCaptureEngine {
     }
 
     func stop() async {
+        stopCalls.withLock { $0 += 1 }
+        let delay = stopDelay.withLock { $0 }
+        if delay > .zero {
+            try? await Task.sleep(for: delay)
+        }
+        let trailing = trailingChunkOnStop.withLock { $0 }
+        if !trailing.isEmpty {
+            receiver.withLock { $0 }?(trailing)
+        }
         stopped.withLock { $0 = true }
         receiver.withLock { $0 = nil }
     }
@@ -344,5 +356,93 @@ struct ServicesRoutingTests {
         #expect(TranscriptJoin.join(["你好", "世界"]) == "你好世界")
         #expect(TranscriptJoin.join(["Hello", "世界"]) == "Hello 世界")
         #expect(TranscriptJoin.join(["  ", "solo", ""]) == "solo")
+    }
+
+    @Test func concurrentStopAndTranscribeWaitForDrainAndUnmute() async throws {
+        let engine = FakeCaptureEngine()
+        engine.stopDelay.withLock { $0 = .milliseconds(80) }
+        engine.trailingChunkOnStop.withLock { $0 = [Float](repeating: 0.2, count: LiveRecordingSession.minimumSamples) }
+        let mute = FakeOutputMute()
+        let transcribedCount = Mutex(0)
+        let transcriber = FakeStreamingTranscriber { audio in
+            transcribedCount.withLock { $0 = audio.count }
+            return "drained ok"
+        }
+
+        let session = try LiveRecordingSession(engine: engine, muting: mute, transcriber: transcriber, microphoneUID: nil)
+        #expect(mute.muted.withLock { $0 })
+
+        // Start stop() and transcribe() concurrently while engine.stop() is draining.
+        async let firstStop = session.stop()
+        try? await Task.sleep(for: .milliseconds(15))
+        async let transcriptTask = session.transcribe()
+        async let secondStop = session.stop()
+
+        let (d1, transcript, d2) = try await (firstStop, transcriptTask, secondStop)
+        #expect(engine.stopCalls.withLock { $0 } == 1)
+        #expect(engine.stopped.withLock { $0 })
+        #expect(mute.restored.withLock { $0 })
+        #expect(transcript == "drained ok")
+        #expect(transcribedCount.withLock { $0 } == LiveRecordingSession.minimumSamples)
+        #expect(d1 >= 0.2)
+        #expect(d2 == d1)
+    }
+
+    @Test func startRecordingCancelledDuringMicrophoneAccessDoesNotOpenMicOrMute() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("frog-speech-cancel-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let folder = ModelFolder(root: root)
+        let state = IntelligenceState(ModelsSettings())
+        let responder = InferenceResponder(language: RoutingLanguageRuntime(), speech: RoutingSpeechRuntime())
+        let client = InferenceClient(timeout: .seconds(5)) { ResponderTransport(responder) }
+        let residency = ResidencyScheduler(languageDelay: 120, speechDelay: 120) { _ in }
+        let local = LocalInference(client: client, folder: folder, residency: residency)
+        let http = RoutingHTTP { _ in throw URLError(.cancelled) }
+
+        let engine = FakeCaptureEngine()
+        let mute = FakeOutputMute()
+        let accessStarted = Mutex(false)
+
+        let service = LiveSpeechService(
+            state: state,
+            credentials: InMemoryCredentialStore(),
+            transport: http,
+            local: local,
+            engine: { engine },
+            mute: { mute },
+            systemAvailable: { true },
+            systemSpeechAvailability: { .available },
+            microphoneAccess: {
+                accessStarted.withLock { $0 = true }
+                try? await Task.sleep(for: .milliseconds(80))
+                return true
+            },
+            appleTranscriber: { _ in FakeStreamingTranscriber { _ in "apple" } }
+        )
+
+        let task = Task {
+            try await service.startRecording(RecordingOptions(muteOutput: true, model: .system))
+        }
+        for _ in 0..<50 where !accessStarted.withLock({ $0 }) {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        task.cancel()
+
+        let result = await task.result
+        #expect(throws: CancellationError.self) { _ = try result.get() }
+        #expect(!engine.started.withLock { $0 })
+        #expect(!mute.muted.withLock { $0 })
+    }
+
+    @Test func appleTranscriberCancelDuringStartCleansUpWithoutHanging() async {
+        // Unsupported language or immediate cancel races with setup Task cleanly and finishes partials.
+        let transcriber = AppleTranscriber(language: "zz-invalid-locale-test")
+        transcriber.append([0.1, 0.2, 0.3])
+        await transcriber.cancel()
+        var receivedPartials = 0
+        for await _ in transcriber.partials { receivedPartials += 1 }
+        #expect(receivedPartials == 0)
     }
 }

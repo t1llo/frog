@@ -18,6 +18,7 @@ final class FakePasteSystem: PasteSystem, Sendable {
         var menuPresses: [(Character, pid_t)] = []
         var activations: [pid_t] = []
         var frontmostQueries = 0
+        var frontmostHook: (@Sendable () async -> Void)?
     }
 
     let state: Mutex<State>
@@ -29,7 +30,12 @@ final class FakePasteSystem: PasteSystem, Sendable {
 
     func isTrusted() -> Bool { state.withLock { $0.trusted } }
     func frontmostApp() async -> PasteTarget? {
-        state.withLock { $0.frontmostQueries += 1; return $0.frontmost }
+        let hook = state.withLock { state -> (@Sendable () async -> Void)? in
+            state.frontmostQueries += 1
+            return state.frontmostHook
+        }
+        if let hook { await hook() }
+        return state.withLock { $0.frontmost }
     }
     func frontmostPID() async -> pid_t? { state.withLock { $0.frontmost?.pid } }
     func frontWindowID(pid: pid_t) -> UInt32? { state.withLock { $0.frontmost?.windowID } }
