@@ -131,7 +131,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         for (row in slots) for (slot in row) drawKey(canvas, slot)
     }
 
-    private fun isSpecial(key: Key) = key.type != KeyType.CHAR && key.type != KeyType.SPACE && key.type != KeyType.EMOJI
+    private fun isSpecial(key: Key) = key.type != KeyType.CHAR && key.type != KeyType.SPACE && key.type != KeyType.EMOJI && key.type != KeyType.LANGUAGE
 
     private fun drawKey(canvas: Canvas, slot: Slot) {
         val key = slot.key
@@ -175,6 +175,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             )
             KeyType.DELETE -> Icons.draw(canvas, Icons.Kind.DELETE, cx, cy, icon, theme.ink, iconPaint)
             KeyType.EMOJI -> Icons.draw(canvas, Icons.Kind.EMOJI, cx, cy, icon * 0.9f, theme.ink, iconPaint)
+            KeyType.LANGUAGE -> Icons.draw(canvas, Icons.Kind.GLOBE, cx, cy, icon * 0.9f, theme.ink, iconPaint)
             KeyType.ENTER -> {
                 val kind = when (enterLook) {
                     EnterLook.NEWLINE -> Icons.Kind.ENTER
@@ -290,6 +291,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                 touch.done = true
                 listener.onSwitch(slot.key.type)
             }
+            KeyType.LANGUAGE -> handler.postDelayed(touch.longPress, SPACE_LONG_PRESS_MS)
             KeyType.SPACE -> handler.postDelayed(touch.longPress, SPACE_LONG_PRESS_MS)
             KeyType.ENTER -> Unit
         }
@@ -349,6 +351,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                 overlay?.hidePreview()
             }
             KeyType.SPACE -> if (!t.dragging && !t.longPressed) listener.onSpace()
+            KeyType.LANGUAGE -> if (!t.longPressed) listener.onSwitch(KeyType.LANGUAGE)
             KeyType.ENTER -> listener.onEnter()
             KeyType.DELETE -> listener.onDeleteRelease()
             else -> Unit
@@ -365,7 +368,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
     private fun onLongPress(t: Touch) {
         if (t.done) return
         when (t.slot.key.type) {
-            KeyType.SPACE -> {
+            KeyType.SPACE, KeyType.LANGUAGE -> {
                 t.longPressed = true
                 listener.onSpaceLongPress()
             }

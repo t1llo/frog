@@ -68,17 +68,65 @@ class TextRulesTest {
         assertTrue(words.encode().lines().size <= 100)
     }
 
-    @Test fun layoutsAddUpToTenUnits() {
-        for (field in FieldKind.entries) {
-            for (layout in listOf(Layouts.letters(field, false), Layouts.letters(field, true), Layouts.symbols(field), Layouts.moreSymbols(field))) {
-                layout.rows.forEachIndexed { i, row ->
-                    assertEquals("${layout.name} row $i", 10f, row.sumOf { it.width.toDouble() }.toFloat() + 2 * layout.indent[i], 0.001f)
+    @Test fun layoutsAddUpToTheirUnitsAcrossAllLanguages() {
+        for (lang in KeyboardLanguage.entries) {
+            val expectedUnits = maxOf(lang.row1.length, lang.row2.length).toFloat()
+            for (field in FieldKind.entries) {
+                for (showLang in listOf(false, true)) {
+                    for (numberRow in listOf(false, true)) {
+                        val layout = Layouts.letters(field, numberRow, lang, showLang)
+                        assertEquals("${lang.id} units", expectedUnits, layout.units, 0.001f)
+                        layout.rows.forEachIndexed { i, row ->
+                            assertEquals(
+                                "${lang.id} $field num=$numberRow langKey=$showLang row $i",
+                                expectedUnits,
+                                row.sumOf { it.width.toDouble() }.toFloat() + 2 * layout.indent[i],
+                                0.001f,
+                            )
+                        }
+                    }
+                    for (sym in listOf(Layouts.symbols(field, showLang), Layouts.moreSymbols(field, showLang))) {
+                        sym.rows.forEachIndexed { i, row ->
+                            assertEquals(
+                                "${sym.name} $field langKey=$showLang row $i",
+                                10f,
+                                row.sumOf { it.width.toDouble() }.toFloat() + 2 * sym.indent[i],
+                                0.001f,
+                            )
+                        }
+                    }
                 }
             }
         }
         // Long-press "e": its digit first, then the accents.
         assertEquals(listOf("3", "è", "é", "ê", "ë", "ē", "ę", "ė"), Layouts.letters(FieldKind.TEXT, false).rows[0][2].popup)
         assertEquals(emptyList<String>(), Layouts.letters(FieldKind.TEXT, true).rows[1][1].popup)
+        // German QWERTZ has z on row 0, y on row 2, and ä first on long-press a.
+        val de = Layouts.letters(FieldKind.TEXT, false, KeyboardLanguage.DE, showLanguageKey = true)
+        assertEquals("z", de.rows[0][5].text)
+        assertEquals("y", de.rows[2][1].text)
+        assertEquals("ä", de.rows[1][0].popup.first())
+        assertTrue(de.rows[3].any { it.type == KeyType.LANGUAGE })
+        // German ÄÖÜ has dedicated ü, ö, ä keys.
+        val deUmlaut = Layouts.letters(FieldKind.TEXT, false, KeyboardLanguage.DE_UMLAUT, showLanguageKey = true)
+        assertEquals("ü", deUmlaut.rows[0].last().text)
+        assertEquals("ä", deUmlaut.rows[1].last().text)
+        // French AZERTY has a, z on row 0 and m on row 1.
+        val fr = Layouts.letters(FieldKind.TEXT, false, KeyboardLanguage.FR, showLanguageKey = true)
+        assertEquals("a", fr.rows[0][0].text)
+        assertEquals("z", fr.rows[0][1].text)
+        assertEquals("m", fr.rows[1].last().text)
+        // Spanish has dedicated ñ on row 1.
+        val es = Layouts.letters(FieldKind.TEXT, false, KeyboardLanguage.ES, showLanguageKey = true)
+        assertEquals("ñ", es.rows[1].last().text)
+    }
+
+    @Test fun defaultLanguagesMatchSystemLocale() {
+        assertEquals(listOf(KeyboardLanguage.EN), KeyboardLanguage.defaultsFor(Locale.US))
+        assertEquals(listOf(KeyboardLanguage.DE, KeyboardLanguage.EN), KeyboardLanguage.defaultsFor(Locale.GERMANY))
+        assertEquals(listOf(KeyboardLanguage.DE_CH, KeyboardLanguage.EN), KeyboardLanguage.defaultsFor(Locale.forLanguageTag("de-CH")))
+        assertEquals(listOf(KeyboardLanguage.FR, KeyboardLanguage.EN), KeyboardLanguage.defaultsFor(Locale.FRANCE))
+        assertEquals(listOf(KeyboardLanguage.ES, KeyboardLanguage.EN), KeyboardLanguage.defaultsFor(Locale.forLanguageTag("es-ES")))
     }
 }
 

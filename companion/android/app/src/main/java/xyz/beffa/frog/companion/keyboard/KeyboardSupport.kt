@@ -53,6 +53,28 @@ class KeyboardPrefs(context: Context) {
     var learnedWords: String?
         get() = prefs.getString("learned_words", null)
         set(v) = prefs.edit().putString("learned_words", v).apply()
+
+    /** Enabled Frog Keyboard layouts in cycle order; never empty. */
+    var languages: List<KeyboardLanguage>
+        get() {
+            val raw = prefs.getString("languages", null)
+            val parsed = raw?.split(',')?.mapNotNull(KeyboardLanguage::byId)?.distinct().orEmpty()
+            return parsed.ifEmpty { KeyboardLanguage.defaultsFor() }
+        }
+        set(v) {
+            val clean = v.distinct().ifEmpty { listOf(KeyboardLanguage.EN) }
+            prefs.edit().putString("languages", clean.joinToString(",") { it.id }).apply()
+            if (activeLanguage !in clean) activeLanguage = clean.first()
+        }
+
+    /** Currently active layout; always one of [languages]. */
+    var activeLanguage: KeyboardLanguage
+        get() {
+            val enabled = languages
+            val saved = prefs.getString("active_language", null)?.let(KeyboardLanguage::byId)
+            return if (saved != null && saved in enabled) saved else enabled.first()
+        }
+        set(v) = prefs.edit().putString("active_language", v.id).apply()
 }
 
 /** Whether Frog Keyboard is turned on and chosen, and the system screens that change it. */

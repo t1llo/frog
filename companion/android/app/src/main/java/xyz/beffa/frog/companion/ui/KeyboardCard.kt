@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import xyz.beffa.frog.companion.R
 import xyz.beffa.frog.companion.keyboard.FrogKeyboard
+import xyz.beffa.frog.companion.keyboard.KeyboardLanguage
 import xyz.beffa.frog.companion.keyboard.KeyboardPrefs
 
 /** Whether Frog Keyboard is turned on in Android's keyboard list, and whether it is the one in use. */
@@ -138,6 +139,8 @@ fun KeyboardSection(state: KeyboardState, onNext: () -> Unit) {
     var numberRow by remember { mutableStateOf(prefs.numberRow) }
     var vibrate by remember { mutableStateOf(prefs.vibrate) }
     var sound by remember { mutableStateOf(prefs.sound) }
+    var languages by remember { mutableStateOf(prefs.languages) }
+    var editingLanguages by remember { mutableStateOf(false) }
     val frog = frogColors
     FrogSection("Frog Keyboard", footer = "Learned words stay on this phone.") {
         row {
@@ -153,6 +156,39 @@ fun KeyboardSection(state: KeyboardState, onNext: () -> Unit) {
                     FrogBadge("In use", tone = frog.good)
                 } else {
                     FrogButton(if (state.enabled) "Switch" else "Turn on", onNext, size = FrogButtonSize.Compact)
+                }
+            }
+        }
+        row {
+            FrogRow(
+                "Languages",
+                caption = languages.joinToString(", ") { it.label },
+            ) {
+                FrogButton(
+                    if (editingLanguages) "Done" else "Edit",
+                    { editingLanguages = !editingLanguages },
+                    size = FrogButtonSize.Compact,
+                )
+            }
+        }
+        if (editingLanguages) {
+            for (lang in KeyboardLanguage.entries) {
+                val enabled = lang in languages
+                row {
+                    FrogSwitchRow(
+                        lang.label,
+                        checked = enabled,
+                        onToggle = {
+                            val next = if (enabled) {
+                                if (languages.size <= 1) languages else languages - lang
+                            } else {
+                                languages + lang
+                            }
+                            languages = next
+                            prefs.languages = next
+                        },
+                        caption = lang.caption,
+                    )
                 }
             }
         }

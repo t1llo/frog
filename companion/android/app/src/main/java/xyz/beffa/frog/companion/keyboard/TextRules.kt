@@ -37,23 +37,23 @@ object TextRules {
      * Whether to replace [typed] with the checker's first suggestion when the word ends. Only words the
      * checker is confident about, never a word the user typed and kept before.
      */
-    fun autocorrection(typed: String, check: Check?, learnedCount: Int): String? {
+    fun autocorrection(typed: String, check: Check?, learnedCount: Int, locale: Locale = Locale.getDefault()): String? {
         if (check == null || check.word != typed || typed.length < 2) return null
         if (check.inDictionary || !check.recommended || learnedCount >= 2) return null
         if (typed.any { it.isDigit() }) return null
         val best = check.suggestions.firstOrNull { it.isNotBlank() && !it.equals(typed, ignoreCase = true) } ?: return null
-        return matchCase(best, typed)
+        return matchCase(best, typed, locale)
     }
 
     /**
      * The three strip slots for [typed]: what you typed on the left, the best guess in the middle, another on
      * the right. Empty slots are "".
      */
-    fun stripSuggestions(typed: String, check: Check?, completions: List<String>): List<String> {
+    fun stripSuggestions(typed: String, check: Check?, completions: List<String>, locale: Locale = Locale.getDefault()): List<String> {
         if (typed.isEmpty()) return emptyList()
         val corrections = check?.takeIf { it.word == typed && !it.inDictionary }?.suggestions.orEmpty()
-            .map { matchCase(it, typed) }
-        val pool = (corrections + completions.map { matchCase(it, typed) })
+            .map { matchCase(it, typed, locale) }
+        val pool = (corrections + completions.map { matchCase(it, typed, locale) })
             .filter { it.isNotBlank() && it != typed }
             .distinct()
         return listOf(typed, pool.getOrElse(0) { "" }, pool.getOrElse(1) { "" })

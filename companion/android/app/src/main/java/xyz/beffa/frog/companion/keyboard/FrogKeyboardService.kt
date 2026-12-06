@@ -45,6 +45,10 @@ class FrogKeyboardService : InputMethodService(), KeyboardView.Listener, Strip.L
     private lateinit var learned: LearnedWords
     private lateinit var sync: ClipSync
     private var speller: Speller? = null
+    private var spellerLocale: Locale? = null
+    private var enabledLanguages: List<KeyboardLanguage> = listOf(KeyboardLanguage.EN)
+    private var activeLanguage: KeyboardLanguage = KeyboardLanguage.EN
+    private val showLanguageKey get() = enabledLanguages.size > 1
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var keys: KeyboardView? = null
@@ -215,15 +219,17 @@ class FrogKeyboardService : InputMethodService(), KeyboardView.Listener, Strip.L
         correction = null
         autoSpace = false
 
-        val locale = currentLocale()
-        if (speller == null && !suggestionsOff) speller = Speller(this, locale) { onCheck(it) }
+        enabledLanguages = prefs.languages
+        activeLanguage = prefs.activeLanguage
+        val locale = activeLanguage.locale
+        syncSpeller(locale)
 
         keys?.apply {
             this.locale = locale
             layout = when (field) {
                 FieldKind.NUMBER -> Layouts.numbers(phone = false)
                 FieldKind.PHONE -> Layouts.numbers(phone = true)
-                else -> Layouts.letters(field, prefs.numberRow)
+                else -> Layouts.letters(field, prefs.numberRow, activeLanguage, showLanguageKey)
             }
             enterLook = when {
                 multiLine && enterAction in listOf(EditorInfo.IME_ACTION_NONE, EditorInfo.IME_ACTION_UNSPECIFIED) -> EnterLook.NEWLINE
@@ -234,7 +240,7 @@ class FrogKeyboardService : InputMethodService(), KeyboardView.Listener, Strip.L
                 enterAction == EditorInfo.IME_ACTION_DONE -> EnterLook.DONE
                 else -> EnterLook.NEWLINE
             }
-            spaceLabel = locale.getDisplayLanguage(locale).replaceFirstChar { it.titlecase(locale) }
+            spaceLabel = activeLanguage.spaceLabel
             shift = ShiftState.OFF
         }
         closePanel()
@@ -340,7 +346,7 @@ class FrogKeyboardService : InputMethodService(), KeyboardView.Listener, Strip.L
             return
         }
         val fix = if (autocorrect && prefs.autocorrect && !suggestionsOff) {
-            TextRules.autocorrection(typed, checks[typed], learned.count(typed))
+            TextRules.autocorrection(typed, checks[typed], learned.count(typed), activeLanguage.locale)
         } else {
             null
         }
@@ -445,12 +451,50 @@ class FrogKeyboardService : InputMethodService(), KeyboardView.Listener, Strip.L
             openEmoji()
             return
         }
+        if (type == KeyType.LANGUAGE) {
+            cycleLanguage()
+            return
+        }
         k.layout = when (type) {
-            KeyType.TO_SYMBOLS -> Layouts.symbols(field)
-            KeyType.TO_MORE_SYMBOLS -> Layouts.moreSymbols(field)
-            else -> Layouts.letters(field, prefs.numberRow)
+            KeyType.TO_SYMBOLS -> Layouts.symbols(field, showLanguageKey)
+            KeyType.TO_MORE_SYMBOLS -> Layouts.moreSymbols(field, showLanguageKey)
+            else -> Layouts.letters(field, prefs.numberRow, activeLanguage, showLanguageKey)
         }
         if (type == KeyType.TO_LETTERS) updateAutoShift()
+    }
+
+    private fun cycleLanguage() {
+        val k = keys ?: return
+        enabledLanguages = prefs.languages
+        if (enabledLanguages.size <= 1) {
+            FrogKeyboard.showPicker(this)
+            return
+        }
+        if (composing.isNotEmpty()) {
+            currentInputConnection?.finishComposingText()
+            composing.clear()
+        }
+        val idx = enabledLanguages.indexOf(activeLanguage)
+        val next = enabledLanguages[(idx + 1) % enabledLanguages.size]
+        activeLanguage = next
+        prefs.activeLanguage = next
+        syncSpeller(next.locale)
+        k.locale = next.locale
+        k.spaceLabel = next.spaceLabel
+        if (k.layout.name == "letters") {
+            k.layout = Layouts.letters(field, prefs.numberRow, next, showLanguageKey)
+            updateAutoShift()
+        }
+        refreshStrip()
+    }
+
+    private fun syncSpeller(locale: Locale) {
+        if (suggestionsOff) return
+        if (speller != null && spellerLocale == locale) return
+        speller?.close()
+        speller = Speller(this, locale) { onCheck(it) }
+        spellerLocale = locale
+        checks.clear()
     }
 
     override fun onCursor(delta: Int) {
@@ -533,9 +577,9 @@ class FrogKeyboardService : InputMethodService(), KeyboardView.Listener, Strip.L
         val typed = composing.toString()
         if (typed.isNotEmpty() && !suggestionsOff) {
             val check = checks[typed]
-            val list = TextRules.stripSuggestions(typed, check, learned.completions(typed))
+            val list = TextRules.stripSuggestions(typed, check, learned.completions(typed), activeLanguage.locale)
             s.suggestions = list
-            val auto = if (prefs.autocorrect) TextRules.autocorrection(typed, check, learned.count(typed)) else null
+            val auto = if (prefs.autocorrect) TextRules.autocorrection(typed, check, learned.count(typed), activeLanguage.locale) else null
             s.autoIndex = if (auto != null) list.indexOf(auto).takeIf { it > 0 } ?: -1 else -1
         } else {
             s.suggestions = emptyList()
@@ -670,12 +714,6 @@ class FrogKeyboardService : InputMethodService(), KeyboardView.Listener, Strip.L
     }
 
     // endregion
-
-    private fun currentLocale(): Locale {
-        val subtype = runCatching { getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.currentInputMethodSubtype }.getOrNull()
-        val tag = subtype?.languageTag?.takeIf { it.isNotEmpty() }
-        return tag?.let(Locale::forLanguageTag) ?: resources.configuration.locales[0] ?: Locale.getDefault()
-    }
 
     private companion object {
         const val DOUBLE_SPACE_MS = 1_200L
