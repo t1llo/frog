@@ -36,6 +36,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         fun onKeyFeedback()
         fun onText(text: String)
         fun onDelete(repeat: Int)
+        fun onDeleteWord()
         fun onSpace()
         fun onEnter()
         fun onShiftTap()
@@ -82,10 +83,12 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
     private val pressed = HashSet<Key>()
 
     private val keyPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val mediumFace = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    private val shadowRect = RectF()
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -137,15 +140,25 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         val key = slot.key
         val face = slot.face
         val isEnter = key.type == KeyType.ENTER
+        val isShiftActive = key.type == KeyType.SHIFT && shift != ShiftState.OFF
+        val radius = if (isEnter) face.height() / 2f else theme.radius
+        val isPressed = key in pressed
+
+        if (!isPressed) {
+            shadowRect.set(face.left, face.top + theme.shadowOffset, face.right, face.bottom + theme.shadowOffset)
+            shadowPaint.color = theme.keyShadow
+            canvas.drawRoundRect(shadowRect, radius, radius, shadowPaint)
+        }
+
         keyPaint.color = when {
-            key in pressed && !isEnter -> theme.pressedKey
+            isPressed && !isEnter -> theme.pressedKey
             isEnter -> theme.accent
-            key.type == KeyType.SHIFT && shift != ShiftState.OFF -> theme.pressedKey
+            isShiftActive -> theme.accentSoft
             isSpecial(key) -> theme.specialKey
             else -> theme.key
         }
-        if (isEnter && key in pressed) keyPaint.alpha = 200
-        canvas.drawRoundRect(face, theme.radius, theme.radius, keyPaint)
+        if (isEnter && isPressed) keyPaint.alpha = 215
+        canvas.drawRoundRect(face, radius, radius, keyPaint)
         keyPaint.alpha = 255
 
         val cx = face.centerX()
@@ -171,7 +184,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                     ShiftState.ON -> Icons.Kind.SHIFT_ON
                     ShiftState.LOCKED -> Icons.Kind.SHIFT_LOCKED
                 },
-                cx, cy, icon, theme.ink, iconPaint,
+                cx, cy, icon, if (isShiftActive) theme.accent else theme.ink, iconPaint,
             )
             KeyType.DELETE -> Icons.draw(canvas, Icons.Kind.DELETE, cx, cy, icon, theme.ink, iconPaint)
             KeyType.EMOJI -> Icons.draw(canvas, Icons.Kind.EMOJI, cx, cy, icon * 0.9f, theme.ink, iconPaint)
@@ -317,8 +330,24 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                     val steps = ((x - t.cursorAnchorX) / step).toInt()
                     if (steps != 0) {
                         t.cursorAnchorX += steps * step
+                        performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
                         listener.onCursor(steps)
                     }
+                }
+            }
+            t.slot.key.type == KeyType.DELETE -> {
+                // Swipe left on Delete to delete whole words, Gboard-style.
+                val step = theme.dp(WORD_DELETE_STEP_DP)
+                if (!t.dragging && t.downX - x > theme.dp(20f)) {
+                    t.dragging = true
+                    t.cursorAnchorX = x
+                    handler.removeCallbacks(t.repeat)
+                    performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                    listener.onDeleteWord()
+                } else if (t.dragging && t.cursorAnchorX - x >= step) {
+                    t.cursorAnchorX -= step
+                    performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                    listener.onDeleteWord()
                 }
             }
             t.slot.key.type == KeyType.CHAR && !t.done -> {
@@ -433,6 +462,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         const val REPEAT_MS = 55L
         const val REPEAT_FAST_MS = 90L
         const val CURSOR_STEP_DP = 11f
+        const val WORD_DELETE_STEP_DP = 24f
     }
 }
 

@@ -60,6 +60,11 @@ class HistoryStore(context: Context) {
         save()
     }
 
+    fun remove(id: String) {
+        _items.update { list -> list.filterNot { it.id == id } }
+        save()
+    }
+
     fun clear() {
         _items.value = emptyList()
         save()

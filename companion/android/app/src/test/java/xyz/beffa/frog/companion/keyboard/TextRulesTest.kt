@@ -139,4 +139,30 @@ class ClipRulesTest {
         assertFalse(ClipRules.isOneTimeCode("12"))
         assertFalse(ClipRules.isOneTimeCode("4111 1111 1111 1111"))
     }
+
+    @Test fun localClipHistoryDeduplicatesPinsAndPreservesPinnedOnClear() {
+        val h = LocalClipHistory(maxUnpinned = 3)
+        val first = h.record("hello", 100L)!!
+        h.record("world", 200L)
+        h.togglePin(first.id)
+        // Re-copying a pinned clip bumps timestamp and keeps pinned state.
+        h.record("hello", 300L)
+        assertTrue(h.all().first { it.text == "hello" }.pinned)
+        assertEquals(2, h.all().size)
+
+        // Adding more than maxUnpinned evicts old unpinned clips, never pinned ones.
+        h.record("c1", 400L)
+        h.record("c2", 500L)
+        h.record("c3", 600L)
+        assertTrue(h.all().any { it.text == "hello" && it.pinned })
+        assertFalse(h.all().any { it.text == "world" })
+
+        // Round-trip encode/decode preserves pinned state and ordering.
+        val decoded = LocalClipHistory.decode(h.encode(), maxUnpinned = 3)
+        assertEquals(h.all().map { it.text to it.pinned }, decoded.all().map { it.text to it.pinned })
+
+        // Clearing unpinned leaves only pinned clips.
+        decoded.clearUnpinned()
+        assertEquals(listOf("hello"), decoded.all().map { it.text })
+    }
 }

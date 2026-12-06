@@ -38,11 +38,12 @@ import java.util.Locale
  * every copy on the phone goes to the Mac ([ClipSync]), clips from the Mac wait in the strip to paste with
  * one tap, and the clipboard button lists recent clips from both sides.
  */
-class FrogKeyboardService : InputMethodService(), KeyboardView.Listener, Strip.Listener, EmojiPanel.Listener {
+class FrogKeyboardService : InputMethodService(), KeyboardView.Listener, Strip.Listener, EmojiPanel.Listener, ClipPanel.Listener {
 
     private lateinit var theme: KeyboardTheme
     private lateinit var prefs: KeyboardPrefs
     private lateinit var learned: LearnedWords
+    private lateinit var localClips: LocalClipStore
     private lateinit var sync: ClipSync
     private var speller: Speller? = null
     private var spellerLocale: Locale? = null
@@ -88,6 +89,7 @@ class FrogKeyboardService : InputMethodService(), KeyboardView.Listener, Strip.L
         theme = KeyboardTheme(this)
         prefs = KeyboardPrefs(this)
         learned = LearnedWords.decode(prefs.learnedWords)
+        localClips = LocalClipStore(this)
         sync = ClipSync(this) { copy -> onLocalCopy(copy) }
         sync.start()
         val controller = CompanionApp.controller(this)
@@ -105,7 +107,7 @@ class FrogKeyboardService : InputMethodService(), KeyboardView.Listener, Strip.L
                     recent = Recent(newestReceived.text, "From ${s.macName ?: "Mac"}", SystemClock.elapsedRealtime() - age)
                 }
                 refreshStrip()
-                if (strip?.panelOpen == true) panel?.show(history, status.paired, status.macName)
+                if (strip?.panelOpen == true) refreshClipPanel()
             }
         }
     }
@@ -122,7 +124,7 @@ class FrogKeyboardService : InputMethodService(), KeyboardView.Listener, Strip.L
         theme = KeyboardTheme(this)
         val keyboard = KeyboardView(this, theme, this)
         val stripView = Strip(this, theme, this)
-        val clipPanel = ClipPanel(this, theme) { pasteHistory(it) }.apply { visibility = View.GONE }
+        val clipPanel = ClipPanel(this, theme, this).apply { visibility = View.GONE }
         val emojiPanel = EmojiPanel(this, theme, this).apply { visibility = View.GONE }
         val autofillRow = AutofillRow(this, theme)
         val overlay = KeyOverlay(this, theme)
@@ -407,6 +409,26 @@ class FrogKeyboardService : InputMethodService(), KeyboardView.Listener, Strip.L
         refreshStrip()
     }
 
+    override fun onDeleteWord() {
+        val ic = currentInputConnection ?: return
+        autoSpace = false
+        correction = null
+        if (composing.isNotEmpty()) {
+            composing.clear()
+            ic.setComposingText("", 1)
+            updateAutoShift()
+            refreshStrip()
+            return
+        }
+        val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
+        val trimmed = before.trimEnd()
+        val word = TextRules.wordBefore(trimmed).ifEmpty { trimmed.takeLast(1) }
+        val count = (before.length - trimmed.length) + word.length
+        if (count > 0) ic.deleteSurroundingText(count, 0)
+        updateAutoShift()
+        refreshStrip()
+    }
+
     override fun onDeleteRelease() {
         // Backspacing into the end of a word picks it up again, so suggestions and corrections apply to it.
         if (suggestionsOff || composing.isNotEmpty() || selStart != selEnd || selStart <= 0) return
@@ -598,8 +620,18 @@ class FrogKeyboardService : InputMethodService(), KeyboardView.Listener, Strip.L
 
     private fun onLocalCopy(copy: ClipSync.Copy) {
         val text = copy.text
-        recent = if (text.isNullOrBlank()) null else Recent(text, if (copy.sent) "Sent to Mac" else "Copied", SystemClock.elapsedRealtime())
+        if (!text.isNullOrBlank()) {
+            localClips.record(text)
+            recent = Recent(text, if (copy.sent) "Sent to Mac" else "Copied", SystemClock.elapsedRealtime())
+        } else {
+            recent = null
+        }
         refreshStrip()
+        if (strip?.panelOpen == true) refreshClipPanel()
+    }
+
+    private fun refreshClipPanel(resetManage: Boolean = false) {
+        panel?.show(localClips.history.mergedWith(history), status.macName, resetManage = resetManage)
     }
 
     override fun onChip() {
@@ -629,10 +661,54 @@ class FrogKeyboardService : InputMethodService(), KeyboardView.Listener, Strip.L
         }
         emoji?.visibility = View.GONE
         p.fixedHeight = k.height
-        p.show(history, status.paired, status.macName)
+        refreshClipPanel(resetManage = true)
         p.visibility = View.VISIBLE
         k.visibility = View.INVISIBLE
         strip?.panelOpen = true
+        refreshStrip()
+    }
+
+    override fun onPickClip(entry: ClipEntry) {
+        val ic = currentInputConnection ?: return
+        when {
+            !entry.isImage && entry.text != null -> ic.commitText(entry.text, 1)
+            entry.isImage && entry.imageUri != null -> {
+                val uri = Uri.parse(entry.imageUri)
+                val mime = entry.imageMime ?: "image/*"
+                val mimes = currentInputEditorInfo?.contentMimeTypes.orEmpty()
+                val accepted = mimes.any { ClipDescription.compareMimeTypes(mime, it) }
+                if (!accepted || !commitImage(ic, uri, mime, entry.imageName ?: "Image")) {
+                    Toast.makeText(this, "This field doesn't take images. It's on your clipboard, paste it from the app's menu.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        closePanel()
+        refreshStrip()
+    }
+
+    override fun onTogglePin(entry: ClipEntry) {
+        localClips.togglePin(entry)
+        refreshClipPanel()
+    }
+
+    override fun onDeleteClip(entry: ClipEntry) {
+        localClips.delete(entry)
+        CompanionApp.controller(this).history.remove(entry.id)
+        if (recent?.text == entry.text) recent = null
+        refreshClipPanel()
+        refreshStrip()
+    }
+
+    override fun onClearUnpinned() {
+        localClips.clearUnpinned()
+        recent = null
+        refreshClipPanel()
+        refreshStrip()
+    }
+
+    override fun onCloseClipPanel() {
+        closePanel()
+        updateAutoShift()
         refreshStrip()
     }
 
@@ -681,23 +757,6 @@ class FrogKeyboardService : InputMethodService(), KeyboardView.Listener, Strip.L
     private fun showAutofill(views: List<View>) {
         autofill?.show(views)
         strip?.autofillShowing = views.isNotEmpty()
-    }
-
-    private fun pasteHistory(item: HistoryItem) {
-        val ic = currentInputConnection ?: return
-        when {
-            item.kind == ClipKind.TEXT && item.text != null -> ic.commitText(item.text, 1)
-            item.kind == ClipKind.IMAGE && item.uri != null -> {
-                val uri = Uri.parse(item.uri)
-                val mimes = currentInputEditorInfo?.contentMimeTypes.orEmpty()
-                val accepted = mimes.any { ClipDescription.compareMimeTypes(item.mime, it) }
-                if (!accepted || !commitImage(ic, uri, item.mime, item.name ?: "Image")) {
-                    Toast.makeText(this, "This field doesn't take images. It's on your clipboard, paste it from the app's menu.", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-        closePanel()
-        refreshStrip()
     }
 
     private fun commitImage(ic: InputConnection, uri: Uri, mime: String, label: String): Boolean {
