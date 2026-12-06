@@ -157,7 +157,9 @@ class FrogKeyboardService :
     }
 
     private fun buildTheme(): KeyboardTheme =
-        KeyboardTheme(this, prefs.themeStyle, prefs.heightPreset, prefs.bottomLift)
+        KeyboardTheme(this, prefs.themeStyle, prefs.heightPreset, prefs.bottomLift).apply {
+            vibrateEnabled = prefs.vibrate
+        }
 
     private fun appearanceKey(config: Configuration = resources.configuration): String {
         val night = config.uiMode and Configuration.UI_MODE_NIGHT_MASK
@@ -356,6 +358,7 @@ class FrogKeyboardService :
     }
 
     private fun applyKeyboardConfig(layoutName: String, enterLook: EnterLook, shift: ShiftState) {
+        theme.vibrateEnabled = prefs.vibrate
         keys?.apply {
             this.locale = primaryLanguage.locale
             this.vibrateEnabled = prefs.vibrate

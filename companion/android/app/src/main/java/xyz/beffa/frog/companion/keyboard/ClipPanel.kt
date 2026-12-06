@@ -180,11 +180,11 @@ class ClipPanel(
             isClickable = true
             isLongClickable = true
             setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                if (theme.vibrateEnabled) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                 if (manageMode) listener.onTogglePin(entry) else listener.onPickClip(entry)
             }
             setOnLongClickListener {
-                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                if (theme.vibrateEnabled) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                 manageMode = !manageMode
                 render()
                 true
@@ -307,7 +307,7 @@ class ClipPanel(
         updatePillStyle(this, active = accent)
         isClickable = true
         setOnClickListener {
-            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            if (theme.vibrateEnabled) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             onClick()
         }
     }

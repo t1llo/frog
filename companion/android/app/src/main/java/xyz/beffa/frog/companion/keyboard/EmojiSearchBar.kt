@@ -91,7 +91,7 @@ class EmojiSearchBar(
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 25f)
                     isClickable = true
                     setOnClickListener {
-                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        if (theme.vibrateEnabled) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                         listener.onPickSearchEmoji(emoji)
                     }
                 },
@@ -167,7 +167,7 @@ class EmojiSearchBar(
                 MotionEvent.ACTION_UP -> {
                     val a = area(event.x)
                     if (a != 0 && a == pressed) {
-                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        if (theme.vibrateEnabled) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                         if (a == 1) listener.onCloseEmojiSearch() else listener.onClearEmojiSearch()
                     }
                     pressed = 0

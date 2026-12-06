@@ -207,7 +207,7 @@ class QuickPanel(
         background = RippleDrawable(ColorStateList.valueOf(theme.pressedKey), shape, null)
         isClickable = true
         setOnClickListener {
-            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            if (theme.vibrateEnabled) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             onClick()
         }
     }
@@ -232,7 +232,7 @@ class QuickPanel(
                     background = RippleDrawable(ColorStateList.valueOf(theme.pressedKey), shape, null)
                     isClickable = true
                     setOnClickListener {
-                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        if (theme.vibrateEnabled) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                         onClick()
                     }
                 }
@@ -267,7 +267,7 @@ class QuickPanel(
         background = RippleDrawable(ColorStateList.valueOf(theme.pressedKey), shape, null)
         isClickable = true
         setOnClickListener {
-            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            if (theme.vibrateEnabled) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             onClick()
         }
     }

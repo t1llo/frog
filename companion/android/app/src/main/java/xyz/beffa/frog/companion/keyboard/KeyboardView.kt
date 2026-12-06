@@ -89,7 +89,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
 
     var locale: Locale = Locale.getDefault()
 
-    var vibrateEnabled: Boolean = true
+    var vibrateEnabled: Boolean = false
 
     private fun tickHaptic(constant: Int) {
         if (vibrateEnabled) performHapticFeedback(constant)

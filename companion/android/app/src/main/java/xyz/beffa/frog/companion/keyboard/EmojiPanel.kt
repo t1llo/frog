@@ -99,7 +99,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
                 MotionEvent.ACTION_DOWN -> { down = true; invalidate() }
                 MotionEvent.ACTION_UP -> {
                     if (down) {
-                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        if (theme.vibrateEnabled) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                         listener.onEmojiSearchStart()
                     }
                     down = false
@@ -331,7 +331,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
                             area == -1 -> listener.onEmojiClose()
                             area == -2 -> listener.onDeleteRelease()
                             area >= 0 && area == areaAt(event.x) -> {
-                                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                if (theme.vibrateEnabled) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                 scroll.smoothScrollTo(0, grid.topOf(area))
                                 selected = area
                             }

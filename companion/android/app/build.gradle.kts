@@ -28,8 +28,8 @@ android {
         applicationId = "com.tillo.frogcompanion"
         minSdk = 29
         targetSdk = 37
-        versionCode = 8
-        versionName = "1.2.4"
+        versionCode = 9
+        versionName = "1.2.5"
     }
 
     signingConfigs {

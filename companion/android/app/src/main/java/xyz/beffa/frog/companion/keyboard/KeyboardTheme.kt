@@ -56,6 +56,8 @@ class KeyboardTheme(
     val dark = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
     val density = context.resources.displayMetrics.density
     private val fontScale = context.resources.configuration.fontScale
+    /** Synced from KeyboardPrefs.vibrate so every keyboard surface respects the user's haptic setting. */
+    var vibrateEnabled: Boolean = false
 
     fun dp(v: Float) = v * density
     fun sp(v: Float) = v * density * fontScale

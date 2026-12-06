@@ -39,7 +39,7 @@ class KeyboardPrefs(context: Context) {
         get() = prefs.getBoolean("number_row", false)
         set(v) = prefs.edit().putBoolean("number_row", v).apply()
     var vibrate: Boolean
-        get() = prefs.getBoolean("vibrate", true)
+        get() = prefs.getBoolean("vibrate", false)
         set(v) = prefs.edit().putBoolean("vibrate", v).apply()
     var sound: Boolean
         get() = prefs.getBoolean("sound", false)

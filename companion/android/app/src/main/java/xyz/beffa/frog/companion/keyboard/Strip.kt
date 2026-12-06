@@ -162,7 +162,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 pressedArea = areaAt(event.x, event.y)
-                if (pressedArea != null) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                if (pressedArea != null && theme.vibrateEnabled) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                 invalidate()
             }
             MotionEvent.ACTION_MOVE -> {
