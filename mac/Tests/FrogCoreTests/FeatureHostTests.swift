@@ -18,6 +18,7 @@ final class Probe: Feature {
 }
 
 @MainActor
+@Suite(.serialized)
 struct FeatureHostTests {
     func host() -> (FeatureHost, ActionRegistry) {
         Probe.started = 0

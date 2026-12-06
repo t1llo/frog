@@ -59,6 +59,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         window.saveFrame(usingName: Self.frameName)
+        window.setFrameAutosaveName("")
         let lastRoute = model.route
         // Release the SwiftUI hosting hierarchy so active page tasks and observers stop while Settings is closed.
         window.contentViewController = nil

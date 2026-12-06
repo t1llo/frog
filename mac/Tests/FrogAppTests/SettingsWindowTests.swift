@@ -141,6 +141,7 @@ struct SettingsModelTests {
 }
 
 @MainActor
+@Suite(.serialized)
 struct SettingsWindowTests {
     @Test func buildsAPageForEveryFeature() {
         let (_, model) = makeModel(enabled: false)
