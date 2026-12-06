@@ -1,6 +1,6 @@
 # Owner's bug report (2026-11-07), for the first improve round
 
-The owner's screenshots are outside the repository (they show private windows): `/Users/tillo/Documents/Personal/Repositories/frog/.scratch/owner-report-2026-11-07/1.png` … `11.png`.
+The owner's screenshots are kept outside the repository because they show private windows (`owner-report-2026-11-07/1.png` … `11.png`).
 
 1. **Frog menu, long phone name** (1.png): the Phone row with "OPPO Find X9 Pro is offline" wraps into two lines next to the title and looks broken. Long device names must fit (truncate or a second line under the title).
 2. **Window corners** (2.png, 3.png): the window's corner radius and the sidebar's inset radius are not concentric.
