@@ -1,6 +1,6 @@
 # Google Play listing: Frog Companion
 
-Package: `com.tillo.frogcompanion` · version 1.0.0 (versionCode 1) · minimum Android 10 (API 29).
+Package: `com.tillo.frogcompanion` · version 1.2.0 (versionCode 4) · minimum Android 10 (API 29).
 
 ## Store listing
 
@@ -25,7 +25,11 @@ Package: `com.tillo.frogcompanion` · version 1.0.0 (versionCode 1) · minimum A
 > • Everything is end-to-end encrypted with a key created when you pair, stored in Android's secure Keystore.
 > • No ads, no analytics, no tracking.
 >
-> Turn on Automatic copy and whatever you copy on your phone, even a code you tap in an authenticator app, is on your Mac a moment later. It uses an accessibility service only to notice that you copied something; it reads nothing else on your screen.
+> Frog Keyboard
+> • Type with Frog Keyboard and everything you copy goes to your Mac on its own, in every app — no extra tap and no accessibility permission needed.
+> • Clips from your Mac wait above the keys, one tap to paste, and the clipboard panel keeps pinned and recent clips from both your phone and Mac.
+> • Supports English, German (QWERTZ, Swiss German, and ÄÖÜ), French (AZERTY), Spanish, Italian, Portuguese, and Dutch layouts, with an emoji panel and inline password-manager autofill chips.
+> • Learned words and recent emoji stay on your phone only.
 >
 > Getting started
 > 1. In Frog on your Mac, turn on Phone under Features, open Phone and choose Pair a phone.
@@ -57,17 +61,7 @@ Explanation for review: Clipboard contents, shared files and the phone's device 
 | `POST_NOTIFICATIONS` | The ongoing connection notification with its Send clipboard button, and notices for received files. |
 | `RECEIVE_BOOT_COMPLETED` | Reconnecting to the paired Mac after a restart. |
 
-The app does not request `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`. When it is battery-optimized, it shows a card that opens the app's own App info page and tells the user to choose Battery → Unrestricted.
-
-### Accessibility API declaration (`CopyWatcherService`)
-
-The prominent disclosure is the Automatic copy card, shown before the user is sent to Accessibility settings; the service's own description repeats it.
-
-- **Core feature:** Clipboard sync from the phone to the user's own paired Mac. Android 10+ blocks background clipboard reads; the service lets the app notice that the user copied something, so the copy is sent without an extra tap.
-- **What it reads:** only the labels of clicked views (to recognise "Copy"), toast text (to recognise "Copied"), and whether the system clipboard overlay appeared (view ids containing `clipboard`). It does not read other screen content, record input or keep any of it.
-- **What it does:** opens the app's own invisible activity for a moment, which reads the clipboard while focused and sends it, end-to-end encrypted, to the paired Mac. Nothing goes to the developer or third parties.
-- **Not an accessibility tool:** `isAccessibilityTool="false"`. The user turns it on and off in Accessibility settings.
-- **Video:** record turning on Automatic copy from the card, tapping a code in an authenticator app, and the code arriving on the Mac.
+The app does not request `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` or `BIND_ACCESSIBILITY_SERVICE`. When it is battery-optimized, it shows a card that opens the app's own App info page and tells the user to choose Battery → Unrestricted.
 
 ### Foreground service declaration (`connectedDevice`)
 
