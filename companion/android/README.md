@@ -14,10 +14,12 @@ Android 10+ lets only the app on screen and the keyboard in use read the clipboa
 - Typing: QWERTY with digits and accents on long-press, two symbol pages, number pad for number and phone fields, `@` and `/` keys in email and URL fields, an Enter key that follows the field (Search, Send, Next, Done), two-thumb rollover, slide on the space bar to move the cursor, hold delete to delete words, double-tap Shift for caps lock, optional number row.
 - Suggestions and auto-correction come from Android's spell checker (the system language) plus words you type often, which stay on the phone. Delete right after an auto-correction to undo it; tap the word you typed in the strip to keep it from then on.
 - The strip shows the newest clip, from the Mac or copied here, for a few minutes: one tap pastes it. The clipboard button lists recent clips from both sides.
+- Password managers (Bitwarden, 1Password, Google Password Manager) show their logins as chips in the strip on Android 11+, as on Gboard. The chips are drawn by the password manager, so the keyboard never sees the passwords.
+- The emoji key opens recents and categories. Emoji are drawn by the phone's own emoji font, as they are in the app you type into; Apple's emoji artwork is Apple's and can't ship in an Android app.
 - Clips an app marks sensitive (password managers) stay on the phone, except short numeric one-time codes.
 - Long-press the space bar to switch keyboards. Settings → Frog Keyboard has its switches.
 
-Turn it on from the card in the app: **Turn on Frog Keyboard** (Android's keyboard list), then **Switch to Frog Keyboard**. Not there yet: swipe typing, voice typing, emoji and next-word prediction.
+Turn it on from the card in the app: **Turn on Frog Keyboard** (Android's keyboard list), then **Switch to Frog Keyboard**. Not there yet: swipe typing, voice typing, emoji search and skin tones, and next-word prediction.
 
 ### Automatic copy
 
