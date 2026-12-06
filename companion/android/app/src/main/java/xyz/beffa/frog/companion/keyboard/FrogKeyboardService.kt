@@ -151,18 +151,30 @@ class FrogKeyboardService : InputMethodService(), KeyboardView.Listener, Strip.L
         }
         return FrameLayout(this).apply {
             setBackgroundColor(theme.background)
-            addView(column)
+            addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             // Sit above the gesture bar / navigation buttons, with our color behind them.
-            setOnApplyWindowInsetsListener { v, insets ->
+            // Re-apply insets on attach so theme / configuration changes that recreate the input view
+            // inside an already-attached IME window keep the navigation-bar padding.
+            fun applyBottomInset(insets: android.view.WindowInsets) {
                 val bottom = if (Build.VERSION.SDK_INT >= 30) {
                     insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom
                 } else {
                     @Suppress("DEPRECATION") insets.systemWindowInsetBottom
                 }
-                v.setPadding(0, 0, 0, bottom)
+                if (paddingBottom != bottom) setPadding(0, 0, 0, bottom)
+            }
+            setOnApplyWindowInsetsListener { _, insets ->
+                applyBottomInset(insets)
                 insets
             }
+            addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    v.rootWindowInsets?.let(::applyBottomInset)
+                    v.requestApplyInsets()
+                }
+                override fun onViewDetachedFromWindow(v: View) = Unit
+            })
         }
     }
 
