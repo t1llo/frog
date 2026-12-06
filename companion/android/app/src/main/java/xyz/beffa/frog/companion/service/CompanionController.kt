@@ -510,7 +510,7 @@ class CompanionController(context: Context) : Session.Handler {
      */
     private suspend fun waitForAnyMac(candidates: List<PairedMac>, ms: Long): Boolean = coroutineScope {
         val appeared = Channel<Unit>(Channel.CONFLATED)
-        val watcher = if (onLocalNetwork()) {
+        val watcher = if (onLocalNetwork() && NsdFinder.hasLocalNetworkPermission(app)) {
             launch {
                 val match = nsd.findAny(candidates.map { it.id }.toSet(), ms.coerceAtMost(NSD_PASSIVE_MS))
                 if (match != null) {
@@ -596,6 +596,7 @@ class CompanionController(context: Context) : Session.Handler {
     }
 
     private suspend fun findTcpAny(candidates: List<PairedMac>): Pair<TcpPipe, PairedMac>? {
+        if (!NsdFinder.hasLocalNetworkPermission(app)) return null
         for (mac in candidates) {
             for (host in mac.hosts) {
                 val pipe = runCatching { TcpPipe.connect(host, mac.port, Limits.CONNECT_TIMEOUT_MS) }.getOrNull()

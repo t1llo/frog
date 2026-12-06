@@ -1,6 +1,7 @@
 package xyz.beffa.frog.companion.transport
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
@@ -25,6 +26,9 @@ class NsdFinder(private val context: Context) {
     /** Resolves `_frogcompanion._tcp` services and returns the first match whose TXT `id` is in [macIds]. */
     suspend fun findAny(macIds: Set<UUID>, timeoutMs: Long): Match? {
         if (macIds.isEmpty()) return null
+        // On Android 17+ (API 37), calling NsdManager.discoverServices without ACCESS_LOCAL_NETWORK
+        // forces the system NsdPickerActivity popup on screen. Never trigger that from the background.
+        if (!hasLocalNetworkPermission(context)) return null
         val nsd = context.getSystemService(NsdManager::class.java) ?: return null
         val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
         val lock = wifi?.createMulticastLock("frog-companion-nsd")?.apply { setReferenceCounted(false) }
@@ -120,5 +124,10 @@ class NsdFinder(private val context: Context) {
 
     companion object {
         const val SERVICE_TYPE = "_frogcompanion._tcp"
+        const val PERMISSION_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
+
+        fun hasLocalNetworkPermission(context: Context): Boolean =
+            Build.VERSION.SDK_INT < 37 ||
+                context.checkSelfPermission(PERMISSION_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
     }
 }

@@ -40,11 +40,16 @@ private fun permissionAsks(): List<PermissionAsk> = buildList {
         )
     }
     if (Build.VERSION.SDK_INT >= 31) {
+        val nearbyPerms = buildList {
+            add(Manifest.permission.BLUETOOTH_SCAN)
+            add(Manifest.permission.BLUETOOTH_CONNECT)
+            if (Build.VERSION.SDK_INT >= 37) add("android.permission.ACCESS_LOCAL_NETWORK")
+        }
         add(
             PermissionAsk(
                 "Nearby devices",
-                "Reaches your Mac over Bluetooth, away from Wi-Fi. Never your location.",
-                listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT),
+                "Finds your paired Mac silently on Wi-Fi and Bluetooth. Never your location.",
+                nearbyPerms,
             ),
         )
     } else {

@@ -10,6 +10,8 @@ import android.text.format.Formatter
 import android.util.Size
 import android.view.HapticFeedbackConstants
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
@@ -96,6 +98,7 @@ import xyz.beffa.frog.companion.service.CompanionStatus
 import xyz.beffa.frog.companion.service.Link
 import xyz.beffa.frog.companion.service.MacSummary
 import xyz.beffa.frog.companion.service.SendResult
+import xyz.beffa.frog.companion.transport.NsdFinder
 import java.util.UUID
 
 /** Narrows the Recent list. */
@@ -145,6 +148,16 @@ fun HomeScreen(
         }
     }
 
+    var localNetReady by remember { mutableStateOf(NsdFinder.hasLocalNetworkPermission(context)) }
+    val localNetLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        localNetReady = granted || NsdFinder.hasLocalNetworkPermission(context)
+        if (localNetReady) controller.reconnectNow()
+    }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        localNetReady = NsdFinder.hasLocalNetworkPermission(context)
+        onPauseOrDispose {}
+    }
+
     HomeContent(
         status = status,
         history = history,
@@ -152,6 +165,8 @@ fun HomeScreen(
         openedAt = openedAt,
         copiedId = copied,
         keyboard = rememberKeyboardState(),
+        localNetworkReady = localNetReady,
+        onAllowLocalNetwork = { localNetLauncher.launch(NsdFinder.PERMISSION_LOCAL_NETWORK) },
         onSend = {
             // The app has window focus here, so it may read the clipboard directly.
             val snapshot = runCatching { ContentReader.primaryClip(context) }.getOrNull()
@@ -213,6 +228,8 @@ fun HomeContent(
     onTogglePause: () -> Unit = {},
     copiedId: String? = null,
     showAddTile: Boolean = canRequestTile,
+    localNetworkReady: Boolean = true,
+    onAllowLocalNetwork: () -> Unit = {},
     keyboard: KeyboardState = KeyboardState(enabled = false, selected = false),
     onKeyboardNext: (KeyboardState) -> Unit = {},
 ) {
@@ -243,6 +260,20 @@ fun HomeContent(
             modifier = Modifier.fillMaxSize(),
         ) {
             item(key = "mac") { MacCard(status, onSend, onSelectMac, onAddMac, onReconnect, onTogglePause) }
+            if (!localNetworkReady) {
+                item(key = "local-network") {
+                    FrogSection(modifier = Modifier.padding(top = 12.dp)) {
+                        row {
+                            FrogRow(
+                                "Allow Wi-Fi auto-connect",
+                                caption = "Lets Frog find your paired Mac silently on Wi-Fi without asking again.",
+                            ) {
+                                FrogButton("Allow", onAllowLocalNetwork, size = FrogButtonSize.Compact)
+                            }
+                        }
+                    }
+                }
+            }
             item(key = "background") {
                 BackgroundAccess(backgroundReady, onOpenBatterySettings, Modifier.padding(top = 12.dp))
             }
