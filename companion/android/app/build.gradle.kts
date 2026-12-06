@@ -81,6 +81,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.zxing.android.embedded)
+    implementation(libs.androidx.autofill)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit)

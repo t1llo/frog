@@ -44,6 +44,10 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     var status = Status("", Tone.OFF)
         set(value) { if (field != value) { field = value; invalidate() } }
 
+    /** True while password-manager chips cover the strip: only the clipboard button is drawn. */
+    var autofillShowing = false
+        set(value) { if (field != value) { field = value; invalidate() } }
+
     /** True while the clip panel replaces the keys. */
     var panelOpen = false
         set(value) { if (field != value) { field = value; invalidate() } }
@@ -65,6 +69,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
 
     private fun areaAt(x: Float): Area? {
         if (x < button) return Area.CLIP
+        if (autofillShowing && !panelOpen) return null
         if (showingSuggestions()) {
             val w = (width - button) / 3f
             return when (((x - button) / w).toInt().coerceIn(0, 2)) {
@@ -129,6 +134,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         Icons.draw(canvas, Icons.Kind.CLIPBOARD, button / 2, cy, theme.dp(22f), if (panelOpen) theme.accent else theme.ink, iconPaint)
 
         when {
+            autofillShowing && !panelOpen -> Unit
             panelOpen -> {
                 textPaint.color = theme.ink
                 textPaint.typeface = bold

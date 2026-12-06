@@ -39,7 +39,7 @@ class KeyboardTheme(context: Context) {
 
 /** Keyboard glyphs drawn as strokes in a 24-unit box, so they stay sharp at every size and theme. */
 object Icons {
-    enum class Kind { SHIFT, SHIFT_ON, SHIFT_LOCKED, DELETE, ENTER, SEARCH, SEND, NEXT, DONE, CLIPBOARD, GEAR, BACK }
+    enum class Kind { SHIFT, SHIFT_ON, SHIFT_LOCKED, DELETE, ENTER, SEARCH, SEND, NEXT, DONE, CLIPBOARD, GEAR, BACK, EMOJI }
 
     private val path = Path()
 
@@ -95,6 +95,14 @@ object Icons {
             Kind.DONE -> {
                 path.moveTo(5f, 12.5f); path.lineTo(10f, 17.5f); path.lineTo(19.5f, 7f)
                 canvas.drawPath(path, paint)
+            }
+            Kind.EMOJI -> {
+                canvas.drawCircle(12f, 12f, 8.5f, paint)
+                path.moveTo(8.2f, 13.8f); path.quadTo(12f, 17.6f, 15.8f, 13.8f)
+                canvas.drawPath(path, paint)
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(9.3f, 10f, 1.1f, paint)
+                canvas.drawCircle(14.7f, 10f, 1.1f, paint)
             }
             Kind.CLIPBOARD -> {
                 canvas.drawRoundRect(RectF(5.5f, 5f, 18.5f, 21f), 2f, 2f, paint)

@@ -38,7 +38,7 @@ import java.util.Locale
  * every copy on the phone goes to the Mac ([ClipSync]), clips from the Mac wait in the strip to paste with
  * one tap, and the clipboard button lists recent clips from both sides.
  */
-class FrogKeyboardService : InputMethodService(), KeyboardView.Listener, Strip.Listener {
+class FrogKeyboardService : InputMethodService(), KeyboardView.Listener, Strip.Listener, EmojiPanel.Listener {
 
     private lateinit var theme: KeyboardTheme
     private lateinit var prefs: KeyboardPrefs
@@ -50,6 +50,8 @@ class FrogKeyboardService : InputMethodService(), KeyboardView.Listener, Strip.L
     private var keys: KeyboardView? = null
     private var strip: Strip? = null
     private var panel: ClipPanel? = null
+    private var emoji: EmojiPanel? = null
+    private var autofill: AutofillRow? = null
 
     // Editor state ---------------------------------------------------------------------------------
     private var field = FieldKind.TEXT
@@ -117,19 +119,34 @@ class FrogKeyboardService : InputMethodService(), KeyboardView.Listener, Strip.L
         val keyboard = KeyboardView(this, theme, this)
         val stripView = Strip(this, theme, this)
         val clipPanel = ClipPanel(this, theme) { pasteHistory(it) }.apply { visibility = View.GONE }
+        val emojiPanel = EmojiPanel(this, theme, this).apply { visibility = View.GONE }
+        val autofillRow = AutofillRow(this, theme)
         val overlay = KeyOverlay(this, theme)
         keyboard.overlay = overlay
         keys = keyboard
         strip = stripView
         panel = clipPanel
+        emoji = emojiPanel
+        autofill = autofillRow
 
         val body = FrameLayout(this).apply {
             addView(keyboard, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(clipPanel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(emojiPanel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        // Password-manager chips sit over the strip, right of the clipboard button.
+        val stripBox = FrameLayout(this).apply {
+            addView(stripView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(
+                autofillRow,
+                FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, theme.stripHeight.toInt()).apply {
+                    marginStart = theme.dp(48f).toInt()
+                },
+            )
         }
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(stripView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(stripBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         return FrameLayout(this).apply {
@@ -215,6 +232,7 @@ class FrogKeyboardService : InputMethodService(), KeyboardView.Listener, Strip.L
 
     override fun onFinishInputView(finishingInput: Boolean) {
         keys?.cancelAll()
+        showAutofill(emptyList())
         composing.clear()
         saveLearned(force = true)
         super.onFinishInputView(finishingInput)
@@ -411,6 +429,10 @@ class FrogKeyboardService : InputMethodService(), KeyboardView.Listener, Strip.L
 
     override fun onSwitch(type: KeyType) {
         val k = keys ?: return
+        if (type == KeyType.EMOJI) {
+            openEmoji()
+            return
+        }
         k.layout = when (type) {
             KeyType.TO_SYMBOLS -> Layouts.symbols(field)
             KeyType.TO_MORE_SYMBOLS -> Layouts.moreSymbols(field)
@@ -513,7 +535,7 @@ class FrogKeyboardService : InputMethodService(), KeyboardView.Listener, Strip.L
         s.status = when {
             !status.paired -> Strip.Status("Pair with your Mac", Strip.Tone.OFF)
             !prefs.sendCopies -> Strip.Status("Sending copies is off", Strip.Tone.OFF)
-            status.link == Link.WIFI || status.link == Link.BLUETOOTH -> Strip.Status("Clipboard shared with $mac", Strip.Tone.GOOD)
+            status.link == Link.WIFI || status.link == Link.BLUETOOTH -> Strip.Status(mac, Strip.Tone.GOOD)
             else -> Strip.Status("Looking for $mac…", Strip.Tone.WAITING)
         }
     }
@@ -549,6 +571,7 @@ class FrogKeyboardService : InputMethodService(), KeyboardView.Listener, Strip.L
             currentInputConnection?.finishComposingText()
             composing.clear()
         }
+        emoji?.visibility = View.GONE
         p.fixedHeight = k.height
         p.show(history, status.paired, status.macName)
         p.visibility = View.VISIBLE
@@ -559,8 +582,49 @@ class FrogKeyboardService : InputMethodService(), KeyboardView.Listener, Strip.L
 
     private fun closePanel() {
         panel?.visibility = View.GONE
+        emoji?.visibility = View.GONE
         keys?.visibility = View.VISIBLE
         strip?.panelOpen = false
+    }
+
+    private fun openEmoji() {
+        val k = keys ?: return
+        val e = emoji ?: return
+        closePanel()
+        if (composing.isNotEmpty()) finishWord(autocorrect = true, separator = "")
+        e.fixedHeight = k.height
+        e.open()
+        e.visibility = View.VISIBLE
+        k.visibility = View.INVISIBLE
+        refreshStrip()
+    }
+
+    override fun onEmoji(emoji: String) {
+        val ic = currentInputConnection ?: return
+        correction = null
+        autoSpace = false
+        ic.commitText(emoji, 1)
+    }
+
+    override fun onEmojiClose() {
+        closePanel()
+        updateAutoShift()
+    }
+
+    // Password managers ----------------------------------------------------------------------------
+
+    override fun onCreateInlineSuggestionsRequest(uiExtras: android.os.Bundle): android.view.inputmethod.InlineSuggestionsRequest? =
+        if (Build.VERSION.SDK_INT >= 30) runCatching { AutofillRow.request(this, theme) }.getOrNull() else null
+
+    override fun onInlineSuggestionsResponse(response: android.view.inputmethod.InlineSuggestionsResponse): Boolean {
+        if (Build.VERSION.SDK_INT < 30) return false
+        AutofillRow.inflate(this, response.inlineSuggestions) { views -> showAutofill(views) }
+        return true
+    }
+
+    private fun showAutofill(views: List<View>) {
+        autofill?.show(views)
+        strip?.autofillShowing = views.isNotEmpty()
     }
 
     private fun pasteHistory(item: HistoryItem) {

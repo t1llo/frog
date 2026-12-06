@@ -1,7 +1,7 @@
 package xyz.beffa.frog.companion.keyboard
 
 /** What a key does. Character keys carry their text; the rest are actions. */
-enum class KeyType { CHAR, SHIFT, DELETE, SPACE, ENTER, TO_SYMBOLS, TO_LETTERS, TO_MORE_SYMBOLS, TO_NUMBERS }
+enum class KeyType { CHAR, SHIFT, DELETE, SPACE, ENTER, TO_SYMBOLS, TO_LETTERS, TO_MORE_SYMBOLS, TO_NUMBERS, EMOJI }
 
 /**
  * One key. [width] is in key units (a row of ten letters is 10 units). [hint] is drawn small in the
@@ -59,7 +59,12 @@ object Layouts {
             FieldKind.EMAIL, FieldKind.URL -> Key.char(".", more = ".com .org .net - _")
             else -> Key.char(".", hint = "!", more = "? , ' \" - : ; …")
         }
-        return listOf(toOther, left, Key(KeyType.SPACE, width = 5f), period, Key(KeyType.ENTER, width = 1.5f))
+        // Passwords get no emoji key: the space bar takes its room.
+        return if (field == FieldKind.PASSWORD) {
+            listOf(toOther, left, Key(KeyType.SPACE, width = 5f), period, Key(KeyType.ENTER, width = 1.5f))
+        } else {
+            listOf(toOther, left, Key(KeyType.EMOJI), Key(KeyType.SPACE, width = 4f), period, Key(KeyType.ENTER, width = 1.5f))
+        }
     }
 
     fun letters(field: FieldKind, numberRow: Boolean): KeyboardLayout {

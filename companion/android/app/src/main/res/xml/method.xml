@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Frog Keyboard. Its settings open the app's Settings screen. -->
+<!-- Frog Keyboard. Its settings open the app's Settings screen. Password managers show their
+     suggestions inline, in the strip above the keys (Android 11+). -->
 <input-method xmlns:android="http://schemas.android.com/apk/res/android"
     android:settingsActivity="xyz.beffa.frog.companion.ui.MainActivity"
     android:supportsSwitchingToNextInputMethod="true"
+    android:supportsInlineSuggestions="true"
     android:isDefault="false">
     <subtype
         android:label="@string/keyboard_subtype"

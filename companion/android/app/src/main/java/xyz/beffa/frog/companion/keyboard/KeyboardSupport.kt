@@ -45,6 +45,11 @@ class KeyboardPrefs(context: Context) {
         get() = prefs.getBoolean("sound", false)
         set(v) = prefs.edit().putBoolean("sound", v).apply()
 
+    /** Most recent first. */
+    var recentEmoji: List<String>
+        get() = prefs.getString("recent_emoji", null)?.split(' ')?.filter { it.isNotEmpty() }.orEmpty()
+        set(v) = prefs.edit().putString("recent_emoji", v.joinToString(" ")).apply()
+
     var learnedWords: String?
         get() = prefs.getString("learned_words", null)
         set(v) = prefs.edit().putString("learned_words", v).apply()

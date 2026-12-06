@@ -131,7 +131,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         for (row in slots) for (slot in row) drawKey(canvas, slot)
     }
 
-    private fun isSpecial(key: Key) = key.type != KeyType.CHAR && key.type != KeyType.SPACE
+    private fun isSpecial(key: Key) = key.type != KeyType.CHAR && key.type != KeyType.SPACE && key.type != KeyType.EMOJI
 
     private fun drawKey(canvas: Canvas, slot: Slot) {
         val key = slot.key
@@ -174,6 +174,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                 cx, cy, icon, theme.ink, iconPaint,
             )
             KeyType.DELETE -> Icons.draw(canvas, Icons.Kind.DELETE, cx, cy, icon, theme.ink, iconPaint)
+            KeyType.EMOJI -> Icons.draw(canvas, Icons.Kind.EMOJI, cx, cy, icon * 0.9f, theme.ink, iconPaint)
             KeyType.ENTER -> {
                 val kind = when (enterLook) {
                     EnterLook.NEWLINE -> Icons.Kind.ENTER
@@ -285,7 +286,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                     listener.onShiftTap()
                 }
             }
-            KeyType.TO_SYMBOLS, KeyType.TO_LETTERS, KeyType.TO_MORE_SYMBOLS, KeyType.TO_NUMBERS -> {
+            KeyType.TO_SYMBOLS, KeyType.TO_LETTERS, KeyType.TO_MORE_SYMBOLS, KeyType.TO_NUMBERS, KeyType.EMOJI -> {
                 touch.done = true
                 listener.onSwitch(slot.key.type)
             }
