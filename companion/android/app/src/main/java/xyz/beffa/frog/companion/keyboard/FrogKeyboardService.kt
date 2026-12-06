@@ -46,6 +46,7 @@ class FrogKeyboardService :
     KeyboardView.Listener,
     Strip.Listener,
     EmojiPanel.Listener,
+    EmojiSearchBar.Listener,
     ClipPanel.Listener,
     QuickPanel.Listener {
 
@@ -68,10 +69,15 @@ class FrogKeyboardService :
 
     private var keys: KeyboardView? = null
     private var strip: Strip? = null
+    private var emojiSearchBar: EmojiSearchBar? = null
+    private var stripBoxRef: FrameLayout? = null
     private var clipPanel: ClipPanel? = null
     private var quickPanel: QuickPanel? = null
     private var emoji: EmojiPanel? = null
     private var autofill: AutofillRow? = null
+
+    private var emojiSearchActive = false
+    private val emojiQuery = StringBuilder()
 
     // Editor state ---------------------------------------------------------------------------------
     private var field = FieldKind.TEXT
@@ -163,6 +169,7 @@ class FrogKeyboardService :
         appliedAppearanceKey = appearanceKey()
         val keyboard = KeyboardView(this, theme, this)
         val stripView = Strip(this, theme, this)
+        val searchBar = EmojiSearchBar(this, theme, this).apply { visibility = View.GONE }
         val clips = ClipPanel(this, theme, this).apply { visibility = View.GONE }
         val quick = QuickPanel(this, theme, this).apply { visibility = View.GONE }
         val emojiPanel = EmojiPanel(this, theme, this).apply { visibility = View.GONE }
@@ -171,6 +178,7 @@ class FrogKeyboardService :
         keyboard.overlay = overlay
         keys = keyboard
         strip = stripView
+        emojiSearchBar = searchBar
         clipPanel = clips
         quickPanel = quick
         emoji = emojiPanel
@@ -193,9 +201,11 @@ class FrogKeyboardService :
                 },
             )
         }
+        stripBoxRef = stripBox
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(stripBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(searchBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         return FrameLayout(this).apply {
@@ -323,6 +333,7 @@ class FrogKeyboardService :
         swipeDeleteSpan = 0
         pendingRecomposeAfterDelete = false
         autoSpace = false
+        exitEmojiSearch(restoreEmojiPanel = false)
 
         keyLayout = prefs.keyLayout
         suggestionLanguages = prefs.suggestionLanguages
@@ -420,12 +431,16 @@ class FrogKeyboardService :
     override fun onKeyFeedback() = onKeyFeedback(KeyFeedback.STANDARD)
 
     override fun onKeyReleaseFeedback() {
-        if (prefs.vibrate && Build.VERSION.SDK_INT >= 27) {
-            keys?.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_RELEASE)
-        }
+        // Single crisp press haptic only (no double-pulse buzz on release), matching Gboard's linear-motor feel.
     }
 
     override fun onText(text: String) {
+        if (emojiSearchActive) {
+            emojiQuery.append(text)
+            refreshEmojiSearch()
+            if (!shiftHeld && keys?.shift == ShiftState.ON) keys?.shift = ShiftState.OFF
+            return
+        }
         val ic = currentInputConnection ?: return
         strip?.toolbarForced = false
         // Dismiss the paste chip once typing begins, just like Gboard.
@@ -460,6 +475,13 @@ class FrogKeyboardService :
     }
 
     override fun onSpace() {
+        if (emojiSearchActive) {
+            if (emojiQuery.isNotEmpty() && !emojiQuery.endsWith(' ')) {
+                emojiQuery.append(' ')
+                refreshEmojiSearch()
+            }
+            return
+        }
         val ic = currentInputConnection ?: return
         strip?.toolbarForced = false
         correction = null
@@ -519,6 +541,13 @@ class FrogKeyboardService :
     }
 
     override fun onDelete(repeat: Int) {
+        if (emojiSearchActive) {
+            if (emojiQuery.isNotEmpty()) {
+                if (repeat > WORD_DELETE_AFTER) emojiQuery.clear() else emojiQuery.deleteCharAt(emojiQuery.lastIndex)
+                refreshEmojiSearch()
+            }
+            return
+        }
         val ic = currentInputConnection ?: return
         strip?.toolbarForced = false
         autoSpace = false
@@ -667,6 +696,10 @@ class FrogKeyboardService :
     }
 
     override fun onEnter() {
+        if (emojiSearchActive) {
+            exitEmojiSearch(restoreEmojiPanel = false)
+            return
+        }
         val ic = currentInputConnection ?: return
         strip?.toolbarForced = false
         correction = null
@@ -1031,6 +1064,7 @@ class FrogKeyboardService :
                 prefs.bottomLift,
                 prefs.numberRow,
                 prefs.autocorrect,
+                prefs.autoCapitalize,
             )
         }
         k.visibility = View.INVISIBLE
@@ -1092,7 +1126,13 @@ class FrogKeyboardService :
 
     override fun onToggleAutocorrect() {
         prefs.autocorrect = !prefs.autocorrect
-        quickPanel?.showAppearance(prefs.themeStyle, prefs.heightPreset, prefs.bottomLift, prefs.numberRow, prefs.autocorrect)
+        quickPanel?.showAppearance(prefs.themeStyle, prefs.heightPreset, prefs.bottomLift, prefs.numberRow, prefs.autocorrect, prefs.autoCapitalize)
+    }
+
+    override fun onToggleAutoCapitalize() {
+        prefs.autoCapitalize = !prefs.autoCapitalize
+        quickPanel?.showAppearance(prefs.themeStyle, prefs.heightPreset, prefs.bottomLift, prefs.numberRow, prefs.autocorrect, prefs.autoCapitalize)
+        updateAutoShift()
     }
 
     override fun onSwitchSystemKeyboard() = FrogKeyboard.showPicker(this)
@@ -1187,6 +1227,52 @@ class FrogKeyboardService :
     }
 
     override fun onEmojiClose() = onBackFromPanel()
+
+    override fun onEmojiSearchStart() {
+        emojiSearchActive = true
+        emojiQuery.clear()
+        closePanel(animate = false)
+        keys?.apply {
+            if (layout.name != "letters") {
+                layout = Layouts.letters(field, prefs.numberRow, keyLayout, suggestionLanguages, showLanguageKey)
+            }
+            shift = ShiftState.OFF
+        }
+        stripBoxRef?.visibility = View.GONE
+        emojiSearchBar?.visibility = View.VISIBLE
+        refreshEmojiSearch()
+    }
+
+    override fun onPickSearchEmoji(emoji: String) {
+        prefs.recordEmoji(emoji)
+        onEmoji(emoji)
+    }
+
+    override fun onClearEmojiSearch() {
+        emojiQuery.clear()
+        refreshEmojiSearch()
+    }
+
+    override fun onCloseEmojiSearch() = exitEmojiSearch(restoreEmojiPanel = true)
+
+    private fun exitEmojiSearch(restoreEmojiPanel: Boolean) {
+        if (!emojiSearchActive && emojiSearchBar?.visibility != View.VISIBLE) return
+        emojiSearchActive = false
+        emojiQuery.clear()
+        emojiSearchBar?.visibility = View.GONE
+        stripBoxRef?.visibility = View.VISIBLE
+        if (restoreEmojiPanel) openEmoji(animate = true) else refreshStrip()
+    }
+
+    private fun refreshEmojiSearch() {
+        val q = emojiQuery.toString()
+        val matches = if (q.isBlank()) {
+            prefs.loadEmojiUsage().recentStrip(24)
+        } else {
+            EmojiData.search(q, limit = 40)
+        }
+        emojiSearchBar?.update(q, matches)
+    }
 
     // Password managers ----------------------------------------------------------------------------
 

@@ -75,12 +75,13 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
 
     private enum class Area { BACK, MENU, CLIP, EMOJI, LANGUAGE, APPEARANCE, GEAR, S0, S1, S2, CHIP }
 
-    private val leftAnchorX get() = theme.dp(22.3f)
-    private val rightAnchorX get() = width - theme.dp(23.2f)
-    private val sideHit get() = theme.dp(46f)
-    // Exact Gboard suggestion column span (30dp..width-31.6dp -> 3 x 116.6dp slots).
-    private val sugLeft get() = theme.dp(30f)
-    private val sugRight get() = width - theme.dp(31.6f)
+    private val s get() = theme.widthScale
+    private val leftAnchorX get() = theme.dp(22.3f * s)
+    private val rightAnchorX get() = width - theme.dp(23.2f * s)
+    private val sideHit get() = theme.dp(46f * s)
+    // Exact Gboard suggestion column span (width-scaled so 360dp and 411dp screens match Gboard 1:1).
+    private val sugLeft get() = theme.dp(30f * s)
+    private val sugRight get() = width - theme.dp(31.6f * s)
     private var topShadowShader: android.graphics.LinearGradient? = null
     private var topShadowWidth = 0
 
@@ -263,18 +264,18 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         val cx = leftAnchorX
         if (pressedArea == Area.MENU) {
             paint.color = theme.pressedKey
-            canvas.drawCircle(cx, cy, theme.dp(18f), paint)
+            canvas.drawCircle(cx, cy, theme.dp(17.5f * s), paint)
         }
         val kind = if (toolbarForced && suggestions.isNotEmpty()) Icons.Kind.BACK else Icons.Kind.GRID
-        Icons.draw(canvas, kind, cx, cy, theme.dp(24f), theme.ink, iconPaint, theme.dp(2.05f))
+        Icons.draw(canvas, kind, cx, cy, theme.dp(23.5f * s), theme.ink, iconPaint, theme.dp(2.0f * s))
     }
 
     private fun drawRightClipCircle(canvas: Canvas, cy: Float) {
-        // Exact Gboard right-hand circular surface pill (34dp = 89px diameter at width - 23.2dp).
+        // Exact Gboard right-hand circular surface pill (width-scaled to match Gboard across 360dp..411dp).
         val cx = rightAnchorX
         paint.color = if (pressedArea == Area.CLIP) theme.pressedKey else theme.key
-        canvas.drawCircle(cx, cy, theme.dp(17f), paint)
-        Icons.draw(canvas, Icons.Kind.CLIPBOARD, cx, cy, theme.dp(20f), theme.ink, iconPaint, theme.dp(1.9f))
+        canvas.drawCircle(cx, cy, theme.dp(17f * s), paint)
+        Icons.draw(canvas, Icons.Kind.CLIPBOARD, cx, cy, theme.dp(20f * s), theme.ink, iconPaint, theme.dp(1.9f * s))
 
         val dotColor = when {
             chip != null && !autofillShowing -> theme.accent
@@ -283,12 +284,12 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
             else -> null
         }
         if (dotColor != null) {
-            val dx = cx + theme.dp(12f)
-            val dy = cy - theme.dp(12f)
+            val dx = cx + theme.dp(12f * s)
+            val dy = cy - theme.dp(12f * s)
             paint.color = theme.stripBackground
-            canvas.drawCircle(dx, dy, theme.dp(4.1f), paint)
+            canvas.drawCircle(dx, dy, theme.dp(4.1f * s), paint)
             paint.color = dotColor
-            canvas.drawCircle(dx, dy, theme.dp(2.8f), paint)
+            canvas.drawCircle(dx, dy, theme.dp(2.8f * s), paint)
         }
     }
 
@@ -302,9 +303,9 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     private fun drawIcon(canvas: Canvas, area: Area, kind: Icons.Kind, cx: Float, cy: Float, tint: Int) {
         if (pressedArea == area) {
             paint.color = theme.pressedKey
-            canvas.drawCircle(cx, cy, theme.dp(18f), paint)
+            canvas.drawCircle(cx, cy, theme.dp(17.5f * s), paint)
         }
-        Icons.draw(canvas, kind, cx, cy, theme.dp(24f), tint, iconPaint, theme.dp(2.0f))
+        Icons.draw(canvas, kind, cx, cy, theme.dp(23.5f * s), tint, iconPaint, theme.dp(2.0f * s))
     }
 
     private fun drawChip(canvas: Canvas, cy: Float) {

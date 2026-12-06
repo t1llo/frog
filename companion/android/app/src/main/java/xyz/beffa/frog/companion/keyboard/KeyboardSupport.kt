@@ -30,7 +30,7 @@ class KeyboardPrefs(context: Context) {
         get() = prefs.getBoolean("autocorrect", true)
         set(v) = prefs.edit().putBoolean("autocorrect", v).apply()
     var autoCapitalize: Boolean
-        get() = prefs.getBoolean("auto_capitalize", true)
+        get() = prefs.getBoolean("auto_capitalize", false)
         set(v) = prefs.edit().putBoolean("auto_capitalize", v).apply()
     var doubleSpacePeriod: Boolean
         get() = prefs.getBoolean("double_space_period", true)
@@ -45,10 +45,24 @@ class KeyboardPrefs(context: Context) {
         get() = prefs.getBoolean("sound", false)
         set(v) = prefs.edit().putBoolean("sound", v).apply()
 
-    /** Most recent first. */
+    /** Most recent first (legacy). */
     var recentEmoji: List<String>
         get() = prefs.getString("recent_emoji", null)?.split(' ')?.filter { it.isNotEmpty() }.orEmpty()
         set(v) = prefs.edit().putString("recent_emoji", v.joinToString(" ")).apply()
+
+    /** Frequency + recency emoji usage table. */
+    var emojiUsageRaw: String?
+        get() = prefs.getString("emoji_usage", null)
+        set(v) = prefs.edit().putString("emoji_usage", v).apply()
+
+    fun loadEmojiUsage(): EmojiUsage = EmojiUsage.decode(emojiUsageRaw, recentEmoji)
+
+    fun recordEmoji(emoji: String): EmojiUsage {
+        val usage = loadEmojiUsage()
+        usage.record(emoji)
+        emojiUsageRaw = usage.encode()
+        return usage
+    }
 
     var learnedWords: String?
         get() = prefs.getString("learned_words", null)

@@ -35,8 +35,8 @@ enum class KeyboardHeight(val id: String, val label: String, val rowDp: Float) {
 
 enum class KeyboardLift(val id: String, val label: String, val extraBottomDp: Float) {
     LOW("low", "Low", 0f),
-    NORMAL("normal", "Normal", 6.5f),
-    RAISED("raised", "Raised", 18f);
+    NORMAL("normal", "Normal", 0f),
+    RAISED("raised", "Raised", 16f);
 
     companion object {
         fun byId(id: String?): KeyboardLift = entries.firstOrNull { it.id == id } ?: NORMAL
@@ -121,14 +121,16 @@ class KeyboardTheme(
     val warning = if (dark) 0xFFE0A84A.toInt() else 0xFFB7791F.toInt()
     val danger = if (dark) 0xFFE56B6F.toInt() else 0xFFC83E43.toInt()
 
-    // Exact pixel-measured Gboard geometry: 58.9dp row pitch, 47.1dp (124px) key face, 11.8dp (31px) row gap.
-    val rowHeight = dp(heightPreset.rowDp)
-    val stripHeight = dp(46.8f)
+    // Width-scaled Gboard geometry: matches Gboard's exact physical proportions on both 360dp (CPH2791/OnePlus)
+    // and 411dp (Pixel) screens (~154px row pitch, ~123px key face, ~31px row gap at 1080px width).
+    val widthScale = (context.resources.configuration.screenWidthDp.coerceIn(320, 440) / 411f)
+    val rowHeight = dp(heightPreset.rowDp * widthScale)
+    val stripHeight = dp(46.8f * widthScale)
     val extraBottomPx = dp(bottomLift.extraBottomDp).toInt()
-    val sidePadding = dp(2f)
-    val gapX = dp(2.65f)
-    val gapY = dp(5.9f)
-    val radius = dp(7f)
+    val sidePadding = dp(2f * widthScale)
+    val gapX = dp(2.65f * widthScale)
+    val gapY = dp(5.9f * widthScale)
+    val radius = dp(7f * widthScale)
 
     private fun buildPalette(context: Context, style: KeyboardThemeStyle, dark: Boolean): Palette {
         if (style == KeyboardThemeStyle.DYNAMIC && Build.VERSION.SDK_INT >= 31) {

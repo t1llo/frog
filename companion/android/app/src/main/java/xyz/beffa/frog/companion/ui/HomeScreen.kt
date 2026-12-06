@@ -416,7 +416,7 @@ private fun HowToSend(autoCopyOn: Boolean, showAddTile: Boolean, onAddTile: () -
                 caption = if (autoCopyOn) {
                     "Sent to your Mac the moment you copy them."
                 } else {
-                    "The Send to Mac tile, or Send clipboard in the notification."
+                    "The Send to Mac tile, or hold the Frog icon."
                 },
             )
         }

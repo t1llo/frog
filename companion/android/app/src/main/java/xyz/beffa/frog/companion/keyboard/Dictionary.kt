@@ -164,9 +164,11 @@ class WordPredictor(
             .forEachIndexed { i, s -> offer(s, 90 + i * 60) }
 
         // 5. Offline fuzzy typo correction (also backfills slot 3 when fewer than 2 candidates exist).
+        val spellerKnowsWord = spellerCheck?.word == typed && spellerCheck.inDictionary
         var fuzzyFix: String? = null
         if (typed.length >= 2 && typed.none { it.isDigit() }) {
-            val typedFoldedLen = fold(typed).length
+            val typedFolded = fold(typed)
+            val typedFoldedLen = typedFolded.length
             var bestFuzzyScore = Int.MAX_VALUE
             activeDicts.forEachIndexed { langIdx, dict ->
                 val langPenalty = langIdx * 260
@@ -178,7 +180,11 @@ class WordPredictor(
                     val base = if (inAnyDict) 260 else if (dist == 1) 70 else 280
                     val sc = base + lengthPenalty + langPenalty + e.rank / 10
                     offer(e.word, sc)
-                    val canAuto = !inAnyDict && dist == 1 && (!isShorter || typedFoldedLen >= 4) && !hasPrefixCompletion
+                    // Only auto-correct high-confidence typos (common word or adjacent transposition) and never
+                    // override a word Android's own spell checker confirmed as valid.
+                    val isHighConfidence = e.rank < 450 || isAdjacentTransposition(typedFolded, e.folded)
+                    val canAuto = !inAnyDict && !spellerKnowsWord && dist == 1 && isHighConfidence &&
+                        (!isShorter || typedFoldedLen >= 4) && !hasPrefixCompletion
                     if (canAuto && sc < bestFuzzyScore && learnedCount < 2) {
                         bestFuzzyScore = sc
                         fuzzyFix = applyCase(e.word, typed, locale)
@@ -222,6 +228,21 @@ class WordPredictor(
         typed.firstOrNull()?.isUpperCase() == true -> suggestion.replaceFirstChar { it.titlecase(locale) }
         // Preserve natural capitalization of German nouns (e.g. "Haus", "Zürich") when user typed lowercase.
         else -> suggestion
+    }
+
+    /** True when [a] and [b] differ by swapping one adjacent pair of letters (e.g. "teh" <-> "the"). */
+    private fun isAdjacentTransposition(a: String, b: String): Boolean {
+        if (a.length != b.length || a.length < 2) return false
+        var i = 0
+        while (i < a.length && a[i] == b[i]) i++
+        if (i >= a.length - 1) return false
+        if (a[i] != b[i + 1] || a[i + 1] != b[i]) return false
+        var j = i + 2
+        while (j < a.length) {
+            if (a[j] != b[j]) return false
+            j++
+        }
+        return true
     }
 
     companion object {

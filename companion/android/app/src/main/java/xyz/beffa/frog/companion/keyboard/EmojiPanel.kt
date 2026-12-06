@@ -26,6 +26,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
     interface Listener {
         fun onEmoji(emoji: String)
         fun onEmojiClose()
+        fun onEmojiSearchStart()
         fun onDelete(repeat: Int)
         fun onDeleteRelease()
         fun onKeyFeedback()
@@ -48,6 +49,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         addView(grid)
         setOnScrollChangeListener { _, _, y, _, _ -> bar.selected = grid.sectionAt(y) }
     }
+    private val searchBar = SearchTriggerView()
     private val bar = Bar()
 
     var fixedHeight = 0
@@ -55,20 +57,69 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
 
     init {
         setBackgroundColor(theme.background)
+        val searchHeight = theme.dp(42f).toInt()
         val barHeight = theme.dp(48f).toInt()
-        addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply { bottomMargin = barHeight })
+        addView(searchBar, LayoutParams(LayoutParams.MATCH_PARENT, searchHeight, android.view.Gravity.TOP))
+        addView(
+            scroll,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply {
+                topMargin = searchHeight
+                bottomMargin = barHeight
+            },
+        )
         addView(bar, LayoutParams(LayoutParams.MATCH_PARENT, barHeight, android.view.Gravity.BOTTOM))
+    }
+
+    @SuppressLint("ViewConstructor")
+    private inner class SearchTriggerView : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val pill = RectF()
+        private var down = false
+
+        override fun onDraw(canvas: Canvas) {
+            canvas.drawColor(theme.background)
+            val h = theme.dp(34f)
+            val cy = height / 2f
+            pill.set(theme.dp(10f), cy - h / 2f, width - theme.dp(10f), cy + h / 2f)
+            paint.color = if (down) theme.pressedKey else theme.key
+            canvas.drawRoundRect(pill, h / 2f, h / 2f, paint)
+            Icons.draw(canvas, Icons.Kind.SEARCH, pill.left + theme.dp(18f), cy, theme.dp(17f), theme.muted, iconPaint, theme.dp(1.8f))
+            textPaint.color = theme.muted
+            textPaint.typeface = theme.keyFace
+            textPaint.textSize = theme.sp(14.5f)
+            val fm = textPaint.fontMetrics
+            canvas.drawText("Search emoji", pill.left + theme.dp(35f), cy - (fm.ascent + fm.descent) / 2f, textPaint)
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { down = true; invalidate() }
+                MotionEvent.ACTION_UP -> {
+                    if (down) {
+                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        listener.onEmojiSearchStart()
+                    }
+                    down = false
+                    invalidate()
+                }
+                MotionEvent.ACTION_CANCEL -> { down = false; invalidate() }
+            }
+            return true
+        }
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         super.onMeasure(widthMeasureSpec, if (fixedHeight > 0) MeasureSpec.makeMeasureSpec(fixedHeight, MeasureSpec.EXACTLY) else heightMeasureSpec)
     }
 
-    /** Rebuilds the sections (recents change) and scrolls to the top. */
+    /** Rebuilds the sections with Gboard-style frequent/recent emojis always first, and scrolls to top. */
     fun open() {
-        val recent = prefs.recentEmoji
+        val recent = prefs.loadEmojiUsage().recentStrip(MAX_RECENT)
         sections = buildList {
-            if (recent.isNotEmpty()) add(Section("🕘", "Recently used", recent))
+            add(Section("🕘", "Recent", recent))
             available.forEach { add(Section(it.icon, it.name, it.emojis)) }
         }
         grid.rebuild()
@@ -78,7 +129,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
     }
 
     private fun picked(emoji: String) {
-        prefs.recentEmoji = (listOf(emoji) + prefs.recentEmoji.filter { it != emoji }).take(MAX_RECENT)
+        prefs.recordEmoji(emoji)
         listener.onEmoji(emoji)
     }
 

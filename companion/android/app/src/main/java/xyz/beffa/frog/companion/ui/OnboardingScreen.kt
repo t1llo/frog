@@ -34,7 +34,7 @@ private fun permissionAsks(): List<PermissionAsk> = buildList {
         add(
             PermissionAsk(
                 "Notifications",
-                "Shows the connection and a Send clipboard button.",
+                "Tells you when your Mac sends a file.",
                 listOf(Manifest.permission.POST_NOTIFICATIONS),
             ),
         )

@@ -13,6 +13,7 @@ import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import androidx.core.graphics.ColorUtils
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -98,6 +99,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
 
     private var slots: List<List<Slot>> = emptyList()
     private val pressed = HashSet<Key>()
+    private val releaseFade = HashMap<Key, Long>()
     private var preserveTouchesOnLayoutSwap = false
     private var spaceTrackpadActive = false
 
@@ -179,12 +181,17 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(theme.background)
+        val now = SystemClock.uptimeMillis()
+        var animating = false
         slots.forEachIndexed { rowIndex, row ->
-            for (slot in row) drawKey(canvas, slot, rowIndex)
+            for (slot in row) {
+                if (drawKey(canvas, slot, rowIndex, now)) animating = true
+            }
         }
+        if (animating) postInvalidateOnAnimation()
     }
 
-    private fun drawKey(canvas: Canvas, slot: Slot, rowIndex: Int) {
+    private fun drawKey(canvas: Canvas, slot: Slot, rowIndex: Int, now: Long): Boolean {
         val key = slot.key
         val face = slot.face
         val isEnter = key.type == KeyType.ENTER
@@ -192,21 +199,38 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         val special = isSpecial(key, rowIndex)
         val radius = if (isPill(key)) face.height() / 2f else theme.radius
         val isPressed = key in pressed
-
-        keyPaint.color = when {
-            isPressed && (special || isEnter) -> theme.pressedSpecialKey
-            isPressed -> theme.pressedKey
+        val restColor = when {
             isEnter -> theme.enterKey
             isShiftLocked -> theme.accent
             special -> theme.specialKey
             else -> theme.key
         }
+        val pressColor = if (special || isEnter) theme.pressedSpecialKey else theme.pressedKey
+        var fadeActive = false
+        keyPaint.color = if (isPressed) {
+            pressColor
+        } else {
+            val releasedAt = releaseFade[key]
+            if (releasedAt != null) {
+                val elapsed = now - releasedAt
+                if (elapsed in 0 until PRESS_FADE_MS) {
+                    fadeActive = true
+                    val frac = 1f - (elapsed.toFloat() / PRESS_FADE_MS)
+                    ColorUtils.blendARGB(restColor, pressColor, frac)
+                } else {
+                    releaseFade.remove(key)
+                    restColor
+                }
+            } else {
+                restColor
+            }
+        }
         canvas.drawRoundRect(face, radius, radius, keyPaint)
 
         val cx = face.centerX()
         val cy = face.centerY()
-        val icon = min(face.height() * 0.61f, theme.dp(28.8f))
-        val stroke = theme.dp(2.0f)
+        val icon = min(face.height() * 0.56f, theme.dp(26.5f))
+        val stroke = theme.dp(1.9f)
         val glyphAlpha = if (spaceTrackpadActive && key.type != KeyType.SPACE) 90 else 255
 
         when (key.type) {
@@ -217,13 +241,14 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                 labelPaint.alpha = glyphAlpha
                 labelPaint.typeface = theme.keyFace
                 labelPaint.letterSpacing = 0f
-                val charSp = when {
-                    text.length > 1 -> 16f
-                    bottomPunct -> 25f
-                    layout.units > 10.5f -> 24.5f
-                    else -> 27.5f
+                // Size keycap labels proportionally to key face (dp-based like Gboard, never inflated by fontScale).
+                val charPx = when {
+                    text.length > 1 -> min(face.height() * 0.34f, theme.dp(15f))
+                    bottomPunct -> min(face.height() * 0.45f, theme.dp(22f))
+                    layout.units > 10.5f -> min(face.height() * 0.44f, face.width() * 0.68f)
+                    else -> min(face.height() * 0.47f, face.width() * 0.68f)
                 }
-                labelPaint.textSize = theme.sp(charSp)
+                labelPaint.textSize = charPx
                 if (text.length == 1 && !bottomPunct && text[0].isLowerCase()) {
                     drawOpticalCentered(canvas, text, cx, cy, labelPaint)
                 } else {
@@ -233,8 +258,8 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                     hintPaint.color = theme.hintInk
                     hintPaint.alpha = glyphAlpha
                     hintPaint.typeface = theme.keyFace
-                    hintPaint.textSize = theme.sp(11.25f)
-                    canvas.drawText(hint, face.right - theme.dp(5.2f), face.top + theme.dp(12.2f), hintPaint)
+                    hintPaint.textSize = theme.dp(10f)
+                    canvas.drawText(hint, face.right - theme.dp(5f), face.top + theme.dp(11.5f), hintPaint)
                 }
             }
             KeyType.SHIFT -> {
@@ -254,12 +279,11 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             KeyType.EMOJI -> Icons.draw(canvas, Icons.Kind.EMOJI, cx, cy, icon * 0.81f, withAlpha(theme.ink, glyphAlpha), iconPaint, stroke)
             KeyType.LANGUAGE -> Icons.draw(canvas, Icons.Kind.GLOBE, cx, cy, icon * 0.81f, withAlpha(theme.ink, glyphAlpha), iconPaint, stroke)
             KeyType.TO_NUMBERS -> {
-                // Gboard's crisp stacked 2-row "12" / "34" numpad key (44x60px with wide tracking).
                 labelPaint.color = withAlpha(theme.ink, glyphAlpha)
                 labelPaint.typeface = theme.keyMediumFace
-                labelPaint.letterSpacing = 0.10f
-                labelPaint.textSize = theme.sp(13.5f)
-                val offset = theme.dp(6.6f)
+                labelPaint.letterSpacing = 0.08f
+                labelPaint.textSize = min(face.height() * 0.27f, theme.dp(12.5f))
+                val offset = theme.dp(6.0f)
                 drawCentered(canvas, "12", cx, cy - offset, labelPaint)
                 drawCentered(canvas, "34", cx, cy + offset, labelPaint)
                 labelPaint.letterSpacing = 0f
@@ -283,15 +307,20 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             else -> {
                 labelPaint.color = withAlpha(theme.onSpecialKey, glyphAlpha)
                 labelPaint.typeface = theme.keyMediumFace
-                labelPaint.letterSpacing = if (key.type == KeyType.TO_SYMBOLS) -0.05f else 0f
-                val labelSp = if (key.type == KeyType.TO_MORE_SYMBOLS) 16.5f else 18.5f
-                labelPaint.textSize = theme.sp(labelSp)
+                labelPaint.letterSpacing = if (key.type == KeyType.TO_SYMBOLS) -0.04f else 0f
+                val labelPx = if (key.type == KeyType.TO_MORE_SYMBOLS) {
+                    min(face.height() * 0.32f, theme.dp(15f))
+                } else {
+                    min(face.height() * 0.35f, theme.dp(16.5f))
+                }
+                labelPaint.textSize = labelPx
                 drawCentered(canvas, key.text, cx, cy, labelPaint)
                 labelPaint.letterSpacing = 0f
             }
         }
         labelPaint.alpha = 255
         hintPaint.alpha = 255
+        return fadeActive
     }
 
     private fun withAlpha(color: Int, alpha: Int): Int = (color and 0x00FFFFFF) or ((alpha and 0xFF) shl 24)
@@ -403,11 +432,11 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                     press(other.slot.key, false)
                     listener.onSpace()
                 }
-                KeyType.DELETE -> if (!other.deleteDidRepeat && (slot.key.type == KeyType.CHAR || slot.key.type == KeyType.SPACE)) {
+                KeyType.DELETE -> if (slot.key.type == KeyType.CHAR || slot.key.type == KeyType.SPACE) {
                     other.done = true
                     handler.removeCallbacks(other.repeat)
                     press(other.slot.key, false)
-                    listener.onDelete(0)
+                    listener.onDeleteRelease()
                 }
                 else -> Unit
             }
@@ -435,7 +464,8 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                 if (slot.key.popup.isNotEmpty()) handler.postDelayed(touch.longPress, LONG_PRESS_MS)
             }
             KeyType.DELETE -> {
-                // Delay single delete until release or hold so swipe-left can highlight cleanly first.
+                // Delete immediately on touch-down like Gboard so single taps feel instant, then repeat on hold.
+                listener.onDelete(0)
                 handler.postDelayed(touch.repeat, REPEAT_START_MS)
             }
             KeyType.SHIFT -> {
@@ -504,7 +534,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             }
             t.slot.key.type == KeyType.SPACE -> {
                 val step = theme.dp(CURSOR_STEP_DP)
-                if (!t.dragging && abs(x - t.downX) > theme.dp(14f)) {
+                if (!t.dragging && abs(x - t.downX) > theme.dp(18f)) {
                     t.dragging = true
                     t.cursorAnchorX = x
                     handler.removeCallbacks(t.longPress)
@@ -632,9 +662,6 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             t.slot.key.type == KeyType.DELETE -> {
                 if (t.dragging) {
                     listener.onDeleteSwipeCommit(t.deleteSwipeWords > 0)
-                } else if (!t.done && !t.deleteDidRepeat) {
-                    listener.onDelete(0)
-                    listener.onDeleteRelease()
                 } else if (!t.done) {
                     listener.onDeleteRelease()
                 }
@@ -688,6 +715,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         }
         touches.clear()
         pressed.clear()
+        releaseFade.clear()
         spaceTrackpadActive = false
         overlay?.clearAll()
         if (hadShiftHold) listener.onShiftHoldEnd(true)
@@ -700,8 +728,13 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
     }
 
     private fun press(key: Key, down: Boolean) {
-        if (down) pressed.add(key) else pressed.remove(key)
-        invalidate()
+        if (down) {
+            releaseFade.remove(key)
+            pressed.add(key)
+        } else if (pressed.remove(key)) {
+            releaseFade[key] = SystemClock.uptimeMillis()
+        }
+        postInvalidateOnAnimation()
     }
 
     private val loc = IntArray(2)
@@ -731,10 +764,11 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
     // endregion
 
     private companion object {
-        const val LONG_PRESS_MS = 300L
-        const val SPACE_LONG_PRESS_MS = 520L
+        const val PRESS_FADE_MS = 75L
+        const val LONG_PRESS_MS = 280L
+        const val SPACE_LONG_PRESS_MS = 380L
         const val DOUBLE_TAP_MS = 320L
-        const val REPEAT_START_MS = 360L
+        const val REPEAT_START_MS = 340L
         const val REPEAT_CHAR_MS = 55L
         const val REPEAT_WORD_MS = 180L
         const val WORD_DELETE_AFTER = 14

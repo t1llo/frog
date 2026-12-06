@@ -221,4 +221,27 @@ class ClipRulesTest {
         decoded.clearUnpinned()
         assertEquals(listOf("hello"), decoded.all().map { it.text })
     }
+
+    @Test fun emojiSearchFindsEnglishGermanAndUnicodeNames() {
+        assertTrue(EmojiData.search("frog").contains("🐸"))
+        assertTrue(EmojiData.search("frosch").contains("🐸"))
+        assertTrue(EmojiData.search("herz").contains("❤️"))
+        assertTrue(EmojiData.search("party").contains("🥳"))
+        assertTrue(EmojiData.search("watermelon").contains("🍉"))
+        assertTrue(EmojiData.search("   ").isEmpty())
+    }
+
+    @Test fun emojiUsageRanksFrequentAndRecentAndRoundTrips() {
+        val u = EmojiUsage()
+        // Fresh install still provides starter recents.
+        assertTrue(u.recentStrip().contains("😂"))
+        repeat(5) { u.record("🐸") }
+        u.record("🔥")
+        u.record("❤️")
+        val ranked = u.ranked()
+        assertEquals("🐸", ranked.first())
+        assertTrue("❤️" in ranked && "🔥" in ranked)
+        val back = EmojiUsage.decode(u.encode())
+        assertEquals(ranked, back.ranked())
+    }
 }

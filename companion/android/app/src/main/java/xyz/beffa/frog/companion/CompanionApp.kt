@@ -18,8 +18,12 @@ class CompanionApp : Application() {
     override fun onCreate() {
         super.onCreate()
         useElapsedRealtimeClock { SystemClock.elapsedRealtime() }
-        Notifications(this).createChannels()
+        Notifications(this).apply {
+            createChannels()
+            clearLegacyStatusNotification()
+        }
         publishShortcuts()
+        if (controller.store.pairedMac() != null) controller.start()
     }
 
     /**

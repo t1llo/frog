@@ -40,6 +40,7 @@ class QuickPanel(
         fun onPickLift(lift: KeyboardLift)
         fun onToggleNumberRow()
         fun onToggleAutocorrect()
+        fun onToggleAutoCapitalize()
         fun onSwitchSystemKeyboard()
         fun onCloseQuickPanel()
     }
@@ -126,6 +127,7 @@ class QuickPanel(
         lift: KeyboardLift,
         numberRow: Boolean,
         autocorrect: Boolean,
+        autoCapitalize: Boolean,
     ) {
         mode = Mode.APPEARANCE
         switchImeBtn.visibility = GONE
@@ -164,6 +166,7 @@ class QuickPanel(
                 listOf(
                     chip("Number row", selected = numberRow) { listener.onToggleNumberRow() },
                     chip("Auto-correct", selected = autocorrect) { listener.onToggleAutocorrect() },
+                    chip("Auto-caps", selected = autoCapitalize) { listener.onToggleAutoCapitalize() },
                 ),
             ),
         )

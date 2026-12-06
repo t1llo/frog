@@ -171,7 +171,6 @@ fun SettingsContent(
                             if (showAddTile) FrogButton("Add", onAddTile, size = FrogButtonSize.Compact)
                         }
                     }
-                    row { FrogRow("Notification", caption = "Send clipboard, in Frog Companion's notification") }
                     row { FrogRow("App icon", caption = "Hold the Frog icon, then Send clipboard") }
                 }
             }
