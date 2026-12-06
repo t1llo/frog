@@ -1038,6 +1038,7 @@ class FrogKeyboardService :
         val k = keys ?: return
         val p = clipPanel ?: return
         hideSubPanels()
+        stripBoxRef?.visibility = View.VISIBLE
         if (composing.isNotEmpty()) {
             currentInputConnection?.finishComposingText()
             composing.clear()
@@ -1054,6 +1055,7 @@ class FrogKeyboardService :
         val k = keys ?: return
         val q = quickPanel ?: return
         hideSubPanels()
+        stripBoxRef?.visibility = View.VISIBLE
         if (composing.isNotEmpty()) {
             currentInputConnection?.finishComposingText()
             composing.clear()
@@ -1205,6 +1207,7 @@ class FrogKeyboardService :
         }
         strip?.activePanel = Strip.ActivePanel.NONE
         strip?.toolbarForced = false
+        if (!emojiSearchActive) stripBoxRef?.visibility = View.VISIBLE
     }
 
     private fun openEmoji(animate: Boolean = true) {
@@ -1212,12 +1215,13 @@ class FrogKeyboardService :
         val e = emoji ?: return
         hideSubPanels()
         if (composing.isNotEmpty()) finishWord(autocorrect = true, separator = "")
-        e.fixedHeight = k.height
+        val stripH = stripBoxRef?.height?.takeIf { it > 0 } ?: theme.stripHeight.toInt()
+        stripBoxRef?.visibility = View.GONE
+        e.fixedHeight = k.height + stripH
         e.open()
         k.visibility = View.INVISIBLE
         showPanelAnimated(e, animate)
         strip?.activePanel = Strip.ActivePanel.EMOJI
-        refreshStrip()
     }
 
     override fun onEmoji(emoji: String) {

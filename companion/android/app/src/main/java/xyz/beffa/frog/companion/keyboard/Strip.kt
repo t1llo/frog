@@ -11,6 +11,7 @@ import android.text.TextUtils
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import androidx.core.graphics.ColorUtils
 import kotlin.math.round
 
 /**
@@ -271,15 +272,22 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     }
 
     private fun drawRightClipCircle(canvas: Canvas, cy: Float) {
-        // Exact Gboard right-hand circular surface pill (width-scaled to match Gboard across 360dp..411dp).
+        // Right-hand paired Mac & clipboard pill: turns green when connected to your Mac so link state is clear at a glance.
         val cx = rightAnchorX
-        paint.color = if (pressedArea == Area.CLIP) theme.pressedKey else theme.key
+        val connected = linkTone == Tone.GOOD
+        val circleColor = when {
+            pressedArea == Area.CLIP -> theme.pressedKey
+            connected -> ColorUtils.blendARGB(theme.key, theme.good, if (theme.dark) 0.26f else 0.16f)
+            else -> theme.key
+        }
+        val iconColor = if (connected) theme.good else theme.ink
+        paint.color = circleColor
         canvas.drawCircle(cx, cy, theme.dp(17f * s), paint)
-        Icons.draw(canvas, Icons.Kind.CLIPBOARD, cx, cy, theme.dp(20f * s), theme.ink, iconPaint, theme.dp(1.9f * s))
+        Icons.draw(canvas, Icons.Kind.CLIPBOARD, cx, cy, theme.dp(20f * s), iconColor, iconPaint, theme.dp(1.9f * s))
 
         val dotColor = when {
             chip != null && !autofillShowing -> theme.accent
-            linkTone == Tone.GOOD -> theme.good
+            connected -> theme.good
             linkTone == Tone.WAITING -> theme.warning
             else -> null
         }
