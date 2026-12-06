@@ -1,5 +1,6 @@
 import Foundation
 import IOKit.ps
+import Synchronization
 import Testing
 @testable import FrogPower
 
@@ -132,6 +133,80 @@ import Testing
         #expect(!NativeSleepSettingSystem.allowsWithoutPassword("/usr/bin/pmset -a disablesleep 0"))
         #expect(!NativeSleepSettingSystem.allowsWithoutPassword("sudo: a password is required"))
         #expect(!NativeSleepSettingSystem.allowsWithoutPassword("Options: !authenticate\nOptions: authenticate"))
+    }
+
+    @Test func runProcessDrainsLargeOutputWithoutPipeDeadlock() async throws {
+        // 128 KB exceeds macOS pipe buffer capacity (16–64 KB) and would deadlock if drained after exit.
+        let result = try await NativeSleepSettingSystem.runProcess(
+            "/usr/bin/python3", ["-c", "import sys; sys.stdout.write('x' * 131072)"], timeout: .seconds(5))
+        #expect(result.status == 0)
+        #expect(result.output.count == 131_072)
+    }
+
+    @Test func runProcessTerminatesSubprocessPromptlyOnTaskCancellation() async throws {
+        let clock = ContinuousClock()
+        let start = clock.now
+        let task = Task {
+            try await NativeSleepSettingSystem.runProcess("/bin/sleep", ["30"], timeout: .seconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(80))
+        task.cancel()
+        do {
+            _ = try await task.value
+            Issue.record("Expected CancellationError")
+        } catch is CancellationError {
+            // Expected.
+        }
+        let elapsed = clock.now - start
+        #expect(elapsed < .seconds(2), "Cancelled subprocess must terminate promptly, took \(elapsed)")
+    }
+}
+
+@MainActor
+@Suite struct LivePowerServiceTests {
+    @Test func rescansWhenTransitionArrivesDuringInFlightRead() async throws {
+        let call = Mutex(0)
+        let (firstEntered, enteredContinuation) = AsyncStream.makeStream(of: Void.self)
+        let releaseFirst = DispatchSemaphore(value: 0)
+        let service = LivePowerService(backend: FakeAssertionBackend()) {
+            let n = call.withLock { c -> Int in c += 1; return c }
+            if n == 1 {
+                enteredContinuation.yield()
+                enteredContinuation.finish()
+                _ = releaseFirst.wait(timeout: .now() + 2)
+                return PowerSources(source: .battery, batteryPercent: 80)
+            }
+            return PowerSources(source: .adapter, batteryPercent: 79)
+        }
+        var received: [PowerSources?] = []
+        let obs = service.observePowerSources { received.append($0) }
+        defer { obs.cancel() }
+
+        // Trigger first read and wait until it is in flight.
+        service.sourcesChanged()
+        for await _ in firstEntered {}
+        // Trigger a second transition while the first read is still in flight.
+        service.sourcesChanged()
+        releaseFirst.signal()
+
+        for _ in 0..<200 where received.count < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(received.count == 2)
+        #expect(received[0]?.batteryPercent == 80)
+        #expect(received[1]?.source == .adapter)
+    }
+
+    @Test func deinitCleansUpObserversWithoutRetainCycle() {
+        weak var weakService: LivePowerService?
+        do {
+            let service = LivePowerService(backend: FakeAssertionBackend()) { nil }
+            weakService = service
+            let obs1 = service.observePowerSources { _ in }
+            let obs2 = service.observeSleepWake { _ in }
+            _ = (obs1, obs2)
+        }
+        #expect(weakService == nil)
     }
 }
 

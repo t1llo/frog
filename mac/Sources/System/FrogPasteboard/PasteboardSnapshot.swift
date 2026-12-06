@@ -190,10 +190,14 @@ public enum SnapshotReader {
         }
 
         var text: String?
+        var hadEmptyPlainText = false
         // A copied file carries its name as text, which is not what was copied.
         if fileURLs.isEmpty, first.contains(PasteboardType.string) {
-            guard let read = access.string(item: 0, type: PasteboardType.string), !read.isEmpty else { return .incomplete }
-            if read.utf8.count <= limits.text { text = read } else { flags.insert(.truncated) }
+            if let read = access.string(item: 0, type: PasteboardType.string), !read.isEmpty {
+                if read.utf8.count <= limits.text { text = read } else { flags.insert(.truncated) }
+            } else {
+                hadEmptyPlainText = true
+            }
         }
         if let text {
             if SecretText.detect(text) != nil {
@@ -208,14 +212,18 @@ public enum SnapshotReader {
             guard data.count <= limit else { flags.insert(.truncated); return nil }
             return data
         }
-        let rtf = text == nil ? nil : limited(PasteboardType.rtf, limits.formatting)
-        let html = text == nil ? nil : limited(PasteboardType.html, limits.formatting)
+        let rtf = fileURLs.isEmpty ? limited(PasteboardType.rtf, limits.formatting) : nil
+        let html = fileURLs.isEmpty ? limited(PasteboardType.html, limits.formatting) : nil
         var png: Data?, tiff: Data?
         if fileURLs.isEmpty {
             png = limited(PasteboardType.png, limits.image)
             // TIFF is the large one; read it only when there is no PNG.
             if png == nil { tiff = limited(PasteboardType.tiff, limits.image) }
         }
+
+        let hasPayload = !fileURLs.isEmpty || !urls.isEmpty || png != nil || tiff != nil
+            || (rtf?.isEmpty == false) || (html?.isEmpty == false) || flags.contains(.truncated)
+        if hadEmptyPlainText, !hasPayload { return .incomplete }
 
         let kind = PasteboardClassifier.kind(firstItemTypes: first, text: text, hasRTF: rtf != nil, hasHTML: html != nil,
                                              hasImage: png != nil || tiff != nil, fileCount: fileURLs.count, urlCount: urls.count)

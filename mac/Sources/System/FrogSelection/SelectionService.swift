@@ -40,6 +40,8 @@ public actor LiveSelectionService: SelectionService {
     private let copier: SelectionCopier
     private let events: (any SelectionEventSource)?
     private let sleep: Sleep
+    private var busy = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
 
     /// The live parts over FrogAccessibility and FrogPasteboard.
     public init(accessibility: any AccessibilityService, pasteboard: any PasteboardService) {
@@ -65,11 +67,32 @@ public actor LiveSelectionService: SelectionService {
     static let releaseChecks = 80
     static let releasePoll: Duration = .milliseconds(25)
 
+    // MARK: Serialization
+
+    private func beginExclusive() async {
+        if !busy {
+            busy = true
+            return
+        }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    private func endExclusive() {
+        if !waiters.isEmpty {
+            waiters.removeFirst().resume()
+        } else {
+            busy = false
+        }
+    }
+
     // MARK: Capture
 
     public func capture(_ options: CaptureOptions) async throws(SelectionError) -> Selection {
+        await beginExclusive()
+        defer { endExclusive() }
         guard ax.isTrusted else { throw .notTrusted }
         guard let app = await system.frontmostApp(), app.pid != system.ownPID else { throw .noApp }
+        if let bundleID = app.bundleID, PasteboardType.passwordManagers.contains(bundleID) { throw .secureField }
         // A Carbon hot key's release can arrive while ⌘, ⌥ or ⌃ is still down; a copy would become another shortcut.
         if options.waitForShortcutRelease { try await waitForRelease() }
         guard await system.frontmostApp()?.pid == app.pid else { throw .appChanged }
@@ -125,6 +148,7 @@ public actor LiveSelectionService: SelectionService {
 
     public func read(maxCharacters: Int?) async -> SelectionRead {
         guard ax.isTrusted, let app = await system.frontmostApp(), app.pid != system.ownPID else { return .unavailable }
+        if let bundleID = app.bundleID, PasteboardType.passwordManagers.contains(bundleID) { return .secure }
         return await reader.read(app: app, screens: system.screens(),
                                  options: .init(maxCharacters: maxCharacters, includeContext: false, strict: false))
     }
@@ -133,11 +157,15 @@ public actor LiveSelectionService: SelectionService {
 
     @discardableResult
     public func replace(_ selection: Selection, with text: String) async throws(SelectionError) -> ReplaceMethod {
+        await beginExclusive()
+        defer { endExclusive() }
         do {
             return try await replaceOrThrow(selection, with: text)
         } catch {
             switch error {
-            case .notEditable, .selectionChanged, .replaceUnverified: await clipboard.leave(text)
+            case .notEditable, .selectionChanged, .replaceUnverified:
+                await copier.cancelLateCopyWatch()
+                await clipboard.leave(text)
             default: break
             }
             throw error
@@ -145,6 +173,7 @@ public actor LiveSelectionService: SelectionService {
     }
 
     private func replaceOrThrow(_ selection: Selection, with text: String) async throws(SelectionError) -> ReplaceMethod {
+        guard !text.isEmpty else { throw .emptyResult }
         guard ax.isTrusted else { throw .notTrusted }
         guard selection.editable != .readOnly else { throw .notEditable }
         if text == selection.text { return .unchanged }
@@ -156,8 +185,8 @@ public actor LiveSelectionService: SelectionService {
             case .unchanged: break
             }
         }
-        guard !text.isEmpty else { throw .emptyResult }
         if selection.editable == .unknown, !(await canPaste(selection)) { throw .notEditable }
+        await copier.cancelLateCopyWatch()
         do {
             return .paste(try await clipboard.paste(text, into: selection.target))
         } catch {

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import FrogPasteboard
@@ -74,6 +75,92 @@ import Testing
         await restorer.schedule(original, writtenCount: count, after: .zero)
         #expect(await restorer.settle() == true)
         #expect(empty.contents.isEmpty)
+        #expect(empty.lastWriteWasLocalOnly)
+    }
+
+    @Test func aNewCopyDuringPendingRestoreIsPreservedInsteadOfClobbered() async {
+        let gate = AsyncStream<Void>.makeStream()
+        let slowRestorer = ClipboardRestorer(access: board, watcher: watcher, sleep: { _ in
+            for await _ in gate.stream { return }
+            throw CancellationError()
+        })
+        let first = await slowRestorer.takeOriginal()
+        let firstCount = await frogWrites("first")
+        let pending = await slowRestorer.schedule(first, writtenCount: firstCount, after: .milliseconds(600))
+
+        // While the first restore is waiting, the person copies something new.
+        board.copy(text: "user's brand new copy")
+
+        let second = await slowRestorer.takeOriginal()
+        #expect(second == .contents(text("user's brand new copy")))
+        #expect(await pending.value == false, "The stale pending restore was cancelled")
+        gate.continuation.finish()
+    }
+
+    @Test func takePendingOriginalIfUnchangedDistinguishesRefusedSecretFromChangedClipboard() async {
+        let gate = AsyncStream<Void>.makeStream()
+        let slowRestorer = ClipboardRestorer(access: board, watcher: watcher, sleep: { _ in
+            for await _ in gate.stream { return }
+            throw CancellationError()
+        })
+        #expect(await slowRestorer.takePendingOriginalIfUnchanged() == nil)
+
+        // Schedule a pending restore for a refused secret (.none).
+        board.copy(text: "hunter2", extra: [(PasteboardType.concealed, Data())])
+        let secretOriginal = await slowRestorer.takeOriginal()
+        #expect(secretOriginal == .none)
+        let written = await frogWrites("dictated")
+        await slowRestorer.schedule(secretOriginal, writtenCount: written, after: .milliseconds(600))
+        // Unchanged clipboard: returns .some(.none) so callers do NOT fall through to readAll().
+        #expect(await slowRestorer.takePendingOriginalIfUnchanged() == .some(.none))
+        #expect(await slowRestorer.hasPendingRestore == false)
+
+        // Schedule a pending restore with normal contents, then user copies something new.
+        board.copy(text: "before")
+        let normalOriginal = await slowRestorer.takeOriginal()
+        let written2 = await frogWrites("dictated 2")
+        await slowRestorer.schedule(normalOriginal, writtenCount: written2, after: .milliseconds(600))
+        board.copy(text: "copied meanwhile")
+        #expect(await slowRestorer.takePendingOriginalIfUnchanged() == nil)
+        gate.continuation.finish()
+    }
+
+    @Test func markedSecretsAndPasswordManagersAreNeverReadEagerlyByRestorer() async {
+        let reads = LockedValue<[String]>([])
+        board.setOnRead { type in reads.value.append(type) }
+
+        // 1. Marked concealed secret: plain text must not be read.
+        board.copy(text: "super-secret", extra: [(PasteboardType.concealed, Data())])
+        #expect(await restorer.takeOriginal() == .none)
+        #expect(!reads.value.contains(PasteboardType.string))
+
+        // 2. Unmarked copy from a password manager via org.nspasteboard.source.
+        reads.value = []
+        board.copy(text: "my.username", extra: [(PasteboardType.source, Data("com.bitwarden.desktop".utf8))])
+        #expect(await restorer.takeOriginal() == .none)
+        #expect(!reads.value.contains(PasteboardType.string))
+
+        // 3. Unmarked copy when a password manager is frontmost.
+        reads.value = []
+        board.copy(text: "keepass-user")
+        let pmRestorer = ClipboardRestorer(
+            access: board, watcher: watcher, sleep: sleep.function,
+            frontmost: { SourceApp(bundleID: "org.keepassxc.keepassxc", name: "KeePassXC") }
+        )
+        #expect(await pmRestorer.takeOriginal() == .none)
+        #expect(!reads.value.contains(PasteboardType.string))
+    }
+
+    @Test func unmarkedSecretTextIsRefusedAndRestoresAreLocalOnly() async {
+        board.copy(text: "gh" + "p_" + String(repeating: "aB3dE5", count: 7))
+        #expect(await restorer.takeOriginal() == .none)
+
+        board.copy(text: "ordinary clipboard text")
+        let original = await restorer.takeOriginal()
+        let count = await frogWrites("dictated")
+        await restorer.schedule(original, writtenCount: count, after: .zero)
+        #expect(await restorer.settle() == true)
+        #expect(board.lastWriteWasLocalOnly, "Restored clipboard must stay local-only (off Universal Clipboard)")
     }
 }
 
@@ -143,6 +230,75 @@ import Testing
         #expect(await watcher.subscriberCount == 0)
     }
 
+    @Test func aCopyLandingBetweenCountCheckAndSnapshotReadIsNotEmittedTwice() async {
+        /// Advances `changeCount` once right when SnapshotReader starts reading (after `needsRead` saw the earlier count).
+        final class ShiftingPasteboard: PasteboardAccess, @unchecked Sendable {
+            private let base = InMemoryPasteboard()
+            private let shifted = LockedValue<Bool>(false)
+            private let countReads = LockedValue<Int>(0)
+
+            init() { base.copy(text: "initial") }
+
+            func copyFirst() { base.copy(text: "first") }
+
+            var changeCount: Int {
+                let n = countReads.value
+                countReads.value = n + 1
+                // On the second changeCount check inside the first tick (inside SnapshotReader.read), land another copy.
+                if n == 2, !shifted.value {
+                    shifted.value = true
+                    base.copy(text: "second")
+                }
+                return base.changeCount
+            }
+
+            func itemTypes() -> [[String]] { base.itemTypes() }
+            func data(item: Int, type: String) -> Data? { base.data(item: item, type: type) }
+            func string(item: Int, type: String) -> String? { base.string(item: item, type: type) }
+            func write(_ contents: PasteboardContents, localOnly: Bool) -> Int? { base.write(contents, localOnly: localOnly) }
+        }
+
+        let board = ShiftingPasteboard()
+        let watcher = PasteboardWatcher(access: board) // countReads == 0 -> settled = 1
+        board.copyFirst() // count = 2
+        // tick() reads count (n=1 -> 2), then SnapshotReader.read reads count (n=2 -> shifts to 3 and reads "second").
+        let first = await watcher.tick()
+        #expect(first?.text == "second")
+        #expect(first?.changeCount == 3)
+        // Next tick sees count == 3, which must already be settled so it is NOT emitted a second time.
+        #expect(await watcher.tick() == nil)
+    }
+
+    @Test func systemActivityObserverAppliesRapidNotificationsInOrder() async throws {
+        let board = InMemoryPasteboard()
+        let watcher = PasteboardWatcher(access: board, interval: .milliseconds(5),
+                                        sleep: { try await Task.sleep(for: $0) })
+        let workspace = NotificationCenter()
+        let distributed = NotificationCenter()
+        let observer = SystemActivityObserver(watcher: watcher, workspace: workspace, distributed: distributed)
+        defer { _ = observer }
+
+        let stream = watcher.changes()
+        let reader = Task { for await _ in stream {} }
+        defer { reader.cancel() }
+        try await waitUntil { await watcher.isRunning }
+
+        // Fire rapid sleep/wake and lock/unlock pairs ending awake and unlocked.
+        for _ in 0..<20 {
+            workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
+            workspace.post(name: NSWorkspace.didWakeNotification, object: nil)
+            distributed.post(name: Notification.Name("com.apple.screenIsLocked"), object: nil)
+            distributed.post(name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
+        }
+        // End with screen locked.
+        distributed.post(name: Notification.Name("com.apple.screenIsLocked"), object: nil)
+        try await waitUntil { await watcher.isRunning == false }
+
+        // End unlocked again.
+        distributed.post(name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
+        try await waitUntil { await watcher.isRunning }
+    }
+
     private func waitUntil(_ condition: () async -> Bool) async throws {
         for _ in 0..<200 {
             if await condition() { return }
@@ -205,6 +361,56 @@ import Testing
         #expect(board.lastWriteWasLocalOnly)
         #expect(board.contents.isMarkedSecret)
     }
+
+    @Test func overlappingPastesAreSerializedInFIFOOrder() async throws {
+        let firstEntered = AsyncStream<Void>.makeStream()
+        let releaseFirst = AsyncStream<Void>.makeStream()
+        let paste1TextSeen = LockedValue<String?>(nil)
+        let order = LockedValue<[String]>([])
+        let sleepCount = LockedValue<Int>(0)
+
+        let gatedSleep: @Sendable (Duration) async throws -> Void = { [board] _ in
+            let n = sleepCount.value
+            sleepCount.value = n + 1
+            if n == 0 {
+                // First paste is in its settle sleep, with "first" on the pasteboard.
+                firstEntered.continuation.yield()
+                firstEntered.continuation.finish()
+                for await _ in releaseFirst.stream { break }
+                paste1TextSeen.value = board.string(item: 0, type: PasteboardType.string)
+            }
+        }
+        let watcher = PasteboardWatcher(access: board)
+        let restorer = ClipboardRestorer(access: board, watcher: watcher, sleep: { _ in })
+        let paster = Paster(system: system, poster: poster, sleep: gatedSleep)
+        let serialized = LivePasteboardService(access: board, watcher: watcher, restorer: restorer, paster: paster)
+
+        let t1 = Task {
+            let report = try await serialized.paste(.text("first"), into: .chrome, options: .transient)
+            order.value.append("first")
+            return report
+        }
+        for await _ in firstEntered.stream {}
+
+        let t2 = Task {
+            let report = try await serialized.paste(.text("second"), into: .chrome, options: .transient)
+            order.value.append("second")
+            return report
+        }
+        // Give t2 a chance to run; it must block on the serial lock without touching the pasteboard.
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(board.string(item: 0, type: PasteboardType.string) == "first")
+
+        releaseFirst.continuation.yield()
+        releaseFirst.continuation.finish()
+        _ = try await t1.value
+        _ = try await t2.value
+
+        #expect(paste1TextSeen.value == "first", "Second paste must not overwrite pasteboard during first paste")
+        #expect(order.value == ["first", "second"])
+        _ = await restorer.settle()
+        #expect(board.contents == text("the person's clipboard"))
+    }
 }
 
 /// A value tests mutate from `@Sendable` closures.
@@ -236,5 +442,12 @@ final class LockedValue<Value: Sendable>: @unchecked Sendable {
         _ = board.write(text("plain"), localOnly: false)
         guard case .snapshot(let snapshot) = SnapshotReader.read(board) else { Issue.record("no snapshot"); return }
         #expect(snapshot.text == "plain")
+
+        let current = board.changeCount
+        #expect(board.write(text("stale"), localOnly: true, ifChangeCount: current - 1) == nil)
+        #expect(board.string(item: 0, type: PasteboardType.string) == "plain")
+        let updated = try #require(board.write(text("matched"), localOnly: true, ifChangeCount: current))
+        #expect(updated != current)
+        #expect(board.string(item: 0, type: PasteboardType.string) == "matched")
     }
 }

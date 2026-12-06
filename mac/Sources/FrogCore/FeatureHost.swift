@@ -10,6 +10,7 @@ public final class FeatureHost {
     @ObservationIgnored private let actions: ActionRegistry
     @ObservationIgnored private let settings: SettingsStore
     @ObservationIgnored private let log = Log(category: "features")
+    @ObservationIgnored private var transitions: [FeatureID: Task<Void, Never>] = [:]
 
     public init(catalog: [any Feature.Type], services: Services, actions: ActionRegistry, settings: SettingsStore) {
         var seen = Set<FeatureID>()
@@ -41,23 +42,38 @@ public final class FeatureHost {
     }
 
     public func stopAll() async {
-        for id in running.keys { await stop(id) }
+        for id in Set(running.keys).union(transitions.keys) { await stop(id) }
+    }
+
+    private func enqueue(_ id: FeatureID, _ operation: @escaping @MainActor () async -> Void) async {
+        let previous = transitions[id]
+        let task = Task { @MainActor in
+            await previous?.value
+            await operation()
+        }
+        transitions[id] = task
+        await task.value
+        if transitions[id] == task { transitions[id] = nil }
     }
 
     private func start(_ type: any Feature.Type) async {
         let id = type.info.id
-        guard running[id] == nil else { return }
-        let context = FeatureContext(id: id, services: services, actions: actions, settingsStore: settings)
-        let feature = Perf.measureSync("construct \(id.rawValue)") { type.init(context: context) }
-        running[id] = feature
-        await Perf.measure("start \(id.rawValue)") { await feature.start() }
-        log.info("Started \(id)")
+        await enqueue(id) {
+            guard self.running[id] == nil else { return }
+            let context = FeatureContext(id: id, services: self.services, actions: self.actions, settingsStore: self.settings)
+            let feature = Perf.measureSync("construct \(id.rawValue)") { type.init(context: context) }
+            self.running[id] = feature
+            await Perf.measure("start \(id.rawValue)") { await feature.start() }
+            self.log.info("Started \(id)")
+        }
     }
 
     private func stop(_ id: FeatureID) async {
-        guard let feature = running.removeValue(forKey: id) else { return }
-        await feature.stop()
-        actions.removeAll(owner: id)
-        log.info("Stopped \(id)")
+        await enqueue(id) {
+            guard let feature = self.running.removeValue(forKey: id) else { return }
+            await feature.stop()
+            if self.running[id] == nil { self.actions.removeAll(owner: id) }
+            self.log.info("Stopped \(id)")
+        }
     }
 }

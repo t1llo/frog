@@ -169,8 +169,8 @@ final class FakeClipboard: SelectionClipboard, @unchecked Sendable {
         case text(String, after: Int = 0, extra: [(String, Data)] = [])
         /// The app clears the clipboard, and writes the text later.
         case clearsThenText(String, after: Int)
-        /// Something without text, such as an image.
-        case noText
+        /// Something without text, such as an image (optionally arriving after `after` polls).
+        case noText(after: Int = 0)
         case nothing
         case fails(PasteError)
     }
@@ -234,9 +234,16 @@ final class FakeClipboard: SelectionClipboard, @unchecked Sendable {
     func data(_ type: String) -> Data? { lock.withLock { contents.items.first?.data[type] } }
 
     func takeOriginal() async -> PasteboardContents? {
+        await takeOriginalSnapshot()?.contents
+    }
+
+    func takeOriginalSnapshot() async -> SavedClipboard? {
         lock.withLock {
-            if let pendingOriginal { self.pendingOriginal = nil; return pendingOriginal }
-            return contents
+            if let pendingOriginal {
+                self.pendingOriginal = nil
+                return SavedClipboard(contents: pendingOriginal, fromPendingRestore: true)
+            }
+            return SavedClipboard(contents: contents, fromPendingRestore: false)
         }
     }
 
@@ -260,10 +267,12 @@ final class FakeClipboard: SelectionClipboard, @unchecked Sendable {
         case .clearsThenText(let text, let after):
             lock.withLock { contents = PasteboardContents(); count += 1 }
             at(after) { self.copy(text) }
-        case .noText:
-            lock.withLock {
-                contents = PasteboardContents(items: [PasteboardItem([(PasteboardType.png, Data([1, 2, 3]))])])
-                count += 1
+        case .noText(let after):
+            at(after) {
+                self.lock.withLock {
+                    self.contents = PasteboardContents(items: [PasteboardItem([(PasteboardType.png, Data([1, 2, 3]))])])
+                    self.count += 1
+                }
             }
         case .nothing: break
         case .fails(let error): throw error
@@ -276,7 +285,13 @@ final class FakeClipboard: SelectionClipboard, @unchecked Sendable {
         return .native
     }
 
-    func leave(_ text: String) async { lock.withLock { left.append(text) } }
+    func leave(_ text: String) async {
+        lock.withLock {
+            left.append(text)
+            contents = WriteOptions(history: .record).marked(PasteboardContent.text(text).contents)
+            count += 1
+        }
+    }
 }
 
 /// Sleeps that end when the test says so, and end at once (throwing) when their task is cancelled.

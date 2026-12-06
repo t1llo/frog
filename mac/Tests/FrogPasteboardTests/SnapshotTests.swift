@@ -119,6 +119,41 @@ import Testing
         #expect(SnapshotReader.read(board) == .incomplete)
     }
 
+    @Test func emptyPlainTextDoesNotDropImageURLRTFOrHTMLPayloads() throws {
+        let png = Data([0x89, 0x50, 0x4E, 0x47])
+        let imageBoard = InMemoryPasteboard()
+        imageBoard.copy(PasteboardContents(items: [PasteboardItem([
+            (PasteboardType.png, png), (PasteboardType.string, Data()),
+        ])]))
+        let imageSnap = try #require(snapshot(imageBoard))
+        #expect(imageSnap.kind == .image)
+        #expect(imageSnap.png == png)
+
+        let urlBoard = InMemoryPasteboard()
+        urlBoard.copy(PasteboardContents(items: [PasteboardItem([
+            (PasteboardType.url, Data("https://example.com".utf8)), (PasteboardType.string, Data()),
+        ])]))
+        let urlSnap = try #require(snapshot(urlBoard))
+        #expect(urlSnap.kind == .link)
+        #expect(urlSnap.urls == [URL(string: "https://example.com")!])
+
+        let rtfData = Data("{\\rtf1 Hello}".utf8)
+        let rtfBoard = InMemoryPasteboard()
+        rtfBoard.copy(PasteboardContents(items: [PasteboardItem([
+            (PasteboardType.rtf, rtfData), (PasteboardType.string, Data()),
+        ])]))
+        let rtfSnap = try #require(snapshot(rtfBoard))
+        #expect(rtfSnap.rtf == rtfData)
+
+        let htmlData = Data("<b>Hello</b>".utf8)
+        let htmlBoard = InMemoryPasteboard()
+        htmlBoard.copy(PasteboardContents(items: [PasteboardItem([
+            (PasteboardType.html, htmlData), (PasteboardType.string, Data()),
+        ])]))
+        let htmlSnap = try #require(snapshot(htmlBoard))
+        #expect(htmlSnap.html == htmlData)
+    }
+
     @Test func aCopyDuringTheReadIsNotReportedHalfRead() {
         let board = InMemoryPasteboard()
         board.copy(text: "first")

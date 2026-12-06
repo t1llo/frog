@@ -88,4 +88,24 @@ struct RunHistoryStoreTests {
         #expect(try await store.prune(keeping: 6, since: base.addingTimeInterval(2)) == 4)
         #expect(try await store.latest().map(\.action) == ["run 9", "run 8", "run 7", "run 6", "run 5", "run 4"])
     }
+
+    @Test func latestAndClearFilterByCategory() async throws {
+        let store = RunHistoryStore(database: try FrogDatabase.inMemory())
+        let base = Date(timeIntervalSince1970: 1_800_000_000)
+        let text1 = RunRecord(date: base, category: "text", action: "Rewrite", input: "a", output: "b")
+        let audio1 = RunRecord(date: base.addingTimeInterval(10), category: "audio", action: "Dictate", input: "", output: "hi")
+        let text2 = RunRecord(date: base.addingTimeInterval(20), category: "text", action: "Polish", input: "c", output: "d")
+        try await store.save(text1)
+        try await store.save(audio1)
+        try await store.save(text2)
+
+        #expect(try await store.latest(category: "text").map(\.id) == [text2.id, text1.id])
+        #expect(try await store.latest(category: "text", limit: 1).map(\.id) == [text2.id])
+        #expect(try await store.latest(category: "audio").map(\.id) == [audio1.id])
+
+        try await store.clear(category: "text")
+        #expect(try await store.latest(category: "text").isEmpty)
+        #expect(try await store.latest(category: "audio").map(\.id) == [audio1.id])
+        #expect(try await store.count() == 1)
+    }
 }

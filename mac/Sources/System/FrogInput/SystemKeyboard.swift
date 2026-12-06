@@ -59,7 +59,7 @@ enum SystemShortcuts {
             guard (entry[kHISymbolicHotKeyEnabled] as? Bool) == true,
                   let code = entry[kHISymbolicHotKeyCode] as? Int, code >= 0, code < 0xFFFF,
                   let carbon = entry[kHISymbolicHotKeyModifiers] as? Int else { continue }
-            result.insert(KeyCombo(keyCode: UInt16(code), modifiers: ShortcutRules.modifiers(carbon: UInt32(carbon))))
+            result.insert(KeyCombo(keyCode: UInt16(code), modifiers: ShortcutRules.modifiers(carbon: UInt32(truncatingIfNeeded: carbon))))
         }
         return result
     }

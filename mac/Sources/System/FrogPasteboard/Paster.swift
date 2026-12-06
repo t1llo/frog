@@ -35,6 +35,8 @@ public actor Paster {
     private let poll: Duration
     private let modifierTimeout: Duration
     private let strategyFor: @Sendable (PasteTarget, AppTraits) -> PasteStrategy
+    private var busy = false
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<Void, any Error>)] = []
 
     public init(system: any PasteSystem, poster: any KeyEventPoster,
                 sleep: @escaping Sleep = { try await Task.sleep(for: $0) },
@@ -62,6 +64,8 @@ public actor Paster {
 
     /// Sends ⌘ plus `letter` ("v" Paste, "c" Copy) to `target`, or to the app in front.
     public func send(_ letter: Character = "v", to target: PasteTarget?) async throws -> PasteReport {
+        try await beginExclusive()
+        defer { endExclusive() }
         guard system.isTrusted() else { throw PasteError.notTrusted }
         var resolved = target
         if resolved == nil { resolved = await system.frontmostApp() }
@@ -74,7 +78,7 @@ public actor Paster {
         try Task.checkCancellation()
         try await check(target)
 
-        if strategy.command == .menuThenKey, system.pressMenuCommand(letter, pid: target.pid) {
+        if strategy.command == .menuThenKey, await system.pressMenuCommand(letter, pid: target.pid) {
             return PasteReport(target: target, family: strategy.family, delivery: .menu,
                                restoreDelay: strategy.restoreDelay(viaMenu: true))
         }
@@ -88,6 +92,40 @@ public actor Paster {
         try poster.post(KeyStroke(keyCode: code, keyDown: false), route: strategy.route, pid: target.pid)
         return PasteReport(target: target, family: strategy.family, delivery: .key(strategy.route),
                            restoreDelay: strategy.restoreDelay(viaMenu: false))
+    }
+
+    private func beginExclusive() async throws {
+        try Task.checkCancellation()
+        if !busy {
+            busy = true
+            return
+        }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                } else {
+                    waiters.append((id, continuation))
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id) }
+        }
+    }
+
+    private func cancelWaiter(_ id: UUID) {
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
+        let waiter = waiters.remove(at: index)
+        waiter.continuation.resume(throwing: CancellationError())
+    }
+
+    private func endExclusive() {
+        if !waiters.isEmpty {
+            waiters.removeFirst().continuation.resume()
+        } else {
+            busy = false
+        }
     }
 
     private func waitForModifiers() async throws {

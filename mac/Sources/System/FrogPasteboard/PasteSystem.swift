@@ -21,7 +21,7 @@ public protocol PasteSystem: Sendable {
     /// not say (Chromium and Electron hide their fields: that is not a reason to refuse).
     func focusedFieldIsSecure(pid: pid_t) -> Bool?
     /// Presses the app's enabled menu item for ⌘ plus `character` (Edit ▸ Paste for "v"). True when it was pressed.
-    func pressMenuCommand(_ character: Character, pid: pid_t) -> Bool
+    func pressMenuCommand(_ character: Character, pid: pid_t) async -> Bool
     /// Physical modifier keys are down.
     func modifiersHeld() -> Bool
     /// The key code that types `letter` with ⌘ on the current layout.
@@ -33,6 +33,7 @@ public struct LivePasteSystem: PasteSystem {
     /// Longest wait for one Accessibility answer. A hung app makes one paste fail, never Frog hang.
     public static let axTimeout: Float = 0.15
 
+    private static let menuPressQueue = DispatchQueue(label: "xyz.beffa.frog.paste.menu-press", qos: .userInitiated)
     private let traitsCache = TraitsCache()
 
     public init() {}
@@ -79,7 +80,17 @@ public struct LivePasteSystem: PasteSystem {
         return AX.string(focused, kAXSubroleAttribute) == kAXSecureTextFieldSubrole
     }
 
-    public func pressMenuCommand(_ character: Character, pid: pid_t) -> Bool {
+    public func pressMenuCommand(_ character: Character, pid: pid_t) async -> Bool {
+        // AXUIElementPerformAction can block up to the default 6 s messaging timeout on a slow app; run off the Swift
+        // cooperative thread pool so other async work is never starved.
+        await withCheckedContinuation { continuation in
+            Self.menuPressQueue.async {
+                continuation.resume(returning: Self.pressMenuCommandSynchronously(character, pid: pid))
+            }
+        }
+    }
+
+    private static func pressMenuCommandSynchronously(_ character: Character, pid: pid_t) -> Bool {
         let application = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(application, Self.axTimeout)
         guard let bar = AX.element(application, kAXMenuBarAttribute),

@@ -52,7 +52,7 @@ public final class LiveSensorService: SensorService {
         // Only the newest reading matters to a subscriber that is behind.
         let (stream, continuation) = AsyncStream.makeStream(of: SensorSnapshot.self, bufferingPolicy: .bufferingNewest(1))
         let engine = engine
-        continuation.onTermination = { _ in Task { await engine.remove(id) } }
+        continuation.onTermination = { [weak engine] _ in Task { await engine?.remove(id) } }
         Task { await engine.add(id, request: request, continuation: continuation) }
         return stream
     }

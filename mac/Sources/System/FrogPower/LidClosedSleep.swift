@@ -44,6 +44,7 @@ public final class LidClosedSleep {
     @ObservationIgnored private let monitorInterval: Duration
     @ObservationIgnored private var operation: Task<Void, Never>?
     @ObservationIgnored private var monitor: Task<Void, Never>?
+    @ObservationIgnored private var quitTask: Task<Bool, Never>?
     @ObservationIgnored private var revision = 0
     @ObservationIgnored private var started = false
     @ObservationIgnored private var quitting = false
@@ -88,7 +89,12 @@ public final class LidClosedSleep {
             // The launch cleanup may still be restoring sleep. Follow it instead of replacing it: quitting and
             // disabling the feature wait for `operation`.
             let previous = operation
-            operation = Task { await previous?.value; await refresh(); await refreshAccess() }
+            operation = Task {
+                await previous?.value
+                guard !quitting else { return }
+                await refresh()
+                if !quitting { await refreshAccess() }
+            }
         }
     }
 
@@ -131,7 +137,7 @@ public final class LidClosedSleep {
                 var endedSession = false
                 if mode == .reset {
                     await operation?.value
-                    guard !quitting else { return }
+                    guard !Task.isCancelled, !quitting else { return }
                     // The restore runs as `operation`, so quitting and disabling the feature wait for it.
                     endedSession = isEnabled || ownsSession
                     isBusy = true
@@ -215,7 +221,7 @@ public final class LidClosedSleep {
             } else {
                 await refresh()
             }
-            await refreshAccess()
+            if !quitting { await refreshAccess() }
             updateMonitoring()
         }
     }
@@ -234,6 +240,8 @@ public final class LidClosedSleep {
     public func restoreOwnSession() async {
         while isBusy, let operation { await operation.value }
         guard ownsSession, !quitting else { return }
+        isBusy = true
+        revision += 1
         let task = Task { _ = await change(false) }
         operation = task
         await task.value
@@ -280,13 +288,20 @@ public final class LidClosedSleep {
 
     /// Restores sleep if Frog changed it. False when it could not; Frog stays able to try again.
     public func prepareToQuit() async -> Bool {
+        if let quitTask { return await quitTask.value }
         quitting = true
         monitor?.cancel(); monitor = nil
         accessGuide?.cancel()
-        await operation?.value
-        guard ownsSession else { return true }
-        let restored = await change(false)
-        if !restored { quitting = false; updateMonitoring() }
+        let task = Task {
+            await operation?.value
+            guard ownsSession else { return true }
+            let restored = await change(false)
+            if !restored { quitting = false; updateMonitoring() }
+            return restored
+        }
+        quitTask = task
+        let restored = await task.value
+        if quitTask == task { quitTask = nil }
         return restored
     }
 
@@ -366,6 +381,6 @@ public final class LidClosedSleep {
     }
 
     isolated deinit {
-        monitor?.cancel(); operation?.cancel(); accessCheck?.cancel(); accessGuide?.cancel()
+        monitor?.cancel(); operation?.cancel(); accessCheck?.cancel(); accessGuide?.cancel(); quitTask?.cancel()
     }
 }

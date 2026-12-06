@@ -1,17 +1,24 @@
 import CoreFoundation
 import Foundation
+import Synchronization
 
 /// A serial executor backed by one dedicated thread that runs a Core Foundation run loop. Jobs run as run loop
 /// blocks, and `AXObserver` run loop sources added on this thread fire on it too, so every Accessibility call and
 /// every Accessibility notification happens on this one thread, never on the main thread.
 public final class AXRunLoopExecutor: SerialExecutor, @unchecked Sendable {
+    private final class State: @unchecked Sendable {
+        var runLoop: CFRunLoop?
+        let stopped = Atomic<Bool>(false)
+        let finished = Atomic<Bool>(false)
+    }
+
     /// The thread's run loop. Only touched to schedule work and, on the thread itself, to add observer sources.
     let runLoop: CFRunLoop
     private let thread: Thread
+    private let state: State
 
     public init(name: String = "xyz.beffa.frog.accessibility") {
-        final class Handoff: @unchecked Sendable { var runLoop: CFRunLoop? }
-        let handoff = Handoff()
+        let state = State()
         let ready = DispatchSemaphore(value: 0)
         let thread = Thread {
             let loop = CFRunLoopGetCurrent()!
@@ -19,16 +26,40 @@ public final class AXRunLoopExecutor: SerialExecutor, @unchecked Sendable {
             var context = CFRunLoopSourceContext()
             let keepAlive = CFRunLoopSourceCreate(nil, 0, &context)
             CFRunLoopAddSource(loop, keepAlive, .defaultMode)
-            handoff.runLoop = loop
+            state.runLoop = loop
             ready.signal()
-            while true { CFRunLoopRunInMode(.defaultMode, 1e9, false) }
+            while !state.stopped.load(ordering: .acquiring) {
+                CFRunLoopRunInMode(.defaultMode, 1e9, false)
+            }
+            if let keepAlive {
+                CFRunLoopRemoveSource(loop, keepAlive, .defaultMode)
+                CFRunLoopSourceInvalidate(keepAlive)
+            }
+            state.finished.store(true, ordering: .releasing)
         }
         thread.name = name
         thread.qualityOfService = .userInitiated
         thread.start()
         ready.wait()
+        self.state = state
         self.thread = thread
-        self.runLoop = handoff.runLoop!
+        self.runLoop = state.runLoop!
+    }
+
+    deinit { stop() }
+
+    public var isStopped: Bool { state.stopped.load(ordering: .acquiring) }
+    var isFinished: Bool { state.finished.load(ordering: .acquiring) }
+
+    /// Signals the dedicated thread's run loop to exit cleanly. Safe to call more than once.
+    public func stop() {
+        let wasStopped = state.stopped.exchange(true, ordering: .acquiringAndReleasing)
+        guard !wasStopped else { return }
+        let loop = runLoop
+        CFRunLoopPerformBlock(loop, CFRunLoopMode.defaultMode.rawValue) {
+            CFRunLoopStop(loop)
+        }
+        CFRunLoopWakeUp(loop)
     }
 
     public func enqueue(_ job: consuming ExecutorJob) {

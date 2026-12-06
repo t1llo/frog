@@ -8,14 +8,31 @@ import Synchronization
 /// never observed.
 public struct AXSelectionEventSource: SelectionEventSource {
     private let accessibility: any AccessibilityService
+    private let initialFrontmostPID: @Sendable () async -> pid_t?
+    private let activationsStream: (@Sendable () -> (stream: AsyncStream<pid_t?>, stop: @Sendable () -> Void))?
 
-    public init(accessibility: any AccessibilityService) { self.accessibility = accessibility }
+    public init(accessibility: any AccessibilityService) {
+        self.accessibility = accessibility
+        self.initialFrontmostPID = { await MainActor.run { NSWorkspace.shared.frontmostApplication?.processIdentifier } }
+        self.activationsStream = nil
+    }
+
+    init(accessibility: any AccessibilityService,
+         initialFrontmostPID: @escaping @Sendable () async -> pid_t?,
+         activations: @escaping @Sendable () -> (stream: AsyncStream<pid_t?>, stop: @Sendable () -> Void)) {
+        self.accessibility = accessibility
+        self.initialFrontmostPID = initialFrontmostPID
+        self.activationsStream = activations
+    }
 
     public func signals() -> AsyncStream<SelectionSignal> {
         let (stream, continuation) = AsyncStream.makeStream(of: SelectionSignal.self, bufferingPolicy: .bufferingNewest(32))
         let ax = accessibility
+        let initialFrontmostPID = initialFrontmostPID
+        let activationsStream = activationsStream
         let task = Task.detached(priority: .utility) {
-            await Follower(ax: ax, output: continuation).run()
+            await Follower(ax: ax, output: continuation, initialFrontmostPID: initialFrontmostPID,
+                           activationsStream: activationsStream).run()
         }
         continuation.onTermination = { _ in task.cancel() }
         return stream
@@ -26,25 +43,39 @@ public struct AXSelectionEventSource: SelectionEventSource {
 private actor Follower {
     let ax: any AccessibilityService
     let output: AsyncStream<SelectionSignal>.Continuation
+    let initialFrontmostPID: @Sendable () async -> pid_t?
+    let activationsStream: (@Sendable () -> (stream: AsyncStream<pid_t?>, stop: @Sendable () -> Void))?
     private var observation: AXObservation?
     private var forward: Task<Void, Never>?
     private let ownPID = ProcessInfo.processInfo.processIdentifier
 
-    init(ax: any AccessibilityService, output: AsyncStream<SelectionSignal>.Continuation) {
+    init(ax: any AccessibilityService, output: AsyncStream<SelectionSignal>.Continuation,
+         initialFrontmostPID: @escaping @Sendable () async -> pid_t?,
+         activationsStream: (@Sendable () -> (stream: AsyncStream<pid_t?>, stop: @Sendable () -> Void))?) {
         self.ax = ax
         self.output = output
+        self.initialFrontmostPID = initialFrontmostPID
+        self.activationsStream = activationsStream
     }
 
     func run() async {
-        let activations = Activations()
-        let front = await MainActor.run { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+        let stream: AsyncStream<pid_t?>
+        let stop: @Sendable () -> Void
+        if let activationsStream {
+            (stream, stop) = activationsStream()
+        } else {
+            let activations = Activations()
+            stream = activations.stream
+            stop = { activations.stop() }
+        }
+        let front = await initialFrontmostPID()
         await follow(front)
-        for await pid in activations.stream {
+        for await pid in stream {
             if Task.isCancelled { break }
             output.yield(.appChanged(pid))
             await follow(pid)
         }
-        activations.stop()
+        stop()
         await follow(nil)
         output.finish()
     }
@@ -60,17 +91,26 @@ private actor Follower {
         self.observation = observation
         try? await ax.watch(app, for: [.focusedUIElementChanged, .selectedTextChanged], in: observation)
         let focused = try? await ax.read(.focusedUIElement, of: app)
-        if let focused { try? await ax.watch(focused, for: [.selectedTextChanged], in: observation) }
+        var initialWatched: AXElement?
+        if let focused, focused != app {
+            try? await ax.watch(focused, for: [.selectedTextChanged], in: observation)
+            initialWatched = focused
+        }
         let ax = ax, output = output
         forward = Task {
-            var watched = focused
+            var watched = initialWatched
             for await event in observation.events {
                 if Task.isCancelled { return }
                 if event.notification == .focusedUIElementChanged, event.element != watched {
                     // Apps that send selection changes only from the element itself: move the watch with the focus.
-                    if let watched { await ax.unwatch(watched, in: observation) }
-                    try? await ax.watch(event.element, for: [.selectedTextChanged], in: observation)
-                    watched = event.element
+                    // Never watch or unwatch `app` via `watched` (it owns `focusedUIElementChanged`).
+                    if let watched, watched != app { await ax.unwatch(watched, in: observation) }
+                    if event.element != app {
+                        try? await ax.watch(event.element, for: [.selectedTextChanged], in: observation)
+                        watched = event.element
+                    } else {
+                        watched = nil
+                    }
                 }
                 output.yield(.selectionChanged(pid))
             }

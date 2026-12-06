@@ -57,6 +57,7 @@ public final class LivePasteboardService: PasteboardService {
     private let limits: ReadLimits
     private let frontmost: FrontmostTracker?
     private let activity: SystemActivityObserver?
+    private let pasteLock = PasteSerialLock()
 
     /// - Parameters:
     ///   - observeSystem: Pause the watch on sleep, screen lock and session switch, and record the app in front as the
@@ -70,7 +71,7 @@ public final class LivePasteboardService: PasteboardService {
         self.frontmost = frontmost
         watcher = PasteboardWatcher(access: access, interval: interval, limits: limits,
                                     frontmost: { frontmost?.current })
-        restorer = ClipboardRestorer(access: access, watcher: watcher)
+        restorer = ClipboardRestorer(access: access, watcher: watcher, frontmost: { frontmost?.current })
         paster = Paster(system: system, poster: poster)
         activity = observeSystem ? SystemActivityObserver(watcher: watcher) : nil
     }
@@ -109,18 +110,68 @@ public final class LivePasteboardService: PasteboardService {
 
     @discardableResult
     public func paste(_ content: PasteboardContent, into target: PasteTarget?, options: PasteOptions) async throws -> PasteReport {
-        let original = options.restore ? await restorer.takeOriginal() : nil
-        let count = try await write(content, options: WriteOptions(history: options.history, concealed: options.concealed))
-        let report = try await paster.send("v", to: target)
-        if let original {
-            await restorer.schedule(original, writtenCount: count, after: options.restoreDelay ?? report.restoreDelay)
+        try await pasteLock.withLock {
+            let original = options.restore ? await self.restorer.takeOriginal() : nil
+            let count = try await self.write(content, options: WriteOptions(history: options.history, concealed: options.concealed))
+            let report = try await self.paster.send("v", to: target)
+            if let original {
+                await self.restorer.schedule(original, writtenCount: count, after: options.restoreDelay ?? report.restoreDelay)
+            }
+            return report
         }
-        return report
     }
 
     @discardableResult
     public func sendCommand(_ letter: Character, to target: PasteTarget?) async throws -> PasteReport {
-        try await paster.send(letter, to: target)
+        try await pasteLock.withLock {
+            try await self.paster.send(letter, to: target)
+        }
+    }
+}
+
+/// FIFO async mutex that serializes full paste/send lifecycles across suspension points.
+private actor PasteSerialLock {
+    private var locked = false
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<Void, any Error>)] = []
+
+    func withLock<T: Sendable>(_ operation: @Sendable () async throws -> T) async throws -> T {
+        try await acquire()
+        defer { release() }
+        return try await operation()
+    }
+
+    private func acquire() async throws {
+        try Task.checkCancellation()
+        if !locked {
+            locked = true
+            return
+        }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                } else {
+                    waiters.append((id, continuation))
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id) }
+        }
+    }
+
+    private func cancelWaiter(_ id: UUID) {
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
+        let waiter = waiters.remove(at: index)
+        waiter.continuation.resume(throwing: CancellationError())
+    }
+
+    private func release() {
+        if !waiters.isEmpty {
+            waiters.removeFirst().continuation.resume()
+        } else {
+            locked = false
+        }
     }
 }
 
@@ -153,36 +204,65 @@ final class FrontmostTracker: Sendable {
 }
 
 /// Pauses the watch while the Mac sleeps, the screen is locked or another user's session is in front.
+/// Notifications are serialized through an ordered stream so rapid sleep/wake or lock/unlock pairs never apply out of order.
 final class SystemActivityObserver: Sendable {
-    private struct Tokens: @unchecked Sendable {
-        var workspace: [any NSObjectProtocol] = []
-        var distributed: [any NSObjectProtocol] = []
+    private enum Event: Sendable {
+        case asleep(Bool)
+        case screenLocked(Bool)
+        case sessionActive(Bool)
     }
-    private let tokens = Mutex(Tokens())
 
-    init(watcher: PasteboardWatcher) {
-        let workspace = NSWorkspace.shared.notificationCenter
-        let distributed = DistributedNotificationCenter.default()
-        func on(_ center: NotificationCenter, _ name: Notification.Name,
-                _ change: @escaping @Sendable (PasteboardWatcher) async -> Void) -> any NSObjectProtocol {
-            center.addObserver(forName: name, object: nil, queue: nil) { _ in Task { await change(watcher) } }
+    private struct Registration: @unchecked Sendable {
+        var workspaceCenter: NotificationCenter
+        var distributedCenter: NotificationCenter
+        var workspace: [any NSObjectProtocol]
+        var distributed: [any NSObjectProtocol]
+    }
+
+    private let registration: Mutex<Registration>
+    private let continuation: AsyncStream<Event>.Continuation
+    private let consumer: Task<Void, Never>
+
+    init(watcher: PasteboardWatcher,
+         workspace: NotificationCenter = NSWorkspace.shared.notificationCenter,
+         distributed: NotificationCenter = DistributedNotificationCenter.default()) {
+        let (stream, continuation) = AsyncStream.makeStream(of: Event.self)
+        self.continuation = continuation
+        self.consumer = Task { [weak watcher] in
+            for await event in stream {
+                guard let watcher, !Task.isCancelled else { return }
+                switch event {
+                case .asleep(let value): await watcher.setAsleep(value)
+                case .screenLocked(let value): await watcher.setScreenLocked(value)
+                case .sessionActive(let value): await watcher.setSessionActive(value)
+                }
+            }
+        }
+        let orderLock = Mutex(())
+        func on(_ center: NotificationCenter, _ name: Notification.Name, _ event: Event) -> any NSObjectProtocol {
+            center.addObserver(forName: name, object: nil, queue: nil) { _ in
+                orderLock.withLock { _ in _ = continuation.yield(event) }
+            }
         }
         let fromWorkspace = [
-            on(workspace, NSWorkspace.willSleepNotification) { await $0.setAsleep(true) },
-            on(workspace, NSWorkspace.didWakeNotification) { await $0.setAsleep(false) },
-            on(workspace, NSWorkspace.sessionDidResignActiveNotification) { await $0.setSessionActive(false) },
-            on(workspace, NSWorkspace.sessionDidBecomeActiveNotification) { await $0.setSessionActive(true) },
+            on(workspace, NSWorkspace.willSleepNotification, .asleep(true)),
+            on(workspace, NSWorkspace.didWakeNotification, .asleep(false)),
+            on(workspace, NSWorkspace.sessionDidResignActiveNotification, .sessionActive(false)),
+            on(workspace, NSWorkspace.sessionDidBecomeActiveNotification, .sessionActive(true)),
         ]
         let fromDistributed = [
-            on(distributed, Notification.Name("com.apple.screenIsLocked")) { await $0.setScreenLocked(true) },
-            on(distributed, Notification.Name("com.apple.screenIsUnlocked")) { await $0.setScreenLocked(false) },
+            on(distributed, Notification.Name("com.apple.screenIsLocked"), .screenLocked(true)),
+            on(distributed, Notification.Name("com.apple.screenIsUnlocked"), .screenLocked(false)),
         ]
-        tokens.withLock { $0 = Tokens(workspace: fromWorkspace, distributed: fromDistributed) }
+        registration = Mutex(Registration(workspaceCenter: workspace, distributedCenter: distributed,
+                                          workspace: fromWorkspace, distributed: fromDistributed))
     }
 
     deinit {
-        let tokens = tokens.withLock { $0 }
-        tokens.workspace.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
-        tokens.distributed.forEach { DistributedNotificationCenter.default().removeObserver($0) }
+        continuation.finish()
+        consumer.cancel()
+        let reg = registration.withLock { $0 }
+        reg.workspace.forEach { reg.workspaceCenter.removeObserver($0) }
+        reg.distributed.forEach { reg.distributedCenter.removeObserver($0) }
     }
 }

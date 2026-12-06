@@ -194,10 +194,57 @@ import Testing
         #expect(await captureAndReplace(with: "") == .failure(.emptyResult))
     }
 
-    @Test func anEmptyResultCanBeWritten() async {
+    @Test func anEmptyResultRefusesBeforeWritingToNativeAXField() async {
         let field = ax.focus(textField("Hello world", selected: " world"))
-        #expect(await captureAndReplace(with: "") == .success(.accessibility))
-        #expect(field.value == "Hello")
+        #expect(await captureAndReplace(with: "") == .failure(.emptyResult))
+        #expect(field.value == "Hello world", "Empty replacement must not delete the native AX selection")
+        #expect(ax.writes.isEmpty)
+        #expect(clipboard.left.isEmpty)
+
+        // Copied selection with empty replacement must also refuse before checkUnchanged sends another Copy.
+        ax.focused = nil
+        clipboard.answer = .text("copied words")
+        let svc = service()
+        if let sel = try? await svc.capture(.standard) {
+            let copiesBefore = clipboard.copies.count
+            let outcome: Result<ReplaceMethod, SelectionError>
+            do throws(SelectionError) { outcome = .success(try await svc.replace(sel, with: "")) } catch { outcome = .failure(error) }
+            #expect(outcome == .failure(.emptyResult))
+            #expect(clipboard.copies.count == copiesBefore)
+        } else {
+            Issue.record("Expected capture to succeed")
+        }
+    }
+
+    @Test func replaceFallbackCancelsLateCopyWatchSoCopiedResultIsNotWipedOut() async throws {
+        // Capture a copied selection.
+        let sleeper = ManualSleeper()
+        let clipboard = clipboard
+        let service = LiveSelectionService(ax: ax, clipboard: clipboard, system: system,
+                                           copyTiming: .init(poll: .milliseconds(20), attempts: 1, lateWatch: .seconds(1)),
+                                           sleep: { try await sleeper.sleep($0) })
+        clipboard.answer = .text("hidden words")
+        let selection = try await service.capture(.standard)
+
+        // During replace(), checkUnchanged sends Copy which gets no answer (spawning lateCopyWatch) and throws .selectionChanged.
+        // replace() cancels lateCopyWatch and leaves "the result" on the clipboard.
+        clipboard.answer = .nothing
+        let replaceTask = Task { () -> Result<ReplaceMethod, SelectionError> in
+            do throws(SelectionError) { return .success(try await service.replace(selection, with: "the result")) } catch {
+                return .failure(error)
+            }
+        }
+        await sleeper.waitFor(1)
+        sleeper.advance()
+        #expect(await replaceTask.value == .failure(.selectionChanged))
+        #expect(clipboard.left == ["the result"])
+        #expect(clipboard.text() == "the result")
+
+        // Advance any sleeper waiters and verify nothing wipes out "the result".
+        sleeper.advance()
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(clipboard.text() == "the result")
+        #expect(clipboard.historyPaused == clipboard.historyResumed)
     }
 }
 

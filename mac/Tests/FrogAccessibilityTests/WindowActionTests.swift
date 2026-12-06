@@ -115,7 +115,8 @@ private final class LifecycleWindowService: WindowService, @unchecked Sendable {
     private let counts = Counts()
     let lifecycle: WindowServiceLifecycle
 
-    init(startDelay: Duration = .zero) {
+    init(startDelay: Duration = .zero, stopDelay: Duration = .zero,
+         onStopCheck: (@Sendable () async -> Void)? = nil) {
         let counts = counts
         lifecycle = WindowServiceLifecycle(
             onStart: {
@@ -123,6 +124,8 @@ private final class LifecycleWindowService: WindowService, @unchecked Sendable {
                 counts.value.withLock { $0.starts += 1 }
             },
             onStop: {
+                await onStopCheck?()
+                if stopDelay > .zero { try? await Task.sleep(for: stopDelay) }
                 counts.value.withLock { $0.stops += 1 }
             })
     }
@@ -240,6 +243,73 @@ private final class LifecycleWindowService: WindowService, @unchecked Sendable {
         #expect(service.starts == 2)
         await idle.releaseNow()
         #expect(service.stops == 2)
+    }
+
+    @Test func acquireWaitsForInFlightStopAndRunningStaysTrueDuringStop() async {
+        let events = Mutex<[String]>([])
+        let runningDuringStop = Mutex<Bool?>(nil)
+        var lifecycleRef: WindowServiceLifecycle?
+        let box = Mutex<WindowServiceLifecycle?>(nil)
+        let lifecycle = WindowServiceLifecycle(
+            onStart: {
+                events.withLock { $0.append("start") }
+            },
+            onStop: {
+                let lc = box.withLock { $0 }
+                if let lc {
+                    let isRunning = await lc.isRunning
+                    runningDuringStop.withLock { $0 = isRunning }
+                }
+                events.withLock { $0.append("stop-begin") }
+                try? await Task.sleep(for: .milliseconds(40))
+                events.withLock { $0.append("stop-end") }
+            })
+        lifecycleRef = lifecycle
+        box.withLock { $0 = lifecycleRef }
+
+        await lifecycle.acquire()
+        async let stopping: Void = lifecycle.release()
+        try? await Task.sleep(for: .milliseconds(10))
+        async let restarting: Void = lifecycle.acquire()
+        _ = await (stopping, restarting)
+
+        #expect(runningDuringStop.withLock { $0 } == true)
+        #expect(events.withLock { $0 } == ["start", "stop-begin", "stop-end", "start"])
+        #expect(await lifecycle.isRunning)
+        #expect(await lifecycle.leaseCount == 1)
+        await lifecycle.release()
+        #expect(!(await lifecycle.isRunning))
+    }
+
+    @Test func idleWindowLeaseDefersReleaseNowUntilActiveCallFinishes() async {
+        let service = LifecycleWindowService()
+        let idle = IdleWindowLease(windows: service, idleTimeout: .seconds(60))
+        let releaseAttempted = Mutex(false)
+        let insideCall = AsyncStream<Void>.makeStream()
+        let finishCall = AsyncStream<Void>.makeStream()
+
+        let callTask = Task {
+            await idle.withLease {
+                insideCall.continuation.yield()
+                for await _ in finishCall.stream { break }
+                return service.stops
+            }
+        }
+        for await _ in insideCall.stream { break }
+
+        await idle.releaseNow()
+        releaseAttempted.withLock { $0 = true }
+        // Must NOT release while activeCalls > 0.
+        #expect(service.stops == 0)
+        #expect(await idle.isLeased)
+
+        finishCall.continuation.yield()
+        let stopsDuringCall = await callTask.value
+        #expect(stopsDuringCall == 0)
+        #expect(releaseAttempted.withLock { $0 })
+        // Once the active call exits, the deferred release executes immediately.
+        #expect(service.stops == 1)
+        #expect(!(await idle.isLeased))
     }
 }
 

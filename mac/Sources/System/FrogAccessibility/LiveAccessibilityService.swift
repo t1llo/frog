@@ -33,6 +33,26 @@ public actor LiveAccessibilityService: AccessibilityService {
         self.breaker = Mutex(ResponsivenessBreaker(policy: configuration.breaker))
     }
 
+    deinit {
+        let remaining = Array(observers.values)
+        guard !remaining.isEmpty else { return }
+        let executor = executor
+        let runLoop = executor.runLoop
+        if executor.isCurrent {
+            for box in remaining { box.invalidate(on: runLoop) }
+        } else {
+            let done = DispatchSemaphore(value: 0)
+            CFRunLoopPerformBlock(runLoop, CFRunLoopMode.defaultMode.rawValue) {
+                for box in remaining { box.invalidate(on: runLoop) }
+                done.signal()
+            }
+            CFRunLoopWakeUp(runLoop)
+            if !executor.isStopped {
+                _ = done.wait(timeout: .now() + .seconds(2))
+            }
+        }
+    }
+
     // MARK: Elements and state
 
     public nonisolated var isTrusted: Bool { AXIsProcessTrusted() }
@@ -56,19 +76,28 @@ public actor LiveAccessibilityService: AccessibilityService {
 
     // MARK: Calls
 
+    /// Minimum elapsed wall time for a `.cannotComplete` error to count as an actual messaging timeout rather than
+    /// an immediate failure from macOS (such as a missing permission, non-existent app, or unsupported call).
+    nonisolated var timeoutThreshold: Duration {
+        .seconds(Double(configuration.timeout) * 0.5)
+    }
+
     /// Runs one AX call for `pid`: skips it when the breaker is open (unless `bypass`), feeds the result to the
-    /// breaker, and turns a failure into an `AccessibilityError`.
-    private func call(_ pid: pid_t, _ name: String, bypass: Bool = false,
+    /// breaker (when `trackBreaker` is true), and turns a failure into an `AccessibilityError`.
+    private func call(_ pid: pid_t, _ name: String, bypass: Bool = false, trackBreaker: Bool = true,
                       _ body: () -> AXError) throws(AccessibilityError) {
-        if !bypass, breaker.withLock({ $0.shouldSkip(pid, at: .now) }) { throw .unresponsive(pid: pid) }
+        if !bypass, pid > 0, breaker.withLock({ $0.shouldSkip(pid, at: .now) }) { throw .unresponsive(pid: pid) }
+        let started = ContinuousClock.now
         let error = body()
-        note(error, pid: pid, name: name)
+        if trackBreaker { note(error, pid: pid, name: name, elapsed: started.duration(to: .now)) }
         guard error == .success else { throw AccessibilityError(error, name: name, pid: pid) }
     }
 
-    private func note(_ error: AXError, pid: pid_t, name: String) {
+    func note(_ error: AXError, pid: pid_t, name: String, elapsed: Duration) {
+        guard pid > 0 else { return }
         switch error {
         case .cannotComplete:
+            guard elapsed >= timeoutThreshold else { return }
             breaker.withLock { $0.recordTimeout(pid, at: .now) }
             log.info("App \(pid) did not answer \(name) in time; skipping it for a while.")
         case .apiDisabled:
@@ -187,9 +216,11 @@ public actor LiveAccessibilityService: AccessibilityService {
     private func readMany(_ names: [String], of element: AXElement) throws(AccessibilityError) -> [CFTypeRef?] {
         var batch: CFArray?
         let pid = element.pid
-        if breaker.withLock({ $0.shouldSkip(pid, at: .now) }) { throw .unresponsive(pid: pid) }
+        if pid > 0, breaker.withLock({ $0.shouldSkip(pid, at: .now) }) { throw .unresponsive(pid: pid) }
+        let started = ContinuousClock.now
         let error = AXUIElementCopyMultipleAttributeValues(element.raw, names as CFArray, [], &batch)
-        note(error, pid: pid, name: "attributes")
+        let batchElapsed = started.duration(to: .now)
+        note(error, pid: pid, name: "attributes", elapsed: batchElapsed)
         switch error {
         case .success:
             if let values = batch as [AnyObject]?, values.count == names.count {
@@ -198,7 +229,7 @@ public actor LiveAccessibilityService: AccessibilityService {
                     if let embedded = AXConvert.embeddedError(value) {
                         // A batch can succeed while single attributes time out.
                         if embedded == .cannotComplete {
-                            note(embedded, pid: pid, name: "attributes")
+                            note(embedded, pid: pid, name: "attributes", elapsed: batchElapsed)
                             throw .timedOut(pid: pid)
                         }
                         result.append(nil)
@@ -222,9 +253,10 @@ public actor LiveAccessibilityService: AccessibilityService {
         var result: [CFTypeRef?] = []
         for name in names {
             var value: CFTypeRef?
+            let singleStart = ContinuousClock.now
             let single = AXUIElementCopyAttributeValue(element.raw, name as CFString, &value)
             if single == .cannotComplete || single == .invalidUIElement || single == .apiDisabled {
-                note(single, pid: pid, name: name)
+                note(single, pid: pid, name: name, elapsed: singleStart.duration(to: .now))
                 throw AccessibilityError(single, name: name, pid: pid)
             }
             result.append(single == .success ? value : nil)
@@ -286,7 +318,7 @@ public actor LiveAccessibilityService: AccessibilityService {
         let refcon = Unmanaged.passUnretained(box).toOpaque()
         for notification in notifications {
             var result = AXError.success
-            try call(element.pid, notification.rawValue) {
+            try call(element.pid, notification.rawValue, trackBreaker: false) {
                 result = AXObserverAddNotification(box.observer, element.raw, notification.rawValue as CFString, refcon)
                 // Unsupported or already registered: nothing to watch, nothing wrong.
                 return result == .notificationUnsupported || result == .notificationAlreadyRegistered ? .success : result
@@ -304,8 +336,7 @@ public actor LiveAccessibilityService: AccessibilityService {
 
     private func cancel(id: UInt64) {
         guard let box = observers.removeValue(forKey: id) else { return }
-        CFRunLoopRemoveSource(executor.runLoop, AXObserverGetRunLoopSource(box.observer), .defaultMode)
-        box.continuation.finish()
+        box.invalidate(on: executor.runLoop)
     }
 
     // MARK: Chromium
@@ -328,5 +359,20 @@ private final class ObserverBox: @unchecked Sendable {
 
     init(pid: pid_t, observer: AXObserver, continuation: AsyncStream<AXEvent>.Continuation, timeout: Float) {
         self.pid = pid; self.observer = observer; self.continuation = continuation; self.timeout = timeout
+    }
+
+    /// Removes every registered notification, detaches and invalidates the run loop source, and finishes the stream.
+    /// Must run on the Accessibility thread (`runLoop`) while `self` is retained so no callback can race teardown.
+    func invalidate(on runLoop: CFRunLoop) {
+        for (element, names) in watched {
+            for name in names {
+                AXObserverRemoveNotification(observer, element.raw, name as CFString)
+            }
+        }
+        watched.removeAll()
+        let source = AXObserverGetRunLoopSource(observer)
+        CFRunLoopRemoveSource(runLoop, source, .defaultMode)
+        CFRunLoopSourceInvalidate(source)
+        continuation.finish()
     }
 }

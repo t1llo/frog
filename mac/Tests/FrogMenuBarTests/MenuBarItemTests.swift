@@ -61,4 +61,36 @@ struct ResizingHostingViewTests {
         #expect(item.button == nil)
         item.closePopup()
     }
+
+    @Test func itemDeallocatesCleanlyWhenDropped() {
+        weak var weakItem: MenuBarItem?
+        do {
+            let item = MenuBarItem(id: "deinit-test", label: { Text("OK") }, popup: { Text("Popup") })
+            weakItem = item
+            item.closePopup()
+        }
+        #expect(weakItem == nil)
+    }
+
+    @Test func resizeCallbackDefersOutsideLayout() async throws {
+        var inLayout = false
+        var sawSyncResizeDuringLayout = false
+        let view = ResizingHostingView(rootView: AnyView(Color.clear.frame(width: 292, height: 120)))
+        var deferredSizes: [NSSize] = []
+        view.onFittingSizeChange = { size in
+            // Mirrors MenuBarItem.scheduleResize: panel frame updates must defer off layout().
+            if inLayout {
+                DispatchQueue.main.async { deferredSizes.append(size) }
+            } else {
+                sawSyncResizeDuringLayout = true
+            }
+        }
+        inLayout = true
+        view.layoutSubtreeIfNeeded()
+        inLayout = false
+        #expect(!sawSyncResizeDuringLayout)
+        #expect(deferredSizes.isEmpty, "Deferred resize must not run synchronously during layout")
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(deferredSizes.last?.height == 120)
+    }
 }

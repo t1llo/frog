@@ -1,5 +1,6 @@
 import Darwin
 public import Foundation
+import Synchronization
 
 /// The system-wide sleep setting (`pmset disablesleep`) and the battery, as `LidClosedSleep` reads and changes them.
 /// The live one runs two fixed commands; tests pass `FakeSleepSettingSystem`.
@@ -86,35 +87,123 @@ public struct NativeSleepSettingSystem: SleepSettingSystem {
     }
 
     private static func run(_ executable: String, _ arguments: [String]) async throws -> (status: Int32, output: String) {
-        try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                do { continuation.resume(returning: try runSynchronously(executable, arguments)) }
-                catch { continuation.resume(throwing: error) }
+        try await runProcess(executable, arguments, timeout: .seconds(5))
+    }
+
+    private final class ProcessHandle: @unchecked Sendable {
+        private struct State {
+            var process: Process?
+            var cancelled = false
+            var finished = false
+        }
+        private let state = Mutex(State())
+
+        var isCancelled: Bool { state.withLock { $0.cancelled } }
+
+        func attach(_ process: Process) -> Bool {
+            state.withLock { state in
+                if state.cancelled { return false }
+                state.process = process
+                return true
+            }
+        }
+
+        func cancel() {
+            let process: Process? = state.withLock { state in
+                state.cancelled = true
+                guard !state.finished else { return nil }
+                return state.process
+            }
+            if let process, process.isRunning {
+                process.terminate()
+                let pid = process.processIdentifier
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5) {
+                    if process.isRunning { kill(pid, SIGKILL) }
+                }
+            }
+        }
+
+        func markFinished() -> Bool {
+            state.withLock { state in
+                state.finished = true
+                state.process = nil
+                return state.cancelled
             }
         }
     }
 
-    private static func runSynchronously(_ executable: String, _ arguments: [String]) throws -> (status: Int32, output: String) {
+    /// Runs a subprocess off the cooperative thread pool with null stdin, concurrent stdout/stderr draining (preventing
+    /// >16 KB pipe buffer deadlocks), a hard timeout, and immediate termination on Swift task cancellation.
+    static func runProcess(_ executable: String, _ arguments: [String],
+                           timeout: Duration = .seconds(5)) async throws -> (status: Int32, output: String) {
+        try Task.checkCancellation()
+        let handle = ProcessHandle()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .utility).async {
+                    do {
+                        continuation.resume(returning: try runSynchronously(executable, arguments, timeout: timeout, handle: handle))
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
+            }
+        } onCancel: {
+            handle.cancel()
+        }
+    }
+
+    private static func runSynchronously(_ executable: String, _ arguments: [String],
+                                         timeout: Duration, handle: ProcessHandle) throws -> (status: Int32, output: String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
         process.environment = ProcessInfo.processInfo.environment.merging(["LC_ALL": "C"]) { _, new in new }
+        process.standardInput = FileHandle.nullDevice
         let output = Pipe()
         process.standardOutput = output
         process.standardError = output
         let exited = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in exited.signal() }
-        try process.run()
-        // pmset and `sudo -n` print little. The wait and the read run off the main actor, with a deadline.
-        if exited.wait(timeout: .now() + 5) == .timedOut {
+
+        guard handle.attach(process) else { throw CancellationError() }
+        do {
+            try process.run()
+        } catch {
+            _ = handle.markFinished()
+            throw error
+        }
+        // Close the parent's write end so EOF arrives as soon as the child exits.
+        try? output.fileHandleForWriting.close()
+        // If cancellation arrived between attach() and run(), terminate immediately.
+        if handle.isCancelled { handle.cancel() }
+
+        // Drain stdout/stderr concurrently while waiting for process exit so >16 KB output never deadlocks.
+        let readGroup = DispatchGroup()
+        let readData = Mutex(Data())
+        readGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            readData.withLock { $0 = data }
+            readGroup.leave()
+        }
+
+        let seconds = Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
+        let timedOut = exited.wait(timeout: .now() + seconds) == .timedOut
+        if timedOut {
             process.terminate()
             if exited.wait(timeout: .now() + 1) == .timedOut {
                 if process.isRunning { kill(process.processIdentifier, SIGKILL) }
                 _ = exited.wait(timeout: .now() + 1)
             }
-            throw SleepSettingError.timeout
         }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
+        let wasCancelled = handle.markFinished()
+        if readGroup.wait(timeout: .now() + 1) == .timedOut {
+            try? output.fileHandleForReading.close()
+        }
+        if wasCancelled { throw CancellationError() }
+        if timedOut { throw SleepSettingError.timeout }
+        let data = readData.withLock { $0 }
         return (process.terminationStatus, String(decoding: data, as: UTF8.self))
     }
 }

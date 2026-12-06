@@ -28,14 +28,16 @@ struct CompiledGesture: Sendable, Equatable {
 /// picks it up by reference, so matching never waits for the main thread.
 final class GestureSnapshot: Sendable {
     let version: UInt64
+    let sessionEpoch: UInt64
     let gestures: [CompiledGesture]
 
-    init(version: UInt64, gestures: [CompiledGesture]) {
+    init(version: UInt64, sessionEpoch: UInt64 = 0, gestures: [CompiledGesture]) {
         self.version = version
+        self.sessionEpoch = sessionEpoch
         self.gestures = gestures
     }
 
-    static let empty = GestureSnapshot(version: 0, gestures: [])
+    static let empty = GestureSnapshot(version: 0, sessionEpoch: 0, gestures: [])
 
     func contains(_ id: UInt64) -> Bool { gestures.contains { $0.id == id } }
 }
@@ -94,6 +96,7 @@ struct GestureRecognizer {
     /// Hold subscriptions that got `.holdBegan` and are waiting for the end, with the key they hold.
     private var holding: [(id: UInt64, key: ModifierKeys)] = []
     private var session: Session?
+    private var sessionEpoch: UInt64 = 0
     /// Keys whose press was swallowed: their repeats and release are swallowed too.
     private var swallowed = KeyCodeSet()
     /// One-shot subscriptions that fired; the service removes them, this keeps them from firing twice meanwhile.
@@ -109,12 +112,23 @@ struct GestureRecognizer {
 
     // MARK: Subscriptions
 
-    mutating func apply(_ new: GestureSnapshot) {
+    mutating func apply(_ new: GestureSnapshot, emit: Emit = { _, _ in }) {
         guard new !== snapshot else { return }
         snapshot = new
-        if let session, !new.contains(session.id) { self.session = nil }
+        if new.sessionEpoch != sessionEpoch {
+            sessionEpoch = new.sessionEpoch
+            session = nil
+        } else if let session, !new.contains(session.id) {
+            self.session = nil
+            emit(session.id, .switcher(.cancel))
+        }
         holding.removeAll { !new.contains($0.id) }
         fired.removeAll { !new.contains($0) }
+    }
+
+    /// Ends any active switcher session silently (when the UI dismissed or committed via pointer).
+    mutating func endSwitcherSession() {
+        session = nil
     }
 
     // MARK: Events

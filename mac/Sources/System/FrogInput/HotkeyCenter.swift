@@ -107,11 +107,11 @@ final class HotkeyCenter {
 
     private func deliver(_ id: UInt32, down: Bool) {
         guard var registration = registrations[id] else { return }
-        // Carbon can send a release with no press after focus or registration changes: never a trigger.
         if down {
-            guard !registration.pressed else { return }
+            // Carbon never auto-repeats hotkeys, so a second press after a missed release is a new press.
             registration.pressed = true
         } else {
+            // Carbon can send a release with no press after focus or registration changes: never a trigger.
             guard registration.pressed else { return }
             registration.pressed = false
         }

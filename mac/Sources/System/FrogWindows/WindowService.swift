@@ -40,6 +40,7 @@ public actor WindowServiceLifecycle {
     private var leases = 0
     private var running = false
     private var startTask: Task<Void, Never>?
+    private var stopTask: Task<Void, Never>?
     private let onStart: @Sendable () async -> Void
     private let onStop: @Sendable () async -> Void
 
@@ -53,33 +54,60 @@ public actor WindowServiceLifecycle {
 
     public func acquire() async {
         leases += 1
-        if let startTask {
-            await startTask.value
-            return
+        while leases > 0 {
+            if let task = stopTask {
+                await task.value
+                continue
+            }
+            if let task = startTask {
+                await task.value
+                continue
+            }
+            if running { return }
+            let task = Task {
+                await self.onStart()
+                self.finishStart()
+            }
+            startTask = task
+            await task.value
         }
-        guard !running else { return }
-        running = true
-        let task = Task { await self.onStart() }
-        startTask = task
-        await task.value
-        if startTask == task { startTask = nil }
-        if leases == 0, running {
-            running = false
-            await onStop()
-        }
+        await ensureStoppedIfUnused()
     }
 
     public func release() async {
         guard leases > 0 else { return }
         leases -= 1
-        guard leases == 0 else { return }
-        if let task = startTask {
+        await ensureStoppedIfUnused()
+    }
+
+    private func ensureStoppedIfUnused() async {
+        while leases == 0 {
+            if let task = startTask {
+                await task.value
+                continue
+            }
+            if let task = stopTask {
+                await task.value
+                continue
+            }
+            if !running { return }
+            let task = Task {
+                await self.onStop()
+                self.finishStop()
+            }
+            stopTask = task
             await task.value
-            if startTask == task { startTask = nil }
         }
-        guard leases == 0, running else { return }
+    }
+
+    private func finishStart() {
+        running = true
+        startTask = nil
+    }
+
+    private func finishStop() {
         running = false
-        await onStop()
+        stopTask = nil
     }
 }
 
@@ -92,6 +120,7 @@ public actor IdleWindowLease {
     private var acquiring: Task<WindowLease, Never>?
     private var idleTimer: Task<Void, Never>?
     private var activeCalls = 0
+    private var pendingRelease = false
 
     public init(windows: any WindowService, idleTimeout: Duration = .seconds(300)) {
         self.windows = windows
@@ -106,23 +135,40 @@ public actor IdleWindowLease {
 
     public func withLease<T: Sendable>(_ operation: @Sendable () async -> T) async -> T {
         activeCalls += 1
+        pendingRelease = false
         idleTimer?.cancel()
         idleTimer = nil
         _ = await ensureLease()
-        defer {
-            activeCalls -= 1
-            if activeCalls == 0 { scheduleIdleRelease() }
+        let result = await operation()
+        activeCalls -= 1
+        if activeCalls == 0 {
+            if pendingRelease {
+                pendingRelease = false
+                await releaseIfIdle()
+            } else {
+                scheduleIdleRelease()
+            }
         }
-        return await operation()
+        return result
     }
 
-    /// Immediately releases any held lease.
+    /// Immediately releases any held lease, or defers release until active `withLease` calls complete.
     public func releaseNow() async {
         idleTimer?.cancel()
         idleTimer = nil
+        guard activeCalls == 0 else {
+            pendingRelease = true
+            return
+        }
+        pendingRelease = false
         if let acquiring {
             let acquired = await acquiring.value
             if self.acquiring == acquiring { self.acquiring = nil }
+            guard activeCalls == 0 else {
+                if !acquired.isReleased { lease = acquired }
+                pendingRelease = true
+                return
+            }
             lease = nil
             await acquired.release()
             return
@@ -134,15 +180,26 @@ public actor IdleWindowLease {
     }
 
     private func ensureLease() async -> WindowLease {
-        if let lease, !lease.isReleased { return lease }
-        if let acquiring { return await acquiring.value }
-        let windows = windows
-        let task = Task { await windows.lease() }
-        acquiring = task
-        let acquired = await task.value
-        if acquiring == task { acquiring = nil }
-        if !acquired.isReleased { lease = acquired }
-        return acquired
+        while true {
+            if let lease, !lease.isReleased { return lease }
+            if let acquiring {
+                let acquired = await acquiring.value
+                if !acquired.isReleased {
+                    if lease == nil { lease = acquired }
+                    return acquired
+                }
+                continue
+            }
+            let windows = windows
+            let task = Task { await windows.lease() }
+            acquiring = task
+            let acquired = await task.value
+            if acquiring == task { acquiring = nil }
+            if !acquired.isReleased {
+                lease = acquired
+                return acquired
+            }
+        }
     }
 
     private func scheduleIdleRelease() {
@@ -367,7 +424,10 @@ public final class LiveWindowService: WindowService {
             guard let handle = await inventory.handle(of: id) else { return nil }
             return (id, handle)
         }
-        guard let pid = inventory.snapshot.frontPID,
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let workspaceFront = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let pid = (workspaceFront != nil && workspaceFront != ownPID ? workspaceFront : nil) ?? inventory.snapshot.frontPID
+        guard let pid,
               let handle = try? await ax.focusedWindow(of: pid),
               let id = await inventory.id(of: handle, pid: pid) else { return nil }
         return (id, handle)
@@ -422,6 +482,10 @@ public struct AXFrameAccess: WindowFrameAccess {
                     minimized: (try? await ax.read(.minimized, of: window)) ?? false,
                     movable: (try? await ax.isSettable(.position, of: window)) ?? false,
                     resizable: (try? await ax.isSettable(.size, of: window)) ?? false)
+    }
+
+    public func isFullScreen(of window: AXElement) async throws(WindowError) -> Bool {
+        do throws(AccessibilityError) { return try await ax.read(.fullScreen, of: window) } catch { throw Self.map(error) }
     }
 
     public func setFrame(_ frame: CGRect, of window: AXElement, resize: Bool) async throws(WindowError) {

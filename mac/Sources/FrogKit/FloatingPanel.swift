@@ -76,6 +76,24 @@ public struct PanelPlacement: Sendable, Equatable {
         return CGRect(x: x.rounded(), y: y.rounded(), width: width, height: height)
     }
 
+    /// Resizes `current` to `newSize`, keeping its top centre pinned while clamping size and origin inside `visible`
+    /// (shifting up only as needed to stay above `visible.minY`).
+    public static func resizedFrame(from current: CGRect, to newSize: CGSize, in visible: CGRect?) -> CGRect {
+        var width = max(1, newSize.width.rounded())
+        var height = max(1, newSize.height.rounded())
+        if let visible {
+            width = min(width, max(1, visible.width.rounded(.down)))
+            height = min(height, max(1, visible.height.rounded(.down)))
+        }
+        var x = (current.origin.x + (current.width - width) / 2).rounded()
+        var y = (current.origin.y + current.height - height).rounded()
+        if let visible {
+            x = max(visible.minX, min(x, visible.maxX - width))
+            y = max(visible.minY, min(y, visible.maxY - height))
+        }
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+
     /// The display a panel opens on: the one with the pointer, else the key window's, else the main one.
     @MainActor public static func activeScreen(pointer: CGPoint = NSEvent.mouseLocation) -> NSScreen? {
         NSScreen.screens.first { NSMouseInRect(pointer, $0.frame, false) } ?? NSApp?.keyWindow?.screen ?? NSScreen.main
@@ -126,7 +144,9 @@ public final class PrebuiltPanel<Content: View> {
     public var onHide: (() -> Void)?
     private let host: FirstMouseHostingView<AnyView>
     private let panelSize: PanelSize
+    private var hiding = false
     private(set) public var size: CGSize
+    var contentSize: CGSize { panelSize.value }
 
     public init(size: CGSize, placement: PanelPlacement = .upperCenter, allowsKey: Bool = true,
                 perfName: String = "shortcut to panel", @ViewBuilder content: () -> Content) {
@@ -152,7 +172,7 @@ public final class PrebuiltPanel<Content: View> {
         host.layoutSubtreeIfNeeded()
         panel.onCancel = { [weak self] in self?.hide() }
         panel.onResignKey = { [weak self] in
-            guard let self, hidesOnResignKey, panel.isVisible else { return }
+            guard let self, hidesOnResignKey, presentation.isPresented, panel.isVisible else { return }
             hide()
         }
     }
@@ -161,10 +181,17 @@ public final class PrebuiltPanel<Content: View> {
 
     /// Places the panel on the active display and orders it front, taking the keyboard when it may.
     public func show(on screen: NSScreen? = nil) {
+        show(in: (screen ?? PanelPlacement.activeScreen())?.visibleFrame)
+    }
+
+    func show(in visible: CGRect?) {
         Perf.measureSync(perfName) {
-            let screen = screen ?? PanelPlacement.activeScreen()
-            if let visible = screen?.visibleFrame {
+            if let visible {
                 let frame = placement.frame(size: size, in: visible)
+                if panelSize.value != frame.size {
+                    panelSize.value = frame.size
+                    host.frame = NSRect(origin: .zero, size: frame.size)
+                }
                 if panel.frame != frame { panel.setFrame(frame, display: false) }
             }
             presentation.count += 1
@@ -176,7 +203,9 @@ public final class PrebuiltPanel<Content: View> {
     }
 
     public func hide() {
-        guard panel.isVisible || presentation.isPresented else { return }
+        guard !hiding, panel.isVisible || presentation.isPresented else { return }
+        hiding = true
+        defer { hiding = false }
         presentation.isPresented = false
         panel.orderOut(nil)
         onHide?()
@@ -186,16 +215,18 @@ public final class PrebuiltPanel<Content: View> {
         if panel.isVisible { hide() } else { show() }
     }
 
-    /// Gives the panel a new size, keeping its top centre where it is, and resizes its SwiftUI content to match.
+    /// Gives the panel a new size, keeping its top centre where it is, clamped to the display's visible frame, and
+    /// resizes its SwiftUI content to match.
     public func resize(to newSize: CGSize) {
-        let target = CGSize(width: max(1, newSize.width.rounded()), height: max(1, newSize.height.rounded()))
-        guard target != size else { return }
+        resize(to: newSize, in: (panel.screen ?? PanelPlacement.activeScreen())?.visibleFrame)
+    }
+
+    func resize(to newSize: CGSize, in visible: CGRect?) {
+        let frame = PanelPlacement.resizedFrame(from: panel.frame, to: newSize, in: visible)
+        let target = frame.size
+        guard target != size || panel.frame != frame else { return }
         size = target
         panelSize.value = target
-        var frame = panel.frame
-        frame.origin.x = (frame.origin.x + (frame.width - target.width) / 2).rounded()
-        frame.origin.y = (frame.origin.y + frame.height - target.height).rounded()
-        frame.size = target
         panel.setFrame(frame, display: panel.isVisible)
         host.frame = NSRect(origin: .zero, size: target)
         host.layoutSubtreeIfNeeded()

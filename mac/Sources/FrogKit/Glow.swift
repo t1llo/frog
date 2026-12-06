@@ -9,6 +9,11 @@ struct FrogGlowLayer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.colorScheme) private var scheme
+    @Environment(PanelPresentation.self) private var presentation: PanelPresentation?
+
+    static func isPaused(presentation: PanelPresentation?) -> Bool {
+        !(presentation?.isPresented ?? true)
+    }
 
     var body: some View {
         let settings = FrogAppearance.shared.settings
@@ -18,7 +23,7 @@ struct FrogGlowLayer: View {
             let hues = FrogGlow.hues(of: palette.accent)
             let strength = settings.effectiveGlowStrength * (scheme == .dark ? 0.55 : 0.4)
             if settings.glowMotion && !reduceMotion {
-                TimelineView(.animation(minimumInterval: 1.0 / 20)) { context in
+                TimelineView(.animation(minimumInterval: 1.0 / 20, paused: Self.isPaused(presentation: presentation))) { context in
                     FrogGlowField(style: style, hues: hues, strength: strength,
                                   phase: context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3600))
                 }

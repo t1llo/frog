@@ -14,9 +14,17 @@ public protocol PasteboardAccess: Sendable {
     /// Replaces the contents. `localOnly` keeps them off Handoff and other Macs. Returns the new change count, or nil
     /// when the pasteboard refused the write.
     func write(_ contents: PasteboardContents, localOnly: Bool) -> Int?
+    /// Replaces the contents only while `changeCount` matches `ifChangeCount` (when non-nil), checked atomically
+    /// inside the pasteboard lock when supported. Returns the new change count, or nil if skipped or refused.
+    func write(_ contents: PasteboardContents, localOnly: Bool, ifChangeCount: Int?) -> Int?
 }
 
 extension PasteboardAccess {
+    public func write(_ contents: PasteboardContents, localOnly: Bool, ifChangeCount: Int?) -> Int? {
+        if let ifChangeCount, changeCount != ifChangeCount { return nil }
+        return write(contents, localOnly: localOnly)
+    }
+
     /// Everything, raw, for a later restore. Reading promised data can take a while: never call it on the main actor.
     public func readAll() -> PasteboardContents {
         let types = itemTypes()
@@ -65,7 +73,12 @@ public final class SystemPasteboard: PasteboardAccess, @unchecked Sendable {
     }
 
     public func write(_ contents: PasteboardContents, localOnly: Bool) -> Int? {
+        write(contents, localOnly: localOnly, ifChangeCount: nil)
+    }
+
+    public func write(_ contents: PasteboardContents, localOnly: Bool, ifChangeCount: Int?) -> Int? {
         lock.withLock { _ in
+            if let ifChangeCount, pasteboard.changeCount != ifChangeCount { return nil }
             if localOnly { pasteboard.prepareForNewContents(with: .currentHostOnly) } else { pasteboard.clearContents() }
             guard !contents.items.isEmpty else { return pasteboard.changeCount }
             let items = contents.items.map { raw in
@@ -130,7 +143,12 @@ public final class InMemoryPasteboard: PasteboardAccess, @unchecked Sendable {
     }
 
     public func write(_ contents: PasteboardContents, localOnly: Bool) -> Int? {
+        write(contents, localOnly: localOnly, ifChangeCount: nil)
+    }
+
+    public func write(_ contents: PasteboardContents, localOnly: Bool, ifChangeCount: Int?) -> Int? {
         state.withLock { state in
+            if let ifChangeCount, state.changeCount != ifChangeCount { return nil }
             state.contents = contents; state.changeCount += 1; state.localOnly = localOnly; state.writes += 1
             return state.changeCount
         }

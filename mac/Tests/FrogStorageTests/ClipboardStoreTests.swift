@@ -42,6 +42,9 @@ struct ClipboardStoreTests {
         #expect(!preview.hasSuffix(" "))
         #expect(!preview.hasPrefix(" "))
         #expect(!preview.contains("\n"))
+        // Leading whitespace longer than previewLength * 4 must not produce an empty preview.
+        let padded = String(repeating: " ", count: ClipboardStore.previewLength * 5) + "visible text"
+        #expect(ClipboardStore.preview(of: padded) == "visible text")
     }
 
     @Test func entryHasFullTextAndPayloadsInline() async throws {
@@ -199,6 +202,12 @@ struct ClipboardStoreTests {
         clock.advance(by: 7_200)
         try await copy("fresh", into: store)
         #expect(try await store.latest().map(\.preview) == ["fresh", "old pinned"])
+
+        // Recording an entry that is immediately pruned by maxAge returns .rejected(.expired).
+        let expiredDate = clock.now.addingTimeInterval(-10_000)
+        let result = try await store.record(text("already expired", at: expiredDate))
+        #expect(result == .rejected(.expired))
+        #expect(try await store.latest().map(\.preview) == ["fresh", "old pinned"])
     }
 
     @Test func byteLimitDropsTheOldestButNeverTheNewest() async throws {
@@ -318,12 +327,12 @@ struct ClipboardStoreTests {
         #expect(try await store.search("NOT-this").map(\.id) == [id])
     }
 
-    @Test func emptyQueryListsTheLatest() async throws {
+    @Test func emptyQueryListsTheLatestAndPunctuationOnlyReturnsEmpty() async throws {
         let store = try store()
         try await copy("one", into: store)
         try await copy("two", into: store)
         #expect(try await store.search("  ").map(\.preview) == ["two", "one"])
-        #expect(try await store.search("!?").count == 2)
+        #expect(try await store.search("!?").isEmpty)
     }
 
     @Test func searchPatternQuotesEveryWord() {

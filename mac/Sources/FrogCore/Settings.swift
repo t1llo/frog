@@ -1,5 +1,6 @@
 public import Foundation
 public import Observation
+import Synchronization
 
 /// One feature's settings: a value type with defaults for every field, so a new field never breaks an old file.
 /// Decode with `decodeIfPresent` (or give every property a default and let `FeatureSettings` fill gaps).
@@ -58,12 +59,15 @@ public final class SettingsStore {
     @ObservationIgnored private var raw: [String: JSONValue] = [:]
     @ObservationIgnored private var boxes: [FeatureID: AnyObject] = [:]
     @ObservationIgnored private let persistence: any SettingsPersistence
+    @ObservationIgnored private let writer: SettingsWriter
     @ObservationIgnored private var pendingSave: Task<Void, Never>?
     @ObservationIgnored private let debounce: Duration
     @ObservationIgnored private let log = Log(category: "settings")
 
     public init(persistence: any SettingsPersistence, debounce: Duration = .milliseconds(300)) {
         self.persistence = persistence
+        let log = Log(category: "settings")
+        self.writer = SettingsWriter(persistence: persistence, log: log)
         self.debounce = debounce
         do {
             if let data = try persistence.load() {
@@ -72,8 +76,12 @@ public final class SettingsStore {
                 raw = file.features
             }
         } catch {
-            log.error("Settings file unreadable, starting from defaults: \(error)")
+            self.log.error("Settings file unreadable, starting from defaults: \(error)")
         }
+    }
+
+    isolated deinit {
+        pendingSave?.cancel()
     }
 
     public func isEnabled(_ info: FeatureInfo) -> Bool {
@@ -126,26 +134,66 @@ public final class SettingsStore {
     public func flush() {
         pendingSave?.cancel()
         pendingSave = nil
-        write()
+        guard let data = encode() else { return }
+        writer.writeSynchronously(data)
     }
 
     private func scheduleSave() {
         pendingSave?.cancel()
         pendingSave = Task { [weak self, debounce] in
-            try? await Task.sleep(for: debounce)
-            guard !Task.isCancelled else { return }
-            self?.write()
+            if debounce > .zero {
+                do { try await Task.sleep(for: debounce) } catch { return }
+            }
+            guard !Task.isCancelled, let self, let data = self.encode() else { return }
+            self.writer.enqueue(data)
         }
     }
 
-    private func write() {
+    private func encode() -> Data? {
         let file = File(enabled: Dictionary(uniqueKeysWithValues: enabled.map { ($0.key.rawValue, $0.value) }), features: raw)
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try persistence.save(encoder.encode(file))
+            return try encoder.encode(file)
         } catch {
             log.error("Settings not saved: \(error)")
+            return nil
+        }
+    }
+}
+
+/// Serializes off-main-actor settings writes and synchronous quit-time flushes so a stale queued write can never
+/// overwrite a newer save or `flush()`.
+private final class SettingsWriter: Sendable {
+    private let queue = DispatchQueue(label: "xyz.beffa.frog.settings.write", qos: .utility)
+    private let generation = Mutex<UInt64>(0)
+    private let persistence: any SettingsPersistence
+    private let log: Log
+
+    init(persistence: any SettingsPersistence, log: Log) {
+        self.persistence = persistence
+        self.log = log
+    }
+
+    func enqueue(_ data: Data) {
+        let ticket = generation.withLock { value -> UInt64 in
+            value &+= 1
+            return value
+        }
+        queue.async { [self] in
+            guard generation.withLock({ $0 }) == ticket else { return }
+            do { try persistence.save(data) } catch { log.error("Settings not saved: \(error)") }
+        }
+    }
+
+    func writeSynchronously(_ data: Data) {
+        let ticket = generation.withLock { value -> UInt64 in
+            value &+= 1
+            return value
+        }
+        queue.sync {
+            guard generation.withLock({ $0 }) == ticket else { return }
+            do { try persistence.save(data) } catch { log.error("Settings not saved: \(error)") }
         }
     }
 }
@@ -166,7 +214,10 @@ public struct FileSettingsPersistence: SettingsPersistence {
     }
 
     public func save(_ data: Data) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let directory = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         try data.write(to: url, options: .atomic)
     }
 }
@@ -185,7 +236,7 @@ public final class MemorySettingsPersistence: SettingsPersistence, @unchecked Se
 public enum AppDirectories {
     /// `~/Library/Application Support/Frog` (or `FROG_SUPPORT_DIR` when set, for tests and side-by-side builds).
     public static var support: URL {
-        if let override = ProcessInfo.processInfo.environment["FROG_SUPPORT_DIR"] {
+        if let override = ProcessInfo.processInfo.environment["FROG_SUPPORT_DIR"], !override.isEmpty {
             return URL(fileURLWithPath: override, isDirectory: true)
         }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]

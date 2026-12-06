@@ -1,4 +1,5 @@
 public import SwiftUI
+import Synchronization
 
 /// A page of the settings window: a scroll view with the standard padding, sections `sectionSpacing` apart, and a
 /// column no wider than `FrogStyle.pageWidth` (dashboards pass `FrogStyle.wideWidth`). The column starts
@@ -95,9 +96,21 @@ public struct FrogPageSubtitleKey: PreferenceKey {
 
 /// The open page's header actions, which `FrogPageHeader` hands up to the toolbar's trailing side.
 public struct FrogPageActions: Equatable {
+    private static let nextToken = Atomic<UInt64>(0)
+
     public let id: Int
+    public let token: UInt64
     public let view: AnyView
-    public static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+
+    public init(id: Int, view: AnyView) {
+        self.id = id
+        self.token = Self.nextToken.wrappingAdd(1, ordering: .relaxed).newValue
+        self.view = view
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.token == rhs.token
+    }
 }
 
 public struct FrogPageActionsKey: PreferenceKey {

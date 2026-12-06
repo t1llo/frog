@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import Synchronization
 
 /// Whether the Mac is asleep, its displays are dark, the screen is locked or another user's session is in front:
@@ -27,16 +28,40 @@ enum SleepWake {
         }
     }
 
+    static func isScreenLockedNow() -> Bool {
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        return isScreenLocked(in: session)
+    }
+
+    static func isScreenLocked(in session: [String: Any]) -> Bool {
+        (session["CGSSessionScreenIsLocked"] as? NSNumber)?.boolValue ?? false
+    }
+
     @Sendable static func events() -> AsyncStream<Bool> {
+        events(workspace: NSWorkspace.shared.notificationCenter,
+               distributed: DistributedNotificationCenter.default(),
+               initialLocked: isScreenLockedNow)
+    }
+
+    static func events(
+        workspace: NotificationCenter,
+        distributed: NotificationCenter,
+        initialLocked: @Sendable () -> Bool
+    ) -> AsyncStream<Bool> {
         AsyncStream { continuation in
-            let workspace = NSWorkspace.shared.notificationCenter
-            let distributed = DistributedNotificationCenter.default()
-            let state = Mutex(State())
+            let state = Mutex(State(locked: initialLocked()))
+            let receivedLockNotification = Mutex(false)
+            state.withLock { current in
+                if current.isAsleep { continuation.yield(true) }
+            }
             func observe(_ center: NotificationCenter, _ pairs: [(Notification.Name, Change)]) -> [any NSObjectProtocol] {
                 pairs.map { name, change in
                     center.addObserver(forName: name, object: nil, queue: nil) { _ in
-                        let sleeping = state.withLock { $0.apply(change) }
-                        continuation.yield(sleeping)
+                        if case .locked = change { receivedLockNotification.withLock { $0 = true } }
+                        // Yield inside the lock so rapid notifications never arrive out of order.
+                        state.withLock { current in
+                            _ = continuation.yield(current.apply(change))
+                        }
                     }
                 }
             }
@@ -52,18 +77,31 @@ enum SleepWake {
                 (Notification.Name("com.apple.screenIsLocked"), .locked(true)),
                 (Notification.Name("com.apple.screenIsUnlocked"), .locked(false)),
             ])
-            let tokens = Tokens(workspace: workspaceTokens, distributed: distributedTokens)
+            // Re-check once after observers are installed so a lock transition during registration isn't missed.
+            let currentLocked = initialLocked()
+            state.withLock { current in
+                if !receivedLockNotification.withLock({ $0 }), current.locked != currentLocked {
+                    _ = continuation.yield(current.apply(.locked(currentLocked)))
+                }
+            }
+            let tokens = Tokens(workspaceCenter: workspace, distributedCenter: distributed,
+                                workspace: workspaceTokens, distributed: distributedTokens)
             continuation.onTermination = { _ in
-                tokens.workspace.forEach(workspace.removeObserver)
-                tokens.distributed.forEach(distributed.removeObserver)
+                tokens.workspace.forEach(tokens.workspaceCenter.removeObserver)
+                tokens.distributed.forEach(tokens.distributedCenter.removeObserver)
             }
         }
     }
 
     private final class Tokens: @unchecked Sendable {
+        let workspaceCenter: NotificationCenter
+        let distributedCenter: NotificationCenter
         let workspace: [any NSObjectProtocol]
         let distributed: [any NSObjectProtocol]
-        init(workspace: [any NSObjectProtocol], distributed: [any NSObjectProtocol]) {
+        init(workspaceCenter: NotificationCenter, distributedCenter: NotificationCenter,
+             workspace: [any NSObjectProtocol], distributed: [any NSObjectProtocol]) {
+            self.workspaceCenter = workspaceCenter
+            self.distributedCenter = distributedCenter
             self.workspace = workspace
             self.distributed = distributed
         }

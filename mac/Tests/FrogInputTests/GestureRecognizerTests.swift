@@ -13,8 +13,13 @@ private final class Harness {
         }))
     }
 
-    func set(_ gestures: [(UInt64, Gesture)], version: UInt64) {
-        recognizer.apply(GestureSnapshot(version: version, gestures: gestures.map { CompiledGesture(id: $0.0, gesture: $0.1) }))
+    func set(_ gestures: [(UInt64, Gesture)], version: UInt64, sessionEpoch: UInt64 = 0) {
+        var collected: [(UInt64, GestureEvent)] = []
+        recognizer.apply(GestureSnapshot(version: version, sessionEpoch: sessionEpoch,
+                                         gestures: gestures.map { CompiledGesture(id: $0.0, gesture: $0.1) })) {
+            collected.append(($0, $1))
+        }
+        events += collected.map { (id: $0.0, event: $0.1) }
     }
 
     @discardableResult
@@ -348,7 +353,7 @@ struct SwitcherTests {
         #expect(h.take() == [.switcher(.began(backwards: false)), .switcher(.cancel)])
     }
 
-    @Test func unsubscribingEndsTheSessionSilently() {
+    @Test func removingSwitcherSubscriptionCancelsActiveSession() {
         let h = Harness([switcher])
         h.down(Code.tab, holding: .leftCommand, at: 0)
         h.set([], version: 2)
@@ -356,6 +361,16 @@ struct SwitcherTests {
         // Its key's release is still swallowed: the app never saw the press.
         #expect(h.up(Code.tab, holding: .leftCommand, at: 50))
         #expect(!h.down(Code.tab, holding: .leftCommand, at: 100))
+        #expect(h.take() == [.switcher(.began(backwards: false)), .switcher(.cancel)])
+    }
+
+    @Test func endSwitcherSessionEndsWithoutCommitOrCancel() {
+        let h = Harness([switcher])
+        h.down(Code.tab, holding: .leftCommand, at: 0)
+        #expect(h.recognizer.inSession)
+        h.set([(1, switcher)], version: 2, sessionEpoch: 1)
+        #expect(!h.recognizer.inSession)
+        h.modifier(Code.leftCommand, holding: [], at: 100)
         #expect(h.take() == [.switcher(.began(backwards: false))])
     }
 

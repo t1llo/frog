@@ -122,10 +122,16 @@ final class RecorderContainer: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    isolated deinit {
+        for observer in keyObservers { NotificationCenter.default.removeObserver(observer) }
+        focusObservation?.invalidate()
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         for observer in keyObservers { NotificationCenter.default.removeObserver(observer) }
         keyObservers = []
+        focusObservation?.invalidate()
         focusObservation = window?.observe(\.firstResponder, options: [.initial, .new]) { [weak self] window, _ in
             MainActor.assumeIsolated { self?.focusChanged(window.firstResponder) }
         }

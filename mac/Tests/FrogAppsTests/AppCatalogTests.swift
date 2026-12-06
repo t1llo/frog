@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import FrogApps
@@ -94,6 +95,68 @@ import Testing
         let refreshed = await catalog.load()
         #expect(refreshed.map(\.name) == ["App 2"])
         #expect(counter.value == 2)
+    }
+
+    @Test @MainActor func liveAppsServiceInvalidationDuringInFlightScanDoesNotCacheStaleResults() async throws {
+        let folder = try Folder()
+        let root = folder.root
+        let counter = Counter()
+        let (entered, enterContinuation) = AsyncStream.makeStream(of: Void.self)
+        let release = DispatchSemaphore(value: 0)
+        let service = LiveAppsService(roots: [root]) { _ in
+            let n = counter.incrementAndGet()
+            if n == 1 {
+                enterContinuation.yield()
+                enterContinuation.finish()
+                _ = release.wait(timeout: .now() + 2)
+            }
+            return [AppInfo(bundleID: "com.example.v\(n)", name: "App \(n)",
+                            url: root.appendingPathComponent("App\(n).app"))]
+        }
+
+        let first = Task { await service.installedApps() }
+        for await _ in entered {}
+        service.invalidateCache()
+        release.signal()
+        let initial = await first.value
+        #expect(initial.map(\.name) == ["App 1"])
+
+        let second = await service.installedApps()
+        #expect(second.map(\.name) == ["App 2"])
+        #expect(counter.value == 2)
+    }
+
+    @Test @MainActor func liveAppsServiceDeallocatesAndCancelsWatchers() async throws {
+        let folder = try Folder()
+        weak var weakService: LiveAppsService?
+        do {
+            let service = LiveAppsService(roots: [folder.root]) { _ in [] }
+            weakService = service
+            _ = await service.installedApps()
+        }
+        #expect(weakService == nil)
+    }
+
+    @Test @MainActor func activationPolicyOpenURLFailureAndAppSuffixStripping() async throws {
+        #expect(AppActivation.requiresForeground(for: .regular))
+        #expect(!AppActivation.requiresForeground(for: .accessory))
+        #expect(!AppActivation.requiresForeground(for: .prohibited))
+
+        let service = LiveAppsService(roots: []) { _ in [] }
+        let missing = URL(fileURLWithPath: "/nonexistent-frog-test-\(UUID().uuidString).txt")
+        await #expect(throws: AppsError.couldNotOpen(missing)) {
+            try await service.open(url: missing)
+        }
+
+        #expect(AppScanner.stripAppExtension("My.app.Tool.app") == "My.app.Tool")
+        #expect(AppScanner.stripAppExtension("foo.apple.app") == "foo.apple")
+        #expect(AppScanner.stripAppExtension("Upper.APP") == "Upper")
+        #expect(AppScanner.stripAppExtension("PlainName") == "PlainName")
+
+        let folder = try Folder()
+        try folder.app("My.app.Tool.app", id: "com.example.myapptool")
+        let scanned = AppScanner.scan(roots: [folder.root])
+        #expect(scanned.map(\.name) == ["My.app.Tool"])
     }
 }
 

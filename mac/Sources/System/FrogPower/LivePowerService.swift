@@ -12,10 +12,30 @@ public final class LivePowerService: PowerService {
     private var notifier: PowerSourceNotifier?
     private var sleepTokens: [any NSObjectProtocol] = []
     private var readTask: Task<Void, Never>?
+    private var pendingRescan = false
+    private let readSources: @Sendable () -> PowerSources?
 
     public init(backend: any AssertionBackend = IOKitAssertionBackend(), lidClosedSleep: LidClosedSleep = LidClosedSleep()) {
         self.backend = backend
         self.lidClosedSleep = lidClosedSleep
+        self.readSources = { PowerSources.read() }
+    }
+
+    init(backend: any AssertionBackend = IOKitAssertionBackend(), lidClosedSleep: LidClosedSleep = LidClosedSleep(),
+         readSources: @escaping @Sendable () -> PowerSources?) {
+        self.backend = backend
+        self.lidClosedSleep = lidClosedSleep
+        self.readSources = readSources
+    }
+
+    isolated deinit {
+        notifier?.invalidate()
+        notifier = nil
+        readTask?.cancel()
+        readTask = nil
+        let center = NSWorkspace.shared.notificationCenter
+        sleepTokens.forEach(center.removeObserver)
+        sleepTokens = []
     }
 
     /// At launch, before any feature starts: restores sleep if an earlier run of Frog left the lid-closed setting on.
@@ -29,7 +49,8 @@ public final class LivePowerService: PowerService {
     }
 
     public func powerSources() async -> PowerSources? {
-        await Task.detached(priority: .utility) { PowerSources.read() }.value
+        let readSources = readSources
+        return await Task.detached(priority: .utility) { readSources() }.value
     }
 
     public func observePowerSources(_ handler: @escaping @MainActor (PowerSources?) -> Void) -> PowerObservation {
@@ -50,6 +71,7 @@ public final class LivePowerService: PowerService {
             notifier = nil
             readTask?.cancel()
             readTask = nil
+            pendingRescan = false
         } else if notifier == nil {
             notifier = PowerSourceNotifier { [weak self] in
                 MainActor.assumeIsolated { self?.sourcesChanged() }
@@ -57,14 +79,29 @@ public final class LivePowerService: PowerService {
         }
     }
 
-    /// IOKit posts several changes in a row (charge, time remaining); one read answers them all.
-    private func sourcesChanged() {
-        guard readTask == nil else { return }
+    /// IOKit posts several changes in a row (charge, time remaining); one read answers them all, and any change that
+    /// arrives while a read is in flight triggers one follow-up read so transitions are never dropped.
+    func sourcesChanged() {
+        if readTask != nil {
+            pendingRescan = true
+            return
+        }
+        startSourceRead()
+    }
+
+    private func startSourceRead() {
+        let readSources = readSources
         readTask = Task { [weak self] in
-            let sources = await Task.detached(priority: .utility) { PowerSources.read() }.value
+            let sources = await Task.detached(priority: .utility) { readSources() }.value
             guard let self, !Task.isCancelled else { return }
             self.readTask = nil
             self.sourceObservers.send(sources)
+            if self.pendingRescan {
+                self.pendingRescan = false
+                if !self.sourceObservers.isEmpty {
+                    self.startSourceRead()
+                }
+            }
         }
     }
 

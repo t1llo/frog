@@ -6,9 +6,16 @@ public protocol WindowFrameAccess: Sendable {
     var isTrusted: Bool { get }
     func frame(of window: Handle) async throws(WindowError) -> CGRect
     func state(of window: Handle) async -> WindowState
+    func isFullScreen(of window: Handle) async throws(WindowError) -> Bool
     func setFrame(_ frame: CGRect, of window: Handle, resize: Bool) async throws(WindowError)
     func setMinimized(_ minimized: Bool, of window: Handle) async throws(WindowError)
     func setFullScreen(_ fullScreen: Bool, of window: Handle) async throws(WindowError)
+}
+
+extension WindowFrameAccess {
+    public func isFullScreen(of window: Handle) async throws(WindowError) -> Bool {
+        await state(of: window).fullScreen
+    }
 }
 
 /// Moves windows to layouts and back. Keeps the bounded, in-memory history Restore returns to, keyed by `WindowID`.
@@ -36,11 +43,12 @@ public actor WindowMover<Access: WindowFrameAccess> {
             try await access.setMinimized(true, of: window)
             return nil
         }
-        let state = await access.state(of: window)
         if action == .toggleFullScreen {
-            try await access.setFullScreen(!state.fullScreen, of: window)
+            let fullScreen = try await access.isFullScreen(of: window)
+            try await access.setFullScreen(!fullScreen, of: window)
             return nil
         }
+        let state = await access.state(of: window)
         guard !state.fullScreen else { throw .fullScreen }
         let current = try await access.frame(of: window)
         let saved = history.entry(for: id)

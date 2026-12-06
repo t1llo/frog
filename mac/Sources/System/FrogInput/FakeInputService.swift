@@ -18,6 +18,7 @@ public final class FakeInputService: InputService {
     /// Combos `register` refuses, with the error it throws.
     public var refusals: [KeyCombo: ShortcutError] = [:]
     public private(set) var permissionRequests = 0
+    public private(set) var endedSwitcherSessions = 0
 
     private var handlers: [Int: @MainActor (GestureEvent) -> Void] = [:]
     private var gestureActions: [Int: ActionID] = [:]
@@ -80,6 +81,8 @@ public final class FakeInputService: InputService {
         status.tap = status.permission == .granted ? .running : .unavailable
         return InputSubscription { [weak self] in onMain { self?.unsubscribe(id) } }
     }
+
+    public func endSwitcherSession() { endedSwitcherSessions += 1 }
 
     public func requestPermission() { permissionRequests += 1 }
 

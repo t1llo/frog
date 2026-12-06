@@ -38,6 +38,9 @@ public protocol InputService: AnyObject {
     /// Permission, tap and Secure Input state, observable.
     var status: InputStatus { get }
 
+    /// Ends any active held switcher session silently (for example when the user clicks a row or dismisses via panel).
+    func endSwitcherSession()
+
     /// Shows the system prompt for Accessibility, which the event tap needs.
     func requestPermission()
 }
@@ -51,6 +54,8 @@ extension InputService {
     public func subscribe(_ gesture: Gesture, handler: @escaping @MainActor (GestureEvent) -> Void) -> InputSubscription {
         subscribe(gesture, for: nil, handler: handler)
     }
+
+    public func endSwitcherSession() {}
 }
 
 /// A live registration or subscription. It ends on `cancel()` or when the last reference goes.

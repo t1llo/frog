@@ -211,4 +211,37 @@ import Testing
     @Test func noScreenshotNoLatest() async {
         #expect(await watcher.latestScreenshot() == nil)
     }
+
+    @Test func fileWatchCancelsSourceAndDeallocatesWithoutExplicitCancel() async throws {
+        let plist = folders.root.appendingPathComponent("prefs.plist")
+        try Data("v1".utf8).write(to: plist)
+        weak var weakWatch: FileWatch?
+        do {
+            let watch = FileWatch(file: plist, onChange: {})
+            weakWatch = watch
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        #expect(await eventually { weakWatch == nil })
+    }
+
+    @Test func captureWatcherStopsActiveWatchesOnDeinit() async throws {
+        let events = FakeEvents()
+        let location = FakeLocation(CaptureLocation(folder: folders.desktop))
+        weak var weakWatcher: CaptureWatcher?
+        do {
+            let local = CaptureWatcher(environment: CaptureEnvironment(location: location, events: events,
+                                                                       probe: LiveFileProbe(),
+                                                                       temporaryRoot: folders.temporaryRoot,
+                                                                       settle: WriteSettle(),
+                                                                       sleep: FakeSleep().function))
+            weakWatcher = local
+            let stream = local.captures()
+            #expect(await eventually { await local.isRunning })
+            #expect(events.active.count == 1)
+            #expect(location.activeWatches == 1)
+            _ = stream
+        }
+        #expect(await eventually { weakWatcher == nil })
+        #expect(await eventually { events.active.isEmpty && location.activeWatches == 0 })
+    }
 }

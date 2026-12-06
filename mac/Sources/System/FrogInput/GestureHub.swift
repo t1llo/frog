@@ -19,6 +19,7 @@ final class GestureHub: Sendable {
     private struct State {
         var nextID: UInt64 = 1
         var version: UInt64 = 0
+        var sessionEpoch: UInt64 = 0
         var switcherSuspensions = 0
         var entries: [Entry] = []
         var snapshot = GestureSnapshot.empty
@@ -68,6 +69,14 @@ final class GestureHub: Sendable {
     }
 
     var isSwitcherSuspended: Bool { state.withLock { $0.switcherSuspensions > 0 } }
+
+    /// Ends any active switcher session on the tap thread without emitting `.commit` or `.cancel`.
+    func endSwitcherSession() {
+        state.withLock { state in
+            state.sessionEpoch &+= 1
+            Self.rebuild(&state)
+        }
+    }
 
     /// The owning action when `combo` matches a subscribed `.switcher` chord or its +Shift reverse chord.
     func switcherOwner(of combo: KeyCombo) -> ActionID? {
@@ -121,6 +130,6 @@ final class GestureHub: Sendable {
             if paused, case .switcher = entry.gesture { return nil }
             return CompiledGesture(id: entry.id, gesture: entry.gesture)
         }
-        state.snapshot = GestureSnapshot(version: state.version, gestures: compiled)
+        state.snapshot = GestureSnapshot(version: state.version, sessionEpoch: state.sessionEpoch, gestures: compiled)
     }
 }

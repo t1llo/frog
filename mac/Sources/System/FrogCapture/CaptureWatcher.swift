@@ -64,6 +64,12 @@ public actor CaptureWatcher {
         self.environment = environment
     }
 
+    isolated deinit {
+        stop()
+        for continuation in subscribers.values { continuation.finish() }
+        subscribers.removeAll()
+    }
+
     public var isRunning: Bool { fileWatch != nil }
     public var subscriberCount: Int { subscribers.count }
     /// The folders being watched now: the temporary root and the save folder.

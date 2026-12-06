@@ -34,6 +34,7 @@ public protocol AppsService: AnyObject {
 public enum AppsError: Error, Equatable, LocalizedError {
     case notInstalled(String)
     case didNotActivate(String)
+    case couldNotOpen(URL)
 
     public var errorDescription: String? {
         switch self {
@@ -41,6 +42,8 @@ public enum AppsError: Error, Equatable, LocalizedError {
             "\(id) isn't installed."
         case .didNotActivate(let name):
             "\(name) opened, but macOS did not bring it forward. Check Accessibility permission in Settings."
+        case .couldNotOpen(let url):
+            "Could not open \(url.isFileURL ? url.lastPathComponent : url.absoluteString)."
         }
     }
 }
@@ -49,6 +52,11 @@ public enum AppsError: Error, Equatable, LocalizedError {
 /// Accessibility `AXFrontmost` (with a 0.1 s timeout) when macOS leaves another app in front. Pure over its
 /// closures so the activation order and retries can be tested without launching real apps.
 public enum AppActivation {
+    /// Only regular apps can become `NSWorkspace.shared.frontmostApplication`; menu-bar / background apps
+    /// (`LSUIElement` -> `.accessory`, `.prohibited`) do not take foreground ownership.
+    public static func requiresForeground(for policy: NSApplication.ActivationPolicy) -> Bool {
+        policy == .regular
+    }
     public static func bringForward(
         unhide: () -> Void,
         activate: () -> Bool,
@@ -101,28 +109,53 @@ public final class LiveAppsService: AppsService {
     ]
 
     private let roots: [URL]
+    private let scanner: @Sendable ([URL]) -> [AppInfo]
     private var cache: [AppInfo]?
     private var scan: Task<[AppInfo], Never>?
+    private var generation = 0
     private var watchers: [any DispatchSourceFileSystemObject] = []
     private let icons = NSCache<NSString, NSImage>()
     private let log = Log(category: "apps")
 
     public init(roots: [URL] = LiveAppsService.defaultRoots) {
         self.roots = roots
+        self.scanner = AppScanner.scan
         icons.countLimit = 400
+    }
+
+    init(roots: [URL], scanner: @escaping @Sendable ([URL]) -> [AppInfo]) {
+        self.roots = roots
+        self.scanner = scanner
+        icons.countLimit = 400
+    }
+
+    isolated deinit {
+        scan?.cancel()
+        scan = nil
+        watchers.forEach { $0.cancel() }
+        watchers = []
     }
 
     public func installedApps() async -> [AppInfo] {
         if let cache { return cache }
         if let scan { return await scan.value }
+        watchFolders()
+        let startedGeneration = generation
         let roots = roots
-        let task = Task.detached(priority: .userInitiated) { AppScanner.scan(roots: roots) }
+        let scanner = scanner
+        let task = Task.detached(priority: .userInitiated) { scanner(roots) }
         scan = task
         let apps = await task.value
-        cache = apps
-        scan = nil
-        watchFolders()
+        if scan == task { scan = nil }
+        if generation == startedGeneration {
+            cache = apps
+        }
         return apps
+    }
+
+    func invalidateCache() {
+        generation &+= 1
+        cache = nil
     }
 
     public func open(_ app: AppInfo) async throws {
@@ -137,10 +170,12 @@ public final class LiveAppsService: AppsService {
     }
 
     public func open(url: URL) async throws {
-        if url.isFileURL, url.pathExtension == "app" {
+        if url.isFileURL, url.pathExtension.lowercased() == "app" {
             try await openApplication(at: url, name: url.deletingPathExtension().lastPathComponent)
         } else {
-            NSWorkspace.shared.open(url)
+            guard NSWorkspace.shared.open(url) else {
+                throw AppsError.couldNotOpen(url)
+            }
         }
     }
 
@@ -151,6 +186,7 @@ public final class LiveAppsService: AppsService {
         configuration.hides = false
         // Launch Services sends reopen even when the process already exists.
         let running = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+        guard AppActivation.requiresForeground(for: running.activationPolicy) else { return }
         let pid = running.processIdentifier
         let activated = try await AppActivation.bringForward(
             unhide: { running.unhide() },
@@ -173,17 +209,28 @@ public final class LiveAppsService: AppsService {
     private func watchFolders() {
         guard watchers.isEmpty else { return }
         for root in roots {
-            let descriptor = Darwin.open(root.path, O_EVTONLY)
-            guard descriptor >= 0 else { continue }
-            let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: [.write, .rename, .delete],
-                                                                   queue: .global(qos: .utility))
-            source.setEventHandler { [weak self] in
-                Task { @MainActor in self?.cache = nil }
+            if let source = Self.makeFolderWatcher(root: root, onChange: { [weak self] in
+                Task { @MainActor in self?.invalidateCache() }
+            }) {
+                watchers.append(source)
             }
-            source.setCancelHandler { close(descriptor) }
-            source.resume()
-            watchers.append(source)
         }
+    }
+
+    /// Creates a vnode watcher outside `@MainActor` isolation so GCD's background queue can invoke its event and cancel
+    /// handlers without tripping Swift 6's `@MainActor` executor assertion.
+    private nonisolated static func makeFolderWatcher(
+        root: URL,
+        onChange: @escaping @Sendable () -> Void
+    ) -> (any DispatchSourceFileSystemObject)? {
+        let descriptor = Darwin.open(root.path, O_EVTONLY)
+        guard descriptor >= 0 else { return nil }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: [.write, .rename, .delete],
+                                                               queue: .global(qos: .utility))
+        source.setEventHandler(handler: onChange)
+        source.setCancelHandler { close(descriptor) }
+        source.resume()
+        return source
     }
 }
 
@@ -196,16 +243,20 @@ public enum AppScanner {
         for root in roots {
             guard let items = try? manager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil,
                                                                options: [.skipsHiddenFiles]) else { continue }
-            for url in items where url.pathExtension == "app" {
+            for url in items where url.pathExtension.lowercased() == "app" {
                 let bundle = Bundle(url: url)
                 let bundleID = bundle?.bundleIdentifier
                 let key = bundleID ?? url.path
                 guard seen.insert(key).inserted else { continue }
                 let name = (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
-                    ?? manager.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
+                    ?? Self.stripAppExtension(manager.displayName(atPath: url.path))
                 apps.append(AppInfo(bundleID: bundleID, name: name, url: url))
             }
         }
         return apps.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    static func stripAppExtension(_ name: String) -> String {
+        name.lowercased().hasSuffix(".app") ? String(name.dropLast(4)) : name
     }
 }

@@ -110,6 +110,8 @@ import Testing
             #expect(strategy.restoreDelay(viaMenu: false) >= strategy.restoreDelay(viaMenu: true))
         }
         #expect(PasteStrategy.for(.electron).restoreAfterKey > PasteStrategy.for(.native).restoreAfterKey)
+        #expect(PasteStrategy.for(.chromium).restoreAfterMenu >= .seconds(1))
+        #expect(PasteStrategy.for(.electron).restoreAfterMenu >= .seconds(1))
     }
 
     @Test func theCommandKeyFollowsTheLayout() {

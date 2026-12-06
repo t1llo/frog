@@ -69,6 +69,8 @@ public final class MenuBarItem {
     private let popupContent: (() -> AnyView)?
     private var popup: FrogFloatingPanel?
     private var outsideClick: Any?
+    private var pendingResizeSize: NSSize?
+    private var resizeScheduled = false
     /// Called on a click when there's no popup.
     public var onClick: (() -> Void)?
 
@@ -83,6 +85,10 @@ public final class MenuBarItem {
         self.id = id
         self.label = { AnyView(label()) }
         self.popupContent = { AnyView(popup()) }
+    }
+
+    isolated deinit {
+        remove()
     }
 
     public var isVisible: Bool {
@@ -133,19 +139,35 @@ public final class MenuBarItem {
         panel.contentView?.layoutSubtreeIfNeeded()
         let size = panel.contentView?.fittingSize ?? NSSize(width: 320, height: 200)
         positionPopup(panel, size: size, button: button, window: window)
+        pendingResizeSize = nil
         panel.orderFrontRegardless()
         panel.makeKey()
         button.highlight(true)
+        if let outsideClick { NSEvent.removeMonitor(outsideClick) }
         outsideClick = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             MainActor.assumeIsolated { self?.closePopup() }
         }
     }
 
     public func closePopup() {
+        pendingResizeSize = nil
         popup?.orderOut(nil)
         statusItem?.button?.highlight(false)
         if let outsideClick { NSEvent.removeMonitor(outsideClick) }
         outsideClick = nil
+    }
+
+    private func scheduleResize(to size: NSSize) {
+        pendingResizeSize = size
+        guard !resizeScheduled else { return }
+        resizeScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.resizeScheduled = false
+            guard let size = self.pendingResizeSize else { return }
+            self.pendingResizeSize = nil
+            self.resizePopup(to: size)
+        }
     }
 
     private func resizePopup(to size: NSSize) {
@@ -167,7 +189,7 @@ public final class MenuBarItem {
         let panel = FrogFloatingPanel(size: CGSize(width: 320, height: 200))
         let hosting = ResizingHostingView(rootView: AnyView(content().environment(\.frogPopupSurface, true)))
         hosting.onFittingSizeChange = { [weak self] size in
-            self?.resizePopup(to: size)
+            self?.scheduleResize(to: size)
         }
         panel.contentView = hosting
         hosting.layoutSubtreeIfNeeded()

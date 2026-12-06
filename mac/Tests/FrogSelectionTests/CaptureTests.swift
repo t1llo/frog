@@ -127,6 +127,18 @@ import Testing
         clipboard.onCopy = { system.front = SelectionApp(pid: 77, bundleID: "com.other") }
         #expect(await error() == .appChanged)
     }
+
+    @Test func passwordManagersAreRefusedByCaptureAndRead() async {
+        ax.focus(textField("my-secret", selected: "my-secret"))
+        clipboard.answer = .text("my-secret")
+        for bundleID in ["com.1password.1password", "com.bitwarden.desktop", "org.keepassxc.keepassxc"] {
+            system.front = SelectionApp(pid: 4242, bundleID: bundleID)
+            #expect(await error() == .secureField)
+            #expect(clipboard.copies.isEmpty)
+            let read = await service().read(maxCharacters: nil)
+            if case .secure = read {} else { Issue.record("Expected .secure for \(bundleID)") }
+        }
+    }
 }
 
 /// The Copy fallback itself.
@@ -162,7 +174,7 @@ import Testing
 
     @Test func aCopyWithoutTextIsRefusedAndPutBack() async {
         let original = clipboard.current
-        clipboard.answer = .noText
+        clipboard.answer = .noText()
         #expect(await copy(copier()) == .failure(.copiedNoText))
         #expect(clipboard.current == original)
     }
@@ -205,8 +217,14 @@ import Testing
         clipboard.answer = .fails(.passwordField)
         #expect(await copy(copier()) == .failure(.secureField))
         #expect(clipboard.current == persons)
+        #expect(clipboard.restores.count == 1)
+
+        // Without a pending restore, a failed sendCopy must NOT call restore or bump changeCount.
+        let countBefore = clipboard.changeCount
         clipboard.answer = .fails(.secureInput)
         #expect(await copy(copier()) == .failure(.copyFailed(.secureInput)))
+        #expect(clipboard.changeCount == countBefore)
+        #expect(clipboard.restores.count == 1, "No unnecessary restore when sendCopy failed without pending restore")
     }
 
     @Test func aLateAnswerIsUndone() async throws {
@@ -227,7 +245,10 @@ import Testing
         system.typeSomething()
         let watch = try #require(await copier.pendingLateCopyWatch)
         #expect(await watch.value == false)
+        // Advance the fake clock so the scheduled write lands after the watch stopped early on user input.
+        for _ in 0..<20 { clipboard.tick() }
         #expect(clipboard.text() == "late")
+        #expect(clipboard.historyPaused == clipboard.historyResumed)
     }
 
     @Test func aNewCopyCancelsTheLastLateWatch() async throws {
@@ -238,5 +259,130 @@ import Testing
         clipboard.answer = .text("now")
         #expect(await copy(copier) == .success("now"))
         #expect(first.isCancelled)
+        #expect(clipboard.historyPaused == clipboard.historyResumed)
+    }
+
+    @Test func secretTextPatternsCopiedAreRefusedAndOriginalRestored() async {
+        let original = clipboard.current
+        clipboard.answer = .text("gh" + "p_" + String(repeating: "aB3dE5", count: 7))
+        #expect(await copy(copier()) == .failure(.secureField))
+        #expect(clipboard.current == original)
+    }
+
+    @Test func cancelledCopyWaitDoesNotBusySpinAndStillRestores() async throws {
+        let sleeper = ManualSleeper()
+        let clipboard = clipboard
+        let original = clipboard.current
+        clipboard.answer = .nothing
+        let copier = SelectionCopier(clipboard: clipboard, system: system,
+                                     timing: .init(poll: .milliseconds(20), attempts: 5, lateWatch: .seconds(1)),
+                                     sleep: { try await sleeper.sleep($0) })
+        let task = Task { await self.copy(copier) }
+        await sleeper.waitFor(1)
+        // Cancel the caller task while the copier is waiting for the target app to answer Copy.
+        task.cancel()
+        try await Task.sleep(for: .milliseconds(20))
+        // Must still be waiting on ManualSleeper rather than busy-spinning through all 5 attempts in 0ms.
+        #expect(sleeper.count == 1)
+        clipboard.copy("arrived after cancel")
+        sleeper.advance()
+        let result = await task.value
+        #expect(result == .success("arrived after cancel"))
+        #expect(clipboard.current == original, "Original clipboard restored even after caller cancellation")
+    }
+
+    @Test func lateCopyWatchKeepsHistoryPausedAndRestoresNonTextAndIgnoresFrogWrites() async throws {
+        // 1. Late non-text answer is restored and balances history pause/resume.
+        let sleeper1 = ManualSleeper()
+        let original = clipboard.current
+        clipboard.answer = .nothing
+        let c1 = SelectionCopier(clipboard: clipboard, system: system,
+                                 timing: .init(poll: .milliseconds(20), attempts: 1, lateWatch: .seconds(1)),
+                                 sleep: { try await sleeper1.sleep($0) })
+        let task1 = Task { await self.copy(c1) }
+        await sleeper1.waitFor(1)
+        sleeper1.advance()
+        #expect(await task1.value == .failure(.nothingCopied))
+        let watch1 = try #require(await c1.pendingLateCopyWatch)
+        await sleeper1.waitFor(1)
+        #expect(clipboard.historyPaused > clipboard.historyResumed, "History stays paused while lateCopyWatch runs")
+        // Simulate a late non-text copy (image) arriving from the target app.
+        clipboard.answer = .noText()
+        try await clipboard.sendCopy(to: target)
+        sleeper1.advance()
+        #expect(await watch1.value == true)
+        #expect(clipboard.current == original)
+        #expect(clipboard.historyPaused == clipboard.historyResumed, "History pause/resume is balanced after late restore")
+
+        // 2. Late copy watch ignores Frog's own writes (PasteboardType.frogWrite).
+        let sleeper2 = ManualSleeper()
+        let c2 = SelectionCopier(clipboard: clipboard, system: system,
+                                 timing: .init(poll: .milliseconds(20), attempts: 1, lateWatch: .seconds(1)),
+                                 sleep: { try await sleeper2.sleep($0) })
+        clipboard.answer = .nothing
+        let failTask = Task { await self.copy(c2) }
+        await sleeper2.waitFor(1)
+        sleeper2.advance()
+        #expect(await failTask.value == .failure(.nothingCopied))
+        let watch2 = try #require(await c2.pendingLateCopyWatch)
+        await sleeper2.waitFor(1)
+        await clipboard.leave("Frog fallback result")
+        sleeper2.advance()
+        #expect(await watch2.value == false)
+        #expect(clipboard.text() == "Frog fallback result")
+        #expect(clipboard.historyPaused == clipboard.historyResumed)
+    }
+
+    @Test func liveSelectionClipboardDoesNotFallThroughOnPendingSecretNone() async throws {
+        let board = InMemoryPasteboard()
+        let watcher = PasteboardWatcher(access: board)
+        let gate = AsyncStream<Void>.makeStream()
+        let restorer = ClipboardRestorer(access: board, watcher: watcher, sleep: { _ in
+            for await _ in gate.stream { return }
+            throw CancellationError()
+        })
+        let paster = Paster(system: LivePasteSystem(), poster: CGEventPoster())
+        let service = LivePasteboardService(access: board, watcher: watcher, restorer: restorer, paster: paster)
+        let liveClipboard = LiveSelectionClipboard(service: service, access: board)
+
+        // Put a concealed secret on the pasteboard, takeOriginal -> .none, write pasted text, schedule pending restore.
+        board.copy(text: "top-secret", extra: [(PasteboardType.concealed, Data())])
+        let original = await restorer.takeOriginal()
+        #expect(original == .none)
+        let written = try await service.write(.text("pasted by Frog"), options: WriteOptions())
+        await restorer.schedule(original, writtenCount: written, after: .seconds(1))
+
+        // takeOriginalSnapshot must see .some(.none) from pending restore and return nil instead of reading "pasted by Frog".
+        #expect(await liveClipboard.takeOriginalSnapshot() == nil)
+        #expect(await restorer.hasPendingRestore == false)
+        gate.continuation.finish()
+    }
+
+    @Test func concurrentCopiesAreSerializedInFIFOOrder() async throws {
+        let sleeper = ManualSleeper()
+        let clipboard = clipboard
+        let copier = SelectionCopier(clipboard: clipboard, system: system,
+                                     timing: .init(poll: .milliseconds(20), attempts: 2, lateWatch: .milliseconds(40)),
+                                     sleep: { try await sleeper.sleep($0) })
+        clipboard.answer = .nothing
+        let first = Task { await self.copy(copier) }
+        await sleeper.waitFor(1)
+        #expect(clipboard.copies.count == 1)
+
+        // Start a second copy while the first is in flight: it must wait in FIFO order without calling sendCopy yet.
+        let second = Task { await self.copy(copier) }
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(clipboard.copies.count == 1)
+
+        clipboard.copy("first selection")
+        sleeper.advance()
+        #expect(await first.value == .success("first selection"))
+
+        // Now second starts and completes.
+        await sleeper.waitFor(1)
+        #expect(clipboard.copies.count == 2)
+        clipboard.copy("second selection")
+        sleeper.advance()
+        #expect(await second.value == .success("second selection"))
     }
 }

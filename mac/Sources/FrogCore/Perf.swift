@@ -24,6 +24,9 @@ public enum Perf {
         return Date(timeIntervalSince1970: Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000)
     }()
 
+    /// Maximum number of samples kept in memory per metric key so long-running sessions never grow unbounded.
+    public static let maxSamplesPerKey = 256
+
     private static let records = Mutex<[String: [Double]]>([:])
 
     /// Times `body`, emits a signpost interval, and records the duration under `name`.
@@ -57,7 +60,14 @@ public enum Perf {
     }
 
     public static func record(_ name: String, milliseconds: Double) {
-        records.withLock { $0[name, default: []].append(milliseconds) }
+        records.withLock { store in
+            var samples = store[name, default: []]
+            if samples.count >= maxSamplesPerKey {
+                samples.removeFirst(samples.count - maxSamplesPerKey + 1)
+            }
+            samples.append(milliseconds)
+            store[name] = samples
+        }
     }
 
     public static func durations(_ name: String) -> [Double] {

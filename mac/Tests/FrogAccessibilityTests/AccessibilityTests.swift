@@ -99,6 +99,41 @@ private actor OnAXThread {
         #expect(service.application(5) == service.application(5))
         #expect(service.application(5) != service.application(6))
     }
+
+    @Test func executorStopsItsThreadOnStopAndDeinit() async {
+        let executor = AXRunLoopExecutor(name: "test.ax.stop")
+        let actor = OnAXThread(executor: executor)
+        _ = await actor.where_()
+        #expect(!executor.isStopped)
+        executor.stop()
+        #expect(executor.isStopped)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while !executor.isFinished, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(executor.isFinished)
+    }
+
+    @Test func pidZeroAndFastCannotCompleteNeverTripCircuitBreaker() async {
+        var breaker = ResponsivenessBreaker()
+        let now = ContinuousClock.now
+        breaker.recordTimeout(0, at: now)
+        #expect(!breaker.shouldSkip(0, at: now))
+        #expect(!breaker.isSuspect(0))
+
+        let service = LiveAccessibilityService(configuration: .init(timeout: 0.2))
+        // PID 0 must never trip the breaker even with a long elapsed time.
+        await service.note(.cannotComplete, pid: 0, name: "AXFocusedApplication", elapsed: .seconds(1))
+        #expect(!service.isUnresponsive(0))
+
+        // Fast .cannotComplete (< timeout * 0.5) must NOT trip the breaker.
+        await service.note(.cannotComplete, pid: 123, name: "AXTitle", elapsed: .milliseconds(20))
+        #expect(!service.isUnresponsive(123))
+
+        // Slow .cannotComplete (>= timeout * 0.5) DOES trip the breaker.
+        await service.note(.cannotComplete, pid: 123, name: "AXTitle", elapsed: .milliseconds(150))
+        #expect(service.isUnresponsive(123))
+    }
 }
 
 @Suite struct AXAttributeTests {

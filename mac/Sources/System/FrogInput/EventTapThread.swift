@@ -2,6 +2,7 @@ import CoreGraphics
 import Darwin
 import Foundation
 import FrogCore
+import Synchronization
 
 /// What the tap thread sends to the main actor. Nothing else crosses over.
 enum TapMessage: Sendable, Equatable {
@@ -12,11 +13,16 @@ enum TapMessage: Sendable, Equatable {
 /// Everything the tap callback touches. The recognizer is only ever used on the tap thread (tests call `handle`
 /// directly on theirs, with no tap); the hub's snapshot is read under its own short lock.
 final class TapContext: @unchecked Sendable {
+    private struct PortState: @unchecked Sendable {
+        var port: CFMachPort?
+        var stopped = false
+    }
+
     let hub: GestureHub
     let sink: AsyncStream<TapMessage>.Continuation
     private var recognizer = GestureRecognizer()
-    /// Set before the tap is enabled, cleared when it goes; used to re-enable after the system disabled it.
-    var port: CFMachPort?
+    /// Synchronizes `EventTapThread.stop()` with `disabled(byTimeout:)` so teardown never races tap re-enabling.
+    private let portState = Mutex(PortState())
     private let ownPID: Int64
 
     /// The `eventSourceUserData` Frog puts on the keys it posts itself ("FROG"; FrogPasteboard's
@@ -30,16 +36,36 @@ final class TapContext: @unchecked Sendable {
         self.ownPID = ownPID
     }
 
+    func setPort(_ port: CFMachPort) {
+        portState.withLock { $0.port = port }
+    }
+
+    func stopPort() {
+        portState.withLock { state in
+            state.stopped = true
+            if let port = state.port {
+                state.port = nil
+                CGEvent.tapEnable(tap: port, enable: false)
+                CFMachPortInvalidate(port)
+            }
+        }
+    }
+
     /// Matches one key event against the current subscriptions; true means swallow it.
     func handle(_ event: KeyEvent) -> Bool {
-        recognizer.apply(hub.snapshot)
         let sink = sink
+        recognizer.apply(hub.snapshot) { id, gesture in sink.yield(.gesture(id, gesture)) }
         return recognizer.handle(event) { id, gesture in sink.yield(.gesture(id, gesture)) }
     }
 
     /// The system disabled the tap: turn it back on first, then drop what was in flight.
     func disabled(byTimeout: Bool) {
-        if let port, CFMachPortIsValid(port) { CGEvent.tapEnable(tap: port, enable: true) }
+        let shouldProceed = portState.withLock { state -> Bool in
+            guard !state.stopped else { return false }
+            if let port = state.port, CFMachPortIsValid(port) { CGEvent.tapEnable(tap: port, enable: true) }
+            return true
+        }
+        guard shouldProceed else { return }
         let sink = sink
         recognizer.tapDisabled { id, gesture in sink.yield(.gesture(id, gesture)) }
         sink.yield(.tapDisabled(byTimeout: byTimeout))
@@ -112,7 +138,7 @@ final class EventTapThread: @unchecked Sendable {
         }
         self.port = port
         self.context = context
-        context.port = port
+        context.setPort(port)
 
         let state = loopState
         let box = SourceBox(source: source)
@@ -145,8 +171,7 @@ final class EventTapThread: @unchecked Sendable {
             return loopState.loop
         }
         guard let loop else { return }
-        CGEvent.tapEnable(tap: port, enable: false)
-        CFMachPortInvalidate(port)
+        context.stopPort()
         // A queued stop also covers a stop that lands between `ready.signal()` and `CFRunLoopRun()`.
         CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) { CFRunLoopStop(loop) }
         CFRunLoopWakeUp(loop)

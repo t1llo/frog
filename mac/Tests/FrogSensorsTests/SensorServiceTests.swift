@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Synchronization
 import Testing
@@ -219,5 +220,45 @@ struct SensorServiceTests {
         #expect(await sensors.sampleCount() == reader.calls.count)
         first.cancel(); second.cancel()
         try await waitUntil { await sensors.isSampling() == false }
+    }
+
+    @Test func sleepWakeReportsInitialLockedStateAndSerializesTransitions() async throws {
+        #expect(SleepWake.isScreenLocked(in: ["CGSSessionScreenIsLocked": 1]))
+        #expect(!SleepWake.isScreenLocked(in: ["CGSSessionScreenIsLocked": 0]))
+        #expect(!SleepWake.isScreenLocked(in: [:]))
+
+        let workspace = NotificationCenter()
+        let distributed = NotificationCenter()
+        let stream = SleepWake.events(workspace: workspace, distributed: distributed, initialLocked: { true })
+        var iterator = stream.makeAsyncIterator()
+
+        // First value reflects that the screen was already locked at subscription time.
+        #expect(await iterator.next() == true)
+
+        // Unlocking resumes sampling; subsequent sleep/wake notifications arrive in exact order.
+        distributed.post(name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
+        #expect(await iterator.next() == false)
+
+        workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
+        workspace.post(name: NSWorkspace.didWakeNotification, object: nil)
+        #expect(await iterator.next() == true)
+        #expect(await iterator.next() == false)
+    }
+
+    @Test func sensorServiceDoesNotRetainEngineAcrossStreamTermination() async throws {
+        weak var weakEngine: SensorEngine?
+        do {
+            let reader = FakeReader()
+            let sleep = FakeSleep()
+            let sensors = service(reader, sleep: sleep)
+            weakEngine = sensors.engine
+            let listener = Listener(sensors, SensorRequest(kinds: .load, interval: .milliseconds(500)))
+            try await waitUntil { !listener.readings.isEmpty }
+            listener.cancel()
+            try await waitUntil { await sensors.isSampling() == false }
+            sleep.continuation.finish()
+        }
+        try await waitUntil { weakEngine == nil }
+        #expect(weakEngine == nil, "LiveSensorService.readings onTermination must capture engine weakly")
     }
 }

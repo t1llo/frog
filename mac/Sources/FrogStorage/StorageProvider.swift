@@ -5,6 +5,9 @@ import FrogCore
 public actor StorageProvider {
     private let open: @Sendable () async throws -> FrogDatabase
     private var opening: Task<FrogDatabase, any Error>?
+    private var clipboardStore: ClipboardStore?
+    private var usageStore: UsageLogStore?
+    private var runHistoryStore: RunHistoryStore?
 
     public init(open: @escaping @Sendable () async throws -> FrogDatabase = { try await FrogDatabase.open() }) {
         self.open = open
@@ -28,7 +31,27 @@ public actor StorageProvider {
         }
     }
 
-    public func clipboard() async throws -> ClipboardStore { ClipboardStore(database: try await database()) }
-    public func usage() async throws -> UsageLogStore { UsageLogStore(database: try await database()) }
-    public func runHistory() async throws -> RunHistoryStore { RunHistoryStore(database: try await database()) }
+    public func clipboard() async throws -> ClipboardStore {
+        if let clipboardStore { return clipboardStore }
+        let store = ClipboardStore(database: try await database())
+        if let existing = clipboardStore { return existing }
+        clipboardStore = store
+        return store
+    }
+
+    public func usage() async throws -> UsageLogStore {
+        if let usageStore { return usageStore }
+        let store = UsageLogStore(database: try await database())
+        if let existing = usageStore { return existing }
+        usageStore = store
+        return store
+    }
+
+    public func runHistory() async throws -> RunHistoryStore {
+        if let runHistoryStore { return runHistoryStore }
+        let store = RunHistoryStore(database: try await database())
+        if let existing = runHistoryStore { return existing }
+        runHistoryStore = store
+        return store
+    }
 }

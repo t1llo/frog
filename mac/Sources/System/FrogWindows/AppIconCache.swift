@@ -11,6 +11,8 @@ public final class AppIconCache {
     /// Least recently listed first.
     private var order: [pid_t] = []
     private var loading: Task<Void, Never>?
+    private var pending: [pid_t] = []
+    private var callbacks: [@MainActor ([pid_t: NSImage]) -> Void] = []
     private let load: @Sendable (pid_t) -> NSImage?
 
     public init(pointSize: Int = 20, limit: Int = 64,
@@ -18,6 +20,10 @@ public final class AppIconCache {
         self.pointSize = pointSize
         self.limit = limit
         self.load = load
+    }
+
+    isolated deinit {
+        loading?.cancel()
     }
 
     public var bytesPerIcon: Int { (pointSize * 2) * (pointSize * 2) * 4 }
@@ -29,14 +35,25 @@ public final class AppIconCache {
     /// stay until the limit pushes them out, so an app that comes back needs no new load.
     public func request(_ pids: [pid_t], loaded: @escaping @MainActor ([pid_t: NSImage]) -> Void = { _ in }) {
         touch(pids)
-        let missing = pids.filter { images[$0] == nil }
+        var seen = Set<pid_t>()
+        let missing = pids.filter { images[$0] == nil && seen.insert($0).inserted }
         guard !missing.isEmpty else { return }
+        callbacks.append(loaded)
+        var union = pending.filter { images[$0] == nil }
+        var unionSet = Set(union)
+        var addedNew = false
+        for pid in missing where unionSet.insert(pid).inserted {
+            union.append(pid)
+            addedNew = true
+        }
+        if loading != nil, !addedNew { return }
+        pending = union
         loading?.cancel()
-        let load = load, pixels = pointSize * 2
+        let batch = pending, load = load, pixels = pointSize * 2
         loading = Task { [weak self] in
             let task = Task.detached(priority: .utility) { () -> [pid_t: Rendered] in
                 var icons: [pid_t: Rendered] = [:]
-                for pid in missing {
+                for pid in batch {
                     guard !Task.isCancelled else { break }
                     if let icon = load(pid).flatMap({ Self.rasterize($0, pixels: pixels) }) { icons[pid] = Rendered(image: icon) }
                 }
@@ -44,8 +61,12 @@ public final class AppIconCache {
             }
             let icons = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
             guard !Task.isCancelled, let self else { return }
-            self.insert(icons.mapValues(\.image), listed: missing)
-            loaded(self.images)
+            self.loading = nil
+            self.pending = []
+            let callbacks = self.callbacks
+            self.callbacks = []
+            self.insert(icons.mapValues(\.image), listed: batch)
+            for callback in callbacks { callback(self.images) }
         }
     }
 
@@ -59,6 +80,7 @@ public final class AppIconCache {
 
     public func clear() {
         loading?.cancel(); loading = nil
+        pending = []; callbacks = []
         images = [:]; order = []
     }
 

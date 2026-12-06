@@ -96,14 +96,15 @@ public struct PasteStrategy: Sendable, Equatable {
                           restoreAfterMenu: .milliseconds(300), restoreAfterKey: .milliseconds(600))
         case .chromium:
             // The old fix (06f0510): activate, about 60 ms for focus to leave the closed panel, then Paste. Never
-            // require a visible field.
+            // require a visible field. Even a menu press hands off asynchronously to Chromium's renderer process, so
+            // keep a conservative restore delay.
             PasteStrategy(family: .chromium, command: .menuThenKey, route: .process, activateAlways: true,
                           frontmostTimeout: .milliseconds(700), settle: .milliseconds(60), keyGap: .milliseconds(5),
-                          restoreAfterMenu: .milliseconds(500), restoreAfterKey: .milliseconds(1_200))
+                          restoreAfterMenu: .milliseconds(1_000), restoreAfterKey: .milliseconds(1_200))
         case .electron:
             PasteStrategy(family: .electron, command: .menuThenKey, route: .process, activateAlways: true,
                           frontmostTimeout: .milliseconds(700), settle: .milliseconds(80), keyGap: .milliseconds(5),
-                          restoreAfterMenu: .milliseconds(500), restoreAfterKey: .milliseconds(1_500))
+                          restoreAfterMenu: .milliseconds(1_200), restoreAfterKey: .milliseconds(1_500))
         case .java:
             PasteStrategy(family: .java, command: .keyOnly, route: .session, activateAlways: true,
                           frontmostTimeout: .milliseconds(800), settle: .milliseconds(150), keyGap: .milliseconds(15),

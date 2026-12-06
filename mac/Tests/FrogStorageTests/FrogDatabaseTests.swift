@@ -70,4 +70,40 @@ struct FrogDatabaseTests {
         _ = try await FrogDatabase.open(directory: folder.url)
         #expect(!FileManager.default.fileExists(atPath: orphan.path))
     }
+
+    @Test func enforcesOwnerOnlyPermissionsOnExistingSupportDirectory() async throws {
+        let folder = try TemporaryDirectory()
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.url.path)
+        _ = try await FrogDatabase.open(directory: folder.url)
+        let attrs = try FileManager.default.attributesOfItem(atPath: folder.url.path)
+        #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o700)
+    }
+
+    @Test func consecutiveCorruptOpensProduceUniqueBackups() async throws {
+        let folder = try TemporaryDirectory()
+        let file = folder.url.appendingPathComponent(FrogDatabase.fileName)
+        try Data(repeating: 0x42, count: 8_192).write(to: file)
+        _ = try await FrogDatabase.open(directory: folder.url)
+        try Data(repeating: 0x43, count: 8_192).write(to: file)
+        _ = try await FrogDatabase.open(directory: folder.url)
+        let backups = try FileManager.default.contentsOfDirectory(atPath: folder.url.path)
+            .filter { $0.hasPrefix(FrogDatabase.fileName + ".corrupt-") }
+        #expect(backups.count == 2)
+    }
+
+    @Test func storageProviderMemoizesStoreInstances() async throws {
+        let provider = StorageProvider.inMemory()
+        async let c1 = provider.clipboard()
+        async let c2 = provider.clipboard()
+        let (clip1, clip2) = try await (c1, c2)
+        #expect(clip1 === clip2)
+
+        let u1 = try await provider.usage()
+        let u2 = try await provider.usage()
+        #expect(u1 === u2)
+
+        let r1 = try await provider.runHistory()
+        let r2 = try await provider.runHistory()
+        #expect(r1 === r2)
+    }
 }

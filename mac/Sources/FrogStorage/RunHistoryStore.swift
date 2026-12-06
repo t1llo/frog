@@ -87,6 +87,16 @@ public final class RunHistoryStore: Sendable {
         }
     }
 
+    /// The newest runs in `category`, newest first.
+    @concurrent
+    public func latest(category: String, limit: Int = 100) async throws -> [RunRecord] {
+        try await database.read { db in
+            try Row.fetchAll(db, sql: "SELECT * FROM runHistory WHERE category = ? ORDER BY date DESC, rowid DESC LIMIT ?",
+                             arguments: [category, limit])
+                .map(Self.decode)
+        }
+    }
+
     @concurrent
     public func record(id: UUID) async throws -> RunRecord? {
         try await database.read { db in
@@ -110,6 +120,14 @@ public final class RunHistoryStore: Sendable {
     @concurrent
     public func clear() async throws {
         try await database.write { db in try db.execute(sql: "DELETE FROM runHistory") }
+    }
+
+    /// Deletes every run in `category`.
+    @concurrent
+    public func clear(category: String) async throws {
+        try await database.write { db in
+            try db.execute(sql: "DELETE FROM runHistory WHERE category = ?", arguments: [category])
+        }
     }
 
     /// Keeps the newest `maxCount` runs, and only those since `date` when given; returns how many went.

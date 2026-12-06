@@ -28,8 +28,12 @@ private final class FakeBackend: HotkeyBackend {
 /// Stands in for the event tap thread.
 @MainActor
 private final class FakeTap: TapHandle {
+    var isEnabled = true
     var stopped = false
-    func stop() { stopped = true }
+    func stop() {
+        stopped = true
+        isEnabled = false
+    }
 }
 
 @MainActor
@@ -78,9 +82,13 @@ struct ShortcutTests {
         #expect(rig.backend.registered.values.contains(commandK))
         #expect(rig.service.owner(of: commandK) == "test.k")
         rig.backend.fire(commandK, down: true)
-        rig.backend.fire(commandK, down: true) // no double press
         rig.backend.fire(commandK, down: false)
         #expect(log == ["down", "up"])
+        // A missed release must not swallow the next press.
+        rig.backend.fire(commandK, down: true)
+        rig.backend.fire(commandK, down: true)
+        rig.backend.fire(commandK, down: false)
+        #expect(log == ["down", "up", "down", "down", "up"])
         token.cancel()
         #expect(rig.backend.registered.isEmpty)
         #expect(rig.service.owner(of: commandK) == nil)
@@ -363,6 +371,120 @@ struct GestureServiceTests {
         #expect(rig.feed(cmdTabDown), "Switcher works again once recording finishes")
         switcher.cancel()
     }
+
+    @Test func tapDisabledWhenTapFailsToReenableTearsDownEnablesFallbackAndRetries() async throws {
+        let rig = Rig()
+        var escapeFired = 0
+        let token = rig.service.subscribe(.nextEscape) { _ in escapeFired += 1 }
+        #expect(rig.taps.count == 1)
+        #expect(rig.service.status.tap == .running)
+
+        // Simulate tap failing to re-enable (e.g. permission revoked or dead mach port).
+        rig.taps[0].isEnabled = false
+        rig.trusted = false
+        rig.service.tapContext?.disabled(byTimeout: true)
+        await settle { rig.service.status.tap == .unavailable }
+        #expect(rig.taps[0].stopped)
+        #expect(rig.service.status.tap == .unavailable)
+        #expect(rig.service.status.permission == .missing)
+        #expect(rig.service.tapContext == nil)
+        // Escape fallback must be active while tap is down.
+        let escape = KeyCombo(keyCode: KeyCode.escape, modifiers: [])
+        #expect(rig.backend.registered.values.contains(escape))
+
+        // Grant permission again: retry loop reinstalls a fresh tap.
+        rig.trusted = true
+        for _ in 0..<100 where rig.taps.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(rig.taps.count == 2)
+        #expect(rig.service.status.tap == .running)
+        #expect(rig.service.status.permission == .granted)
+        _ = (token, escapeFired)
+    }
+
+    @Test func stopPortPreventsDisabledFromEmitting() async {
+        let hub = GestureHub()
+        hub.add(.hold(.function)) { _ in }
+        let (stream, sink) = AsyncStream.makeStream(of: TapMessage.self)
+        let context = TapContext(hub: hub, sink: sink)
+        context.stopPort()
+        context.disabled(byTimeout: true)
+        sink.finish()
+        var messages: [TapMessage] = []
+        for await message in stream { messages.append(message) }
+        #expect(messages.isEmpty)
+    }
+
+    @Test func suspendShortcutsCancelsActiveSwitcherSession() async {
+        let rig = Rig()
+        var events: [GestureEvent] = []
+        let switcher = rig.service.subscribe(.switcher(keyCode: KeyCode.tab, modifiers: .command),
+                                             for: "window-switcher.switch") { events.append($0) }
+        let cmdTabDown = KeyEvent(.keyDown, keyCode: KeyCode.tab, flags: EventFlags(holding: .leftCommand), time: 1)
+        let cmdUp = KeyEvent(.flagsChanged, keyCode: 55, flags: [], time: 2)
+        #expect(rig.feed(cmdTabDown))
+        let suspended = rig.service.suspendShortcuts()
+        // Any subsequent tap event observes the snapshot change and emits .switcher(.cancel).
+        _ = rig.feed(cmdUp)
+        await settle { events.count == 2 }
+        #expect(events == [.switcher(.began(backwards: false)), .switcher(.cancel)])
+        suspended.cancel()
+        switcher.cancel()
+    }
+
+    @Test func endSwitcherSessionSilentlyEndsHeldSession() async {
+        let rig = Rig()
+        var events: [GestureEvent] = []
+        let switcher = rig.service.subscribe(.switcher(keyCode: KeyCode.tab, modifiers: .command),
+                                             for: "window-switcher.switch") { events.append($0) }
+        let cmdTabDown = KeyEvent(.keyDown, keyCode: KeyCode.tab, flags: EventFlags(holding: .leftCommand), time: 1)
+        let cmdUp = KeyEvent(.flagsChanged, keyCode: 55, flags: [], time: 2)
+        #expect(rig.feed(cmdTabDown))
+        await settle { events == [.switcher(.began(backwards: false))] }
+
+        // Panel dismissed by mouse click while Command is still held.
+        rig.service.endSwitcherSession()
+        // Releasing Command now must NOT emit .commit or .cancel.
+        _ = rig.feed(cmdUp)
+        await settle()
+        #expect(events == [.switcher(.began(backwards: false))])
+
+        // Starting another session still works.
+        #expect(rig.feed(cmdTabDown))
+        await settle { events.count == 2 }
+        #expect(events == [.switcher(.began(backwards: false)), .switcher(.began(backwards: false))])
+        switcher.cancel()
+    }
+
+    @Test func tapGestureClearsStaleSecureInputState() async {
+        let rig = Rig()
+        var count = 0
+        let token = rig.service.subscribe(.hold(.rightOption)) { _ in count += 1 }
+        rig.service.status.secureInput = SecureInputState(holderPID: 99, holderName: "1Password")
+        #expect(!rig.service.status.gesturesWork)
+        rig.feed(KeyEvent(.flagsChanged, keyCode: 61, flags: EventFlags(holding: .rightOption), time: 0))
+        await settle { count == 1 }
+        #expect(rig.service.status.secureInput == nil)
+        #expect(rig.service.status.gesturesWork)
+        token.cancel()
+    }
+
+    @Test func recorderContainerCleansUpObserversOnDeinit() {
+        let rig = Rig()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        weak var weakContainer: RecorderContainer?
+        autoreleasepool {
+            let field = NSView()
+            let container = RecorderContainer(field: field, input: rig.service)
+            weakContainer = container
+            window.contentView?.addSubview(container)
+            container.removeFromSuperview()
+        }
+        #expect(weakContainer == nil)
+        // Posting window notifications after deinit must not crash or touch deallocated observers.
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+    }
 }
 
 @MainActor
@@ -404,6 +526,8 @@ struct FakeInputServiceTests {
         pause.cancel()
         fake.send(.switcher(.began(backwards: false)), to: .switcher(keyCode: KeyCode.tab, modifiers: .command))
         #expect(received == [.switcher(.began(backwards: false))])
+        fake.endSwitcherSession()
+        #expect(fake.endedSwitcherSessions == 1)
         sub.cancel()
     }
 }

@@ -72,7 +72,7 @@ final class FileWatch: CaptureSubscription, @unchecked Sendable {
     init(file: URL, onChange: @escaping @Sendable () -> Void) {
         self.file = file
         self.onChange = onChange
-        queue.async { self.arm() }
+        queue.async { [weak self] in self?.arm() }
     }
 
     func cancel() {
@@ -81,6 +81,12 @@ final class FileWatch: CaptureSubscription, @unchecked Sendable {
             self.source?.cancel()
             self.source = nil
         }
+    }
+
+    deinit {
+        cancelled = true
+        source?.cancel()
+        source = nil
     }
 
     private func arm() {

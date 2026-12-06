@@ -77,9 +77,15 @@ public final class ClipboardStore: Sendable {
             }
             let retention = self.retention, now = self.now(), stored = payloads
             let (result, obsolete) = try await database.write { db in
-                let result = try Self.upsert(prepared, payloads: stored, in: db)
-                let obsolete = result.obsoleteFiles + (try Self.applyRetention(retention, now: now, in: db).files)
-                return (result.result, obsolete)
+                let upserted = try Self.upsert(prepared, payloads: stored, in: db)
+                let pruned = try Self.applyRetention(retention, now: now, in: db)
+                let finalResult: ClipboardRecordResult
+                if let entryID = upserted.result.id, pruned.deletedIDs.contains(entryID) {
+                    finalResult = .rejected(.expired)
+                } else {
+                    finalResult = upserted.result
+                }
+                return (finalResult, upserted.obsoleteFiles + pruned.files)
             }
             removeFiles(obsolete)
             return result
@@ -169,9 +175,10 @@ public final class ClipboardStore: Sendable {
 
     /// One line of at most `previewLength` characters, with runs of white space and line breaks as one space.
     static func preview(of text: String) -> String {
+        let trimmed = text.drop { $0.isWhitespace || $0.isNewline }
         var result = ""
         var space = false
-        for character in text.prefix(previewLength * 4) {
+        for character in trimmed.prefix(previewLength * 4) {
             if character.isWhitespace || character.isNewline {
                 space = !result.isEmpty
                 continue
@@ -233,13 +240,13 @@ public final class ClipboardStore: Sendable {
     @discardableResult
     public func applyRetention() async throws -> Int {
         let retention = self.retention, now = self.now()
-        let (count, files) = try await database.write { db in try Self.applyRetention(retention, now: now, in: db) }
+        let (deletedIDs, files) = try await database.write { db in try Self.applyRetention(retention, now: now, in: db) }
         removeFiles(files)
-        return count
+        return deletedIDs.count
     }
 
     private static func applyRetention(_ retention: ClipboardRetention, now: Date, in db: Database) throws
-        -> (count: Int, files: [String]) {
+        -> (deletedIDs: Set<Int64>, files: [String]) {
         var doomed = Set<Int64>()
         if let maxAge = retention.maxAge {
             doomed.formUnion(try Int64.fetchAll(db, sql: "SELECT id FROM clipboardEntry WHERE pinned = 0 AND copiedAt < ?",
@@ -259,7 +266,7 @@ public final class ClipboardStore: Sendable {
                 ) WHERE position > 1 AND running > ?
                 """, arguments: [retention.maxBytes]))
         }
-        return (doomed.count, try delete(Array(doomed), in: db))
+        return (doomed, try delete(Array(doomed), in: db))
     }
 
     /// Deletes entries (their payloads and index rows go with them) and returns the payload files to remove once
@@ -328,7 +335,10 @@ public final class ClipboardStore: Sendable {
     /// order, ignoring case and accents; newest first. An empty query lists the latest.
     @concurrent
     public func search(_ query: String, limit: Int = 100, kind: ClipboardKind? = nil) async throws -> [ClipboardRow] {
-        guard let pattern = Self.searchPattern(query) else { return try await latest(limit: limit, kind: kind) }
+        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return try await latest(limit: limit, kind: kind)
+        }
+        guard let pattern = Self.searchPattern(query) else { return [] }
         return try await database.read { db in
             var arguments: StatementArguments = [pattern]
             var kindFilter = ""

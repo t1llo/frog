@@ -44,9 +44,11 @@ public final class FrogDatabase: Sendable {
         let fileManager = FileManager.default
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true,
                                         attributes: [.posixPermissions: 0o700])
+        try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         let url = directory.appendingPathComponent(fileName)
         let blobs = directory.appendingPathComponent(blobFolderName, isDirectory: true)
         try fileManager.createDirectory(at: blobs, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: blobs.path)
 
         let pool: DatabasePool
         do {
@@ -54,11 +56,12 @@ public final class FrogDatabase: Sendable {
         } catch let error as DatabaseError where error.resultCode == .SQLITE_NOTADB || error.resultCode == .SQLITE_CORRUPT {
             log.error("The database could not be opened (\(error.resultCode)); moving it aside and starting a new one.")
             let stamp = Int(Date().timeIntervalSince1970)
+            let unique = UUID().uuidString.prefix(8).lowercased()
             for suffix in ["", "-wal", "-shm"] {
                 let file = URL(fileURLWithPath: url.path + suffix)
                 guard fileManager.fileExists(atPath: file.path) else { continue }
                 if suffix.isEmpty {
-                    try fileManager.moveItem(at: file, to: URL(fileURLWithPath: url.path + ".corrupt-\(stamp)"))
+                    try fileManager.moveItem(at: file, to: URL(fileURLWithPath: url.path + ".corrupt-\(stamp)-\(unique)"))
                 } else {
                     try? fileManager.removeItem(at: file)
                 }

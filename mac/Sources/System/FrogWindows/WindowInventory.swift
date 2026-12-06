@@ -65,12 +65,16 @@ public actor WindowInventory<Source: WindowSource> {
     /// The live handle of a listed window, for activation and moves.
     public func handle(of id: WindowID) -> Handle? { identities.handle(id) }
 
-    /// The id of a window by its handle, adding it to the list when it is new (the focused window of an app whose
-    /// windows were not read yet, say).
+    /// The id of a window by its handle, adding it to the list when it is new and switchable (the focused window of
+    /// an app whose windows were not read yet, say).
     public func id(of handle: Handle, pid: pid_t) async -> WindowID? {
         if let id = identities.match(handle: handle, pid: pid, number: nil) { return id }
-        guard case .window(let window) = await source.describe(handle, pid: pid) else { return nil }
+        let hadApp = apps[pid] != nil
+        guard case .window(let window) = await source.describe(handle, pid: pid), window.isSwitchable else { return nil }
+        if hadApp, apps[pid] == nil { return nil }
+        let isNew = identities.match(handle: handle, pid: pid, number: window.number) == nil
         let id = merge(window, pid: pid, onCurrentSpace: true)
+        if isNew { await source.watch(window: handle, pid: pid) }
         publish()
         return id
     }
@@ -93,6 +97,7 @@ public actor WindowInventory<Source: WindowSource> {
     public func stop() async {
         eventTask?.cancel(); eventTask = nil
         flushTask?.cancel(); flushTask = nil
+        pendingChanges = [:]
         for pid in apps.keys { await source.unwatch(pid: pid) }
     }
 
@@ -148,8 +153,9 @@ public actor WindowInventory<Source: WindowSource> {
 
     /// Reads one app's windows and merges them into the list.
     private func scan(_ pid: pid_t) async {
-        guard let app = apps[pid] else { return }
+        guard apps[pid] != nil else { return }
         guard let list = await source.windows(of: pid) else {
+            guard apps[pid] != nil else { return }
             incomplete.insert(pid)
             dropStale(of: pid)
             return
@@ -157,11 +163,16 @@ public actor WindowInventory<Source: WindowSource> {
         guard apps[pid] != nil else { return }
         var seen = Set<WindowID>()
         for window in list.windows where window.isSwitchable {
+            guard let app = apps[pid] else { return }
             let isNew = identities.match(handle: window.handle, pid: pid, number: window.number) == nil
             let id = merge(window, pid: pid, onCurrentSpace: true, app: app)
             seen.insert(id)
-            if isNew { await source.watch(window: window.handle, pid: pid) }
+            if isNew {
+                await source.watch(window: window.handle, pid: pid)
+                guard apps[pid] != nil else { return }
+            }
         }
+        guard apps[pid] != nil else { return }
         if list.complete {
             incomplete.remove(pid)
             // Not listed while the app runs: retired by number, so it keeps its id if a scan missed it.
@@ -247,8 +258,11 @@ public actor WindowInventory<Source: WindowSource> {
     }
 
     private func readFocus(of pid: pid_t) async {
+        guard apps[pid] != nil else { return }
         guard let handle = await source.focusedWindow(of: pid) else { return }
+        guard apps[pid] != nil else { return }
         guard let id = await id(of: handle, pid: pid) else { return }
+        guard apps[pid] != nil else { return }
         focused = id
         recency.noteFocused(id)
     }
@@ -268,6 +282,7 @@ public actor WindowInventory<Source: WindowSource> {
         case .appActivated(let pid):
             guard apps[pid] != nil else { return }
             frontPID = pid
+            publish()
             await readFocus(of: pid)
         case .appHidden(let pid), .appShown(let pid):
             guard var app = apps[pid] else { return }
@@ -281,6 +296,7 @@ public actor WindowInventory<Source: WindowSource> {
         case .windowCreated(let pid, let handle):
             guard apps[pid] != nil else { return }
             guard case .window(let window) = await source.describe(handle, pid: pid), window.isSwitchable else { return }
+            guard apps[pid] != nil else { return }
             let isNew = identities.match(handle: handle, pid: pid, number: window.number) == nil
             merge(window, pid: pid, onCurrentSpace: true)
             if isNew { await source.watch(window: handle, pid: pid) }
@@ -305,7 +321,10 @@ public actor WindowInventory<Source: WindowSource> {
         guard flushTask == nil else { return }
         let delay = configuration.coalescing
         flushTask = Task { [weak self] in
-            if delay > .zero { try? await Task.sleep(for: delay) }
+            if delay > .zero {
+                do { try await Task.sleep(for: delay) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
             await self?.flushChanges()
         }
     }
@@ -319,9 +338,10 @@ public actor WindowInventory<Source: WindowSource> {
             guard apps[pid] != nil else { continue }
             switch await source.describe(handle, pid: pid) {
             case .window(let window):
-                guard window.isSwitchable else { continue }
+                guard apps[pid] != nil, window.isSwitchable else { continue }
                 merge(window, pid: pid, onCurrentSpace: true)
             case .gone:
+                guard apps[pid] != nil else { continue }
                 if let id = identities.match(handle: handle, pid: pid, number: nil) { forget(id) }
             case .noAnswer:
                 continue

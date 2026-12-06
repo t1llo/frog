@@ -5,6 +5,7 @@ public import FrogCore
 /// A running event tap, as the service holds it. `EventTapThread` in the app, a fake in tests.
 @MainActor
 protocol TapHandle: AnyObject {
+    var isEnabled: Bool { get }
     func stop()
 }
 
@@ -109,6 +110,10 @@ public final class LiveInputService: InputService {
         }
     }
 
+    public func endSwitcherSession() {
+        hub.endSwitcherSession()
+    }
+
     public func requestPermission() {
         let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
@@ -190,12 +195,13 @@ public final class LiveInputService: InputService {
 
     private func fallbackEscape() {
         guard let id = hub.newestEscape else { return }
-        receive(.gesture(id, .escape))
+        receive(.gesture(id, .escape), fromTap: false)
     }
 
-    func receive(_ message: TapMessage) {
+    func receive(_ message: TapMessage, fromTap: Bool = true) {
         switch message {
         case .gesture(let id, let event):
+            if fromTap, status.secureInput != nil { status.secureInput = nil }
             guard let handler = hub.handler(for: id) else { return }
             if event == .escape, hub.gesture(for: id) == .nextEscape {
                 hub.remove(id)
@@ -204,8 +210,22 @@ public final class LiveInputService: InputService {
             handler(event)
         case .tapDisabled(let byTimeout):
             status.tapDisabledCount += 1
-            log.error("macOS disabled the event tap (\(byTimeout ? "timeout" : "user input")); re-enabled it.")
             refreshSecureInput()
+            guard let tap else { return }
+            if tap.isEnabled && isTrusted() {
+                log.error("macOS disabled the event tap (\(byTimeout ? "timeout" : "user input")); re-enabled it.")
+            } else {
+                log.error("macOS disabled the event tap (\(byTimeout ? "timeout" : "user input")) and it could not be re-enabled; tearing it down.")
+                tap.stop()
+                self.tap = nil
+                tapContext = nil
+                stopObservingActivations()
+                let trusted = isTrusted()
+                status.permission = trusted ? .granted : .missing
+                status.tap = .unavailable
+                updateEscapeFallback()
+                scheduleRetry()
+            }
         }
     }
 

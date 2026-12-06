@@ -1,6 +1,18 @@
 public import Foundation
 public import FrogPasteboard
 
+/// What a copy saved to put back afterwards, and whether it took over an in-flight paste restore.
+public struct SavedClipboard: Sendable, Equatable {
+    public var contents: PasteboardContents
+    /// True when `contents` came from a pending paste restore that this copy cancelled and took over.
+    public var fromPendingRestore: Bool
+
+    public init(contents: PasteboardContents, fromPendingRestore: Bool = false) {
+        self.contents = contents
+        self.fromPendingRestore = fromPendingRestore
+    }
+}
+
 /// The pasteboard as the selection service uses it: copy the selection and put the person's clipboard back, paste a
 /// replacement. The live one goes through FrogPasteboard (its per-app paste strategies and its restorer); tests use
 /// `FakeSelectionClipboard`.
@@ -15,6 +27,8 @@ public protocol SelectionClipboard: Sendable {
     /// What to put back after a copy: the clipboard now, or, when a paste's restore is still waiting, the person's
     /// clipboard that restore would have put back (which the copy takes over). Nil: nothing to put back.
     func takeOriginal() async -> PasteboardContents?
+    /// Like `takeOriginal()`, also reporting whether the saved contents came from an in-flight paste restore.
+    func takeOriginalSnapshot() async -> SavedClipboard?
     /// Puts `original` back if the clipboard still has `changeCount` (anything copied since wins). Clipboard history
     /// does not take it for a copy. True when written.
     @discardableResult
@@ -22,6 +36,9 @@ public protocol SelectionClipboard: Sendable {
     /// Clipboard history ignores changes until `resumeHistory`: the selection Frog copies is not the person's copy.
     func pauseHistory() async
     func resumeHistory() async
+    /// Like `resumeHistory()`, optionally leaving the current pasteboard change unsettled so history still records it
+    /// when a user-initiated copy landed during the watch.
+    func resumeHistory(settleCurrent: Bool) async
     /// Sends ⌘C (or the app's Edit ▸ Copy) to `target` the way its family needs.
     func sendCopy(to target: PasteTarget) async throws(PasteError)
     /// Pastes `text` into `target` and puts the clipboard back once the app has read it. Returns the family whose
@@ -29,6 +46,16 @@ public protocol SelectionClipboard: Sendable {
     func paste(_ text: String, into target: PasteTarget) async throws(PasteError) -> AppFamily
     /// Leaves `text` on the clipboard, for a replace that could not go in.
     func leave(_ text: String) async
+}
+
+extension SelectionClipboard {
+    public func takeOriginalSnapshot() async -> SavedClipboard? {
+        await takeOriginal().map { SavedClipboard(contents: $0, fromPendingRestore: false) }
+    }
+
+    public func resumeHistory(settleCurrent: Bool) async {
+        await resumeHistory()
+    }
 }
 
 /// The live clipboard over FrogPasteboard. Reads and change counts go to the general pasteboard directly (cheap,
@@ -53,28 +80,33 @@ public final class LiveSelectionClipboard: SelectionClipboard {
     public func data(_ type: String) -> Data? { access.data(item: 0, type: type) }
 
     public func takeOriginal() async -> PasteboardContents? {
-        if let restorer = live?.restorer, await restorer.hasPendingRestore {
-            // That restore would have left a secret original alone, so the clipboard as it is now stays.
-            if case .contents(let contents) = await restorer.takeOriginal() { return contents }
+        await takeOriginalSnapshot()?.contents
+    }
+
+    public func takeOriginalSnapshot() async -> SavedClipboard? {
+        if let restorer = live?.restorer, let pending = await restorer.takePendingOriginalIfUnchanged() {
+            // That restore still owned the pasteboard; if it intentionally left a secret original alone (.none),
+            // do not fall through to readAll().
+            guard case .contents(let contents) = pending else { return nil }
+            return SavedClipboard(contents: contents, fromPendingRestore: true)
         }
         // Everything, secrets too: the copy is undone within a moment, so a password manager's clearing is not undone.
-        return access.readAll()
+        return SavedClipboard(contents: access.readAll(), fromPendingRestore: false)
     }
 
     @discardableResult
     public func restore(_ original: PasteboardContents, ifChangeCount changeCount: Int) async -> Bool {
-        // A secret goes back kept on this Mac (off Handoff), as it was meant to be.
-        let localOnly = original.isMarkedSecret
+        // Restores stay on this Mac (off Handoff / Universal Clipboard).
         if let watcher = live?.watcher {
-            return await watcher.write(original, localOnly: localOnly, reported: false, ifChangeCount: changeCount) != nil
+            return await watcher.write(original, localOnly: true, reported: false, ifChangeCount: changeCount) != nil
         }
-        guard access.changeCount == changeCount else { return false }
-        return access.write(original, localOnly: localOnly) != nil
+        return access.write(original, localOnly: true, ifChangeCount: changeCount) != nil
     }
 
     /// Pauses the pasteboard watcher's reporting, so the selection Frog copies never lands in clipboard history.
     public func pauseHistory() async { await live?.watcher.beginOwnChanges() }
-    public func resumeHistory() async { await live?.watcher.endOwnChanges() }
+    public func resumeHistory() async { await live?.watcher.endOwnChanges(settleCurrent: true) }
+    public func resumeHistory(settleCurrent: Bool) async { await live?.watcher.endOwnChanges(settleCurrent: settleCurrent) }
 
     public func sendCopy(to target: PasteTarget) async throws(PasteError) {
         do {

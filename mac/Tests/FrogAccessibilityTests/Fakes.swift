@@ -27,12 +27,17 @@ final class FakeSource: WindowSource, @unchecked Sendable {
     private var _focused: [pid_t: String] = [:]
     private(set) var watchedApps: Set<pid_t> = []
     private(set) var watchedWindows: Set<String> = []
+    var onWindowsOf: (@Sendable (pid_t) async -> Void)?
+    var onDescribe: (@Sendable (String, pid_t) async -> Void)?
+    var onFocusedWindow: (@Sendable (pid_t) async -> Void)?
 
-    let events: AsyncStream<WindowSourceEvent<String>>
-    let continuation: AsyncStream<WindowSourceEvent<String>>.Continuation
+    private let broadcaster = EventBroadcaster<WindowSourceEvent<String>>()
+    var events: AsyncStream<WindowSourceEvent<String>> { broadcaster.subscribe() }
     var isTrusted: Bool { true }
 
-    init() { (events, continuation) = AsyncStream.makeStream() }
+    init() {}
+
+    func send(_ event: WindowSourceEvent<String>) { broadcaster.send(event) }
 
     func set(apps: [RunningApp]? = nil, windows: [Window]? = nil, front: pid_t?? = nil, silent: Set<pid_t>? = nil,
              parked: [ServerWindow]? = nil, stack: [UInt32]? = nil, focused: [pid_t: String]? = nil) {
@@ -61,19 +66,24 @@ final class FakeSource: WindowSource, @unchecked Sendable {
     func runningApps() async -> [RunningApp] { lock.withLock { _apps } }
     func frontmostPID() async -> pid_t? { lock.withLock { _front } }
     func windows(of pid: pid_t) async -> SourceWindowList<String>? {
-        lock.withLock {
+        if let hook = lock.withLock({ onWindowsOf }) { await hook(pid) }
+        return lock.withLock {
             if _silent.contains(pid) { return nil }
             return SourceWindowList(windows: _windows.filter { $0.pid == pid }.map(source))
         }
     }
     func describe(_ handle: String, pid: pid_t) async -> SourceReading<String> {
-        lock.withLock {
+        if let hook = lock.withLock({ onDescribe }) { await hook(handle, pid) }
+        return lock.withLock {
             if _silent.contains(pid) { return .noAnswer }
             guard let window = _windows.first(where: { $0.handle == handle }) else { return .gone }
             return .window(source(window))
         }
     }
-    func focusedWindow(of pid: pid_t) async -> String? { lock.withLock { _focused[pid] } }
+    func focusedWindow(of pid: pid_t) async -> String? {
+        if let hook = lock.withLock({ onFocusedWindow }) { await hook(pid) }
+        return lock.withLock { _focused[pid] }
+    }
     func stack() async -> [ServerWindow] { lock.withLock { _stack.map { ServerWindow(number: $0, pid: 0) } } }
     func offSpaceWindows(owners: Set<pid_t>, known: Set<UInt32>) async -> [ServerWindow] {
         lock.withLock { _parked.filter { owners.contains($0.pid) && !known.contains($0.number) } }

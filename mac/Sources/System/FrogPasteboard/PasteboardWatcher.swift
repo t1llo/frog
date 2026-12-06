@@ -60,11 +60,12 @@ public actor PasteboardWatcher {
     /// back): nothing that happens until `endOwnChanges()` is reported as a copy. Nests.
     public func beginOwnChanges() { ownChanges += 1 }
 
-    /// Ends `beginOwnChanges()`; whatever the pasteboard holds now counts as already seen.
-    public func endOwnChanges() {
+    /// Ends `beginOwnChanges()`; when `settleCurrent` is true (the default), whatever the pasteboard holds now counts
+    /// as already seen. Pass `false` when ending after observing a change that belongs to the person, not Frog.
+    public func endOwnChanges(settleCurrent: Bool = true) {
         guard ownChanges > 0 else { return }
         ownChanges -= 1
-        if ownChanges == 0 { tracker.reset(to: access.changeCount) }
+        if ownChanges == 0, settleCurrent { tracker.reset(to: access.changeCount) }
     }
     public var subscriberCount: Int { subscribers.count }
 
@@ -80,8 +81,7 @@ public actor PasteboardWatcher {
     /// is not a copy: paste helpers, restores. With `ifChangeCount`, writes only while the pasteboard still has that
     /// count, so a copy made meanwhile is never overwritten.
     public func write(_ contents: PasteboardContents, localOnly: Bool, reported: Bool, ifChangeCount: Int? = nil) -> Int? {
-        if let ifChangeCount, access.changeCount != ifChangeCount { return nil }
-        let count = access.write(contents, localOnly: localOnly)
+        let count = access.write(contents, localOnly: localOnly, ifChangeCount: ifChangeCount)
         if let count, !reported { tracker.ignore(count) }
         return count
     }
@@ -95,7 +95,13 @@ public actor PasteboardWatcher {
         let count = access.changeCount
         guard tracker.needsRead(count) else { return nil }
         let outcome = SnapshotReader.read(access, limits: limits, frontmost: frontmost(), now: now())
-        guard tracker.finish(count: count, outcome: outcome) == .emit, case .snapshot(let snapshot) = outcome else { return nil }
+        let settledCount: Int
+        if case .snapshot(let snapshot) = outcome {
+            settledCount = snapshot.changeCount
+        } else {
+            settledCount = count
+        }
+        guard tracker.finish(count: settledCount, outcome: outcome) == .emit, case .snapshot(let snapshot) = outcome else { return nil }
         for continuation in subscribers.values { continuation.yield(snapshot) }
         return snapshot
     }

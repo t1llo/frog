@@ -1,5 +1,8 @@
+import ApplicationServices
 import CoreGraphics
 import Foundation
+import FrogAccessibility
+import Synchronization
 @testable import FrogSelection
 import Testing
 
@@ -125,6 +128,93 @@ import Testing
         task.cancel()
         for _ in 0..<1_000 where events.terminated == 0 { try? await Task.sleep(for: .milliseconds(1)) }
         #expect(events.terminated == 1)
+    }
+
+    @Test func axSelectionEventSourceNeverUnwatchesApplicationElement() async throws {
+        final class RecordingAXService: AccessibilityService, @unchecked Sendable {
+            private struct State {
+                var watched: [(AXElement, [AXNotification])] = []
+                var unwatched: [AXElement] = []
+                var initialFocused: AXElement?
+            }
+            private let state = Mutex(State())
+            let eventStream: AsyncStream<AXEvent>
+            let eventContinuation: AsyncStream<AXEvent>.Continuation
+
+            init(initialFocused: AXElement?) {
+                (eventStream, eventContinuation) = AsyncStream.makeStream(of: AXEvent.self)
+                state.withLock { $0.initialFocused = initialFocused }
+            }
+
+            var isTrusted: Bool { true }
+            var watchedElements: [AXElement] { state.withLock { $0.watched.map(\.0) } }
+            var unwatchedElements: [AXElement] { state.withLock { $0.unwatched } }
+
+            private let factory = LiveAccessibilityService()
+            func application(_ pid: pid_t) -> AXElement { factory.application(pid) }
+            func systemWide() -> AXElement { factory.systemWide() }
+            func isUnresponsive(_ pid: pid_t) -> Bool { false }
+
+            func read<Value>(_ attribute: AXAttribute<Value>, of element: AXElement) async throws(AccessibilityError) -> Value {
+                if attribute.name == AXAttribute<AXElement>.focusedUIElement.name,
+                   let focused = state.withLock({ $0.initialFocused }) as? Value {
+                    return focused
+                }
+                throw .noValue(attribute.name)
+            }
+            func read<Parameter, Value>(_ attribute: AXParameterizedAttribute<Parameter, Value>, _ parameter: Parameter,
+                                        of element: AXElement) async throws(AccessibilityError) -> Value { throw .unsupported(attribute.name) }
+            func write<Value>(_ attribute: AXAttribute<Value>, _ value: Value, of element: AXElement) async throws(AccessibilityError) {}
+            func isSettable<Value>(_ attribute: AXAttribute<Value>, of element: AXElement) async throws(AccessibilityError) -> Bool { false }
+            func perform(_ action: AXAction, on element: AXElement) async throws(AccessibilityError) {}
+            func frame(of window: AXElement) async throws(AccessibilityError) -> CGRect { .zero }
+            func setFrame(_ frame: CGRect, of window: AXElement, resize: Bool) async throws(AccessibilityError) {}
+            func windowInfo(of window: AXElement) async throws(AccessibilityError) -> AXWindowInfo { AXWindowInfo(element: window) }
+            func windows(of pid: pid_t) async throws(AccessibilityError) -> AXWindowList { AXWindowList(windows: [], complete: true) }
+            func windowNumber(of window: AXElement) async -> UInt32? { nil }
+            func window(of pid: pid_t, number: UInt32) async throws(AccessibilityError) -> AXElement? { nil }
+
+            func observe(pid: pid_t) async throws(AccessibilityError) -> AXObservation {
+                AXObservation(id: 1, pid: pid, events: eventStream)
+            }
+            func watch(_ element: AXElement, for notifications: [AXNotification], in observation: AXObservation) async throws(AccessibilityError) {
+                state.withLock { $0.watched.append((element, notifications)) }
+            }
+            func unwatch(_ element: AXElement, in observation: AXObservation) async {
+                state.withLock { $0.unwatched.append(element) }
+            }
+            func cancel(_ observation: AXObservation) async { eventContinuation.finish() }
+            func resetAccessibilityMode(pid: pid_t) async {}
+        }
+
+        let pid: pid_t = 4242
+        let factory = LiveAccessibilityService()
+        let appElement = factory.application(pid)
+        let childElement = factory.systemWide() // distinct AXElement from appElement
+        let axService = RecordingAXService(initialFocused: appElement)
+        let (actStream, actContinuation) = AsyncStream.makeStream(of: pid_t?.self)
+        let source = AXSelectionEventSource(accessibility: axService, initialFrontmostPID: { pid },
+                                            activations: { (actStream, { actContinuation.finish() }) })
+        let signals = source.signals()
+        var iterator = signals.makeAsyncIterator()
+
+        // Wait until appElement has been watched.
+        for _ in 0..<2_000 where !axService.watchedElements.contains(appElement) {
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(axService.watchedElements.contains(appElement))
+
+        // Focus moves from app -> child -> app -> child: appElement must NEVER be unwatched.
+        axService.eventContinuation.yield(AXEvent(notification: .focusedUIElementChanged, element: childElement, pid: pid))
+        _ = await iterator.next()
+        axService.eventContinuation.yield(AXEvent(notification: .focusedUIElementChanged, element: appElement, pid: pid))
+        _ = await iterator.next()
+        axService.eventContinuation.yield(AXEvent(notification: .focusedUIElementChanged, element: childElement, pid: pid))
+        _ = await iterator.next()
+
+        #expect(!axService.unwatchedElements.contains(appElement), "Application element must never be unwatched")
+        #expect(axService.unwatchedElements.contains(childElement), "Previous focused child element is unwatched when focus moves")
+        actContinuation.finish()
     }
 }
 

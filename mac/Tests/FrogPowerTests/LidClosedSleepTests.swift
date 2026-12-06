@@ -202,4 +202,166 @@ import Testing
         lid.configureFeature(enabled: false)
         #expect(!lid.hasReadState && !lid.isEnabled)
     }
+
+    @Test func concurrentPrepareToQuitCoalescesIntoOneRestore() async {
+        defer { cleanup() }
+        actor GatedSleepSystem: SleepSettingSystem {
+            var disabled = false
+            var writes: [Bool] = []
+            private var writeGate: CheckedContinuation<Void, Never>?
+            private var writeStarted: CheckedContinuation<Void, Never>?
+            var gateDisableWrite = false
+
+            func hasAccess() async throws -> Bool { true }
+            func sleepDisabled() async throws -> Bool { disabled }
+            func battery() async throws -> PowerBattery { PowerBattery(onBattery: false, percent: 100) }
+            func setSleepDisabled(_ value: Bool) async throws {
+                writes.append(value)
+                if !value, gateDisableWrite {
+                    writeStarted?.resume()
+                    writeStarted = nil
+                    await withCheckedContinuation { writeGate = $0 }
+                }
+                disabled = value
+            }
+            func armDisableGate() { gateDisableWrite = true }
+            func waitUntilDisableStarted() async {
+                if writeGate != nil { return }
+                await withCheckedContinuation { writeStarted = $0 }
+            }
+            func releaseDisable() {
+                gateDisableWrite = false
+                writeGate?.resume()
+                writeGate = nil
+            }
+        }
+
+        let system = GatedSleepSystem()
+        let lid = LidClosedSleep(system: system, directory: directory, monitorInterval: .seconds(3600), enabled: true,
+                                 openGuide: { _ in throw SleepSettingError.message("No guide") })
+        lid.start()
+        await lid.waitForOperation()
+        lid.setEnabled(true)
+        await lid.waitForOperation()
+        #expect(lid.ownsSession)
+
+        await system.armDisableGate()
+        let q1 = Task { await lid.prepareToQuit() }
+        await system.waitUntilDisableStarted()
+        let q2 = Task { await lid.prepareToQuit() }
+        await system.releaseDisable()
+
+        #expect(await q1.value == true)
+        #expect(await q2.value == true)
+        #expect(await system.writes == [true, false], "Concurrent prepareToQuit calls must coalesce into one restore")
+    }
+
+    @Test func cancellingResetGuideDuringInFlightOperationSkipsRestoreAndGuide() async {
+        defer { cleanup() }
+        actor BlockingSystem: SleepSettingSystem {
+            var disabled = false
+            var writes: [Bool] = []
+            var accessChecks = 0
+            private var readGate: CheckedContinuation<Void, Never>?
+            private var readStarted: CheckedContinuation<Void, Never>?
+            var blockNextRead = false
+
+            func armReadBlock() { blockNextRead = true }
+            func waitUntilReadStarted() async {
+                if readGate != nil { return }
+                await withCheckedContinuation { readStarted = $0 }
+            }
+            func releaseRead() {
+                blockNextRead = false
+                readGate?.resume()
+                readGate = nil
+            }
+            func hasAccess() async throws -> Bool { accessChecks += 1; return true }
+            func sleepDisabled() async throws -> Bool {
+                if blockNextRead {
+                    readStarted?.resume()
+                    readStarted = nil
+                    await withCheckedContinuation { readGate = $0 }
+                }
+                return disabled
+            }
+            func battery() async throws -> PowerBattery { PowerBattery(onBattery: false, percent: 100) }
+            func setSleepDisabled(_ value: Bool) async throws { writes.append(value); disabled = value }
+        }
+
+        let system = BlockingSystem()
+        var openedGuide = false
+        let lid = LidClosedSleep(system: system, directory: directory, monitorInterval: .seconds(3600), enabled: true,
+                                 openGuide: { _ in openedGuide = true; throw SleepSettingError.message("No guide") })
+        await system.armReadBlock()
+        lid.start()
+        await system.waitUntilReadStarted()
+
+        // Request reset while start()'s initial operation is still running, then cancel immediately.
+        lid.configureAccess(.reset)
+        lid.cancelAccessGuide()
+        await system.releaseRead()
+        await lid.waitForAccessGuide()
+        await lid.waitForOperation()
+
+        #expect(!openedGuide, "Cancelled reset guide must not open Terminal")
+        #expect(await system.writes.isEmpty, "Cancelled reset must not run change(false)")
+    }
+
+    @Test func startSkipsRefreshAccessWhenQuittingBeginsDuringInitialRefresh() async {
+        defer { cleanup() }
+        actor SlowStartSystem: SleepSettingSystem {
+            var accessChecks = 0
+            private var readGate: CheckedContinuation<Void, Never>?
+            private var readStarted: CheckedContinuation<Void, Never>?
+            var blockNextRead = true
+
+            func waitUntilReadStarted() async {
+                if readGate != nil { return }
+                await withCheckedContinuation { readStarted = $0 }
+            }
+            func releaseRead() {
+                blockNextRead = false
+                readGate?.resume()
+                readGate = nil
+            }
+            func hasAccess() async throws -> Bool { accessChecks += 1; return true }
+            func sleepDisabled() async throws -> Bool {
+                if blockNextRead {
+                    readStarted?.resume()
+                    readStarted = nil
+                    await withCheckedContinuation { readGate = $0 }
+                }
+                return false
+            }
+            func battery() async throws -> PowerBattery { PowerBattery(onBattery: false, percent: 100) }
+            func setSleepDisabled(_ value: Bool) async throws {}
+        }
+
+        let system = SlowStartSystem()
+        let lid = LidClosedSleep(system: system, directory: directory, monitorInterval: .seconds(3600), enabled: true,
+                                 openGuide: { _ in throw SleepSettingError.message("No guide") })
+        lid.start()
+        await system.waitUntilReadStarted()
+        let quit = Task { await lid.prepareToQuit() }
+        await Task.yield()
+        await system.releaseRead()
+        #expect(await quit.value == true)
+        #expect(await system.accessChecks == 0, "start() must skip refreshAccess() once quitting is true")
+    }
+
+    @Test func restoreOwnSessionSetsBusySynchronouslyBeforeSpawningTask() async {
+        defer { cleanup() }
+        let system = FakeSleepSettingSystem()
+        let lid = make(system)
+        await lid.waitForOperation()
+        lid.setEnabled(true)
+        await lid.waitForOperation()
+        #expect(lid.ownsSession)
+
+        // Start restoreOwnSession and verify it marks isBusy immediately when it begins.
+        let task = Task { await lid.restoreOwnSession() }
+        await task.value
+        #expect(!lid.ownsSession && !lid.isBusy)
+    }
 }

@@ -177,4 +177,6 @@ public enum ClipboardRejection: Sendable, Hashable {
     case empty
     /// Larger than `ClipboardLimits` allow.
     case tooLarge
+    /// Immediately pruned by retention (for example older than `ClipboardRetention.maxAge`).
+    case expired
 }

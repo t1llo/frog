@@ -70,6 +70,27 @@ struct PanelPlacementTests {
         let centered = PanelPlacement.center.frame(size: CGSize(width: 200, height: 100), in: small)
         #expect(centered.midX == small.midX && centered.midY == small.midY)
     }
+
+    @Test func resizedFrameClampsToVisibleAndKeepsTopWhenPossible() {
+        let visible = CGRect(x: 0, y: 40, width: 1000, height: 700)
+        // Fits comfortably: top edge stays pinned.
+        let grown = PanelPlacement.resizedFrame(from: CGRect(x: 200, y: 400, width: 400, height: 200),
+                                                to: CGSize(width: 400, height: 350), in: visible)
+        #expect(grown.maxY == 600)
+        #expect(grown.minY == 250)
+
+        // Growing past visible.minY shifts up just enough to stay inside visibleFrame.
+        let shifted = PanelPlacement.resizedFrame(from: CGRect(x: 200, y: 200, width: 400, height: 200),
+                                                  to: CGSize(width: 400, height: 500), in: visible)
+        #expect(shifted.minY == visible.minY)
+        #expect(visible.contains(shifted))
+
+        // Target larger than visible is clamped to visible.size.
+        let clamped = PanelPlacement.resizedFrame(from: CGRect(x: 200, y: 200, width: 400, height: 200),
+                                                  to: CGSize(width: 1400, height: 900), in: visible)
+        #expect(clamped.size == visible.size)
+        #expect(visible.contains(clamped))
+    }
 }
 
 @MainActor
@@ -155,6 +176,46 @@ struct PrebuiltPanelTests {
         #expect(controller.panel.frame.maxY == originalTop)
         #expect(controller.panel.frame.midX == originalMidX)
         #expect(measured == CGSize(width: 500, height: 300))
+    }
+
+    @Test func reentrantHideAndResignKeyFireOnHideAtMostOnce() {
+        var hideCount = 0
+        let controller = PrebuiltPanel(size: CGSize(width: 320, height: 200), allowsKey: false) { Text("Hi") }
+        controller.panel.alphaValue = 0
+        controller.onHide = {
+            hideCount += 1
+            // Re-entrant hide and resignKey during onHide must not fire onHide a second time.
+            controller.hide()
+            controller.panel.onResignKey?()
+        }
+        controller.show()
+        controller.hide()
+        #expect(hideCount == 1)
+    }
+
+    @Test func showOnSmallScreenSyncsPanelContentSizeToClampedFrame() {
+        let controller = PrebuiltPanel(size: CGSize(width: 800, height: 600), allowsKey: false) { Text("Hi") }
+        controller.panel.alphaValue = 0
+        let tiny = CGRect(x: 0, y: 0, width: 500, height: 300)
+        controller.show(in: tiny)
+        #expect(controller.panel.frame.size == tiny.size)
+        #expect(controller.contentSize == tiny.size)
+        controller.hide()
+    }
+
+    @Test func glowLayerPausesWhenPanelPresentationIsHidden() {
+        let presentation = PanelPresentation()
+        #expect(FrogGlowLayer.isPaused(presentation: presentation))
+        presentation.isPresented = true
+        #expect(!FrogGlowLayer.isPaused(presentation: presentation))
+        #expect(!FrogGlowLayer.isPaused(presentation: nil))
+    }
+
+    @Test func pageActionsEmitFreshTokensForDynamicToolbarUpdates() {
+        let first = FrogPageActions(id: "Clipboard".hashValue, view: AnyView(Button("Clear") {}.disabled(true)))
+        let second = FrogPageActions(id: "Clipboard".hashValue, view: AnyView(Button("Clear") {}.disabled(false)))
+        #expect(first == first)
+        #expect(first != second, "Re-evaluated header actions must not be swallowed by Equatable")
     }
 }
 
