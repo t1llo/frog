@@ -37,7 +37,7 @@ import xyz.beffa.frog.companion.ui.MainActivity
 import java.util.Locale
 
 /**
- * Frog Keyboard: a full Gboard-style keyboard that is also Frog's clipboard bridge. While it is the
+ * Frog Keyboard: a Gboard-grade keyboard that is also Frog's clipboard bridge. While it is the
  * keyboard in use, every copy on the phone goes to your Mac ([ClipSync]), clips from your Mac wait in
  * the strip to paste with one tap, and the clipboard panel lists recent & pinned clips from both sides.
  */
@@ -54,6 +54,7 @@ class FrogKeyboardService :
     private lateinit var learned: LearnedWords
     private lateinit var localClips: LocalClipStore
     private lateinit var sync: ClipSync
+    private var audioManager: AudioManager? = null
     private var predictor: WordPredictor? = null
     private var speller: Speller? = null
     private var spellerLocale: Locale? = null
@@ -84,7 +85,15 @@ class FrogKeyboardService :
     private var lastSpaceAt = 0L
     /** A space the keyboard added after a picked word; punctuation typed next takes its place. */
     private var autoSpace = false
+    /** True when Shift is actively held by a finger (chorded uppercase). */
+    private var shiftHeld = false
+    /** Swipe-delete anchor state for live selection preview before committing deletion. */
+    private var swipeDeleteAnchorEnd = -1
+    private var swipeDeleteBeforeText = ""
+    private var swipeDeleteSpan = 0
+    private var pendingRecomposeAfterDelete = false
     private var correction: Correction? = null
+    private var doubleSpaceUndo = false
     private val checks = object : LinkedHashMap<String, TextRules.Check>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TextRules.Check>?) = size > 300
     }
@@ -95,7 +104,7 @@ class FrogKeyboardService :
     // Clip state -----------------------------------------------------------------------------------
     private var status = CompanionStatus(false, null, Link.OFFLINE)
     private var history: List<HistoryItem> = emptyList()
-    /** The newest clip from either side, offered in the strip for a short while. */
+    /** The newest clip from either side, offered in the strip until tapped or until typing starts. */
     private var recent: Recent? = null
     private data class Recent(val text: String, val caption: String, val at: Long)
 
@@ -105,6 +114,7 @@ class FrogKeyboardService :
         theme = buildTheme()
         learned = LearnedWords.decode(prefs.learnedWords)
         localClips = LocalClipStore(this)
+        audioManager = getSystemService(AudioManager::class.java)
         sync = ClipSync(this) { copy -> onLocalCopy(copy) }
         sync.start()
 
@@ -114,7 +124,6 @@ class FrogKeyboardService :
         }
 
         val controller = CompanionApp.controller(this)
-        // Keep the link to the Mac up while the keyboard is in use.
         controller.start()
         scope.launch {
             combine(controller.status, controller.history.items) { s, h -> s to h }.collect { (s, h) ->
@@ -173,14 +182,14 @@ class FrogKeyboardService :
             addView(quick, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(emojiPanel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        // Password-manager chips sit over the center of the strip between the left grid and right clipboard pill.
+        // Password-manager chips sit over the center of the strip between left grid and right clipboard pill.
         val stripBox = FrameLayout(this).apply {
             addView(stripView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(
                 autofillRow,
                 FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, theme.stripHeight.toInt()).apply {
-                    marginStart = theme.dp(50f).toInt()
-                    marginEnd = theme.dp(50f).toInt()
+                    marginStart = theme.dp(46f).toInt()
+                    marginEnd = theme.dp(46f).toInt()
                 },
             )
         }
@@ -193,7 +202,6 @@ class FrogKeyboardService :
             setBackgroundColor(theme.background)
             addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            // Sit cleanly above gesture bar / OEM IME dismiss buttons, with our color behind them.
             fun applyBottomInset(insets: android.view.WindowInsets) {
                 val systemNav = if (Build.VERSION.SDK_INT >= 30) {
                     maxOf(
@@ -205,7 +213,7 @@ class FrogKeyboardService :
                     @Suppress("DEPRECATION") insets.systemWindowInsetBottom
                 }
                 // OEM ROMs (e.g. OxygenOS/ColorOS Android 17) place the IME collapse chevron & keyboard
-                // switcher in a ~44-48dp bottom strip even when navigationBars inset only reports 16dp.
+                // switcher in a ~48dp bar even when navigationBars inset only reports 16dp.
                 val imeNavMin = if (systemNav > 0) theme.dp(48f).toInt() else 0
                 val bottom = maxOf(systemNav, imeNavMin) + theme.extraBottomPx
                 if (paddingBottom != bottom) setPadding(0, 0, 0, bottom)
@@ -258,10 +266,10 @@ class FrogKeyboardService :
         if (reopenPanel != Strip.ActivePanel.NONE) {
             keys?.post {
                 when (reopenPanel) {
-                    Strip.ActivePanel.CLIPBOARD -> openClipPanel()
-                    Strip.ActivePanel.LANGUAGE -> openQuickPanel(QuickPanel.Mode.LANGUAGE)
-                    Strip.ActivePanel.APPEARANCE -> openQuickPanel(QuickPanel.Mode.APPEARANCE)
-                    Strip.ActivePanel.EMOJI -> openEmoji()
+                    Strip.ActivePanel.CLIPBOARD -> openClipPanel(animate = false)
+                    Strip.ActivePanel.LANGUAGE -> openQuickPanel(QuickPanel.Mode.LANGUAGE, animate = false)
+                    Strip.ActivePanel.APPEARANCE -> openQuickPanel(QuickPanel.Mode.APPEARANCE, animate = false)
+                    Strip.ActivePanel.EMOJI -> openEmoji(animate = false)
                     Strip.ActivePanel.NONE -> Unit
                 }
             }
@@ -308,6 +316,12 @@ class FrogKeyboardService :
         composing.clear()
         lastCommittedWord = null
         correction = null
+        doubleSpaceUndo = false
+        shiftHeld = false
+        swipeDeleteAnchorEnd = -1
+        swipeDeleteBeforeText = ""
+        swipeDeleteSpan = 0
+        pendingRecomposeAfterDelete = false
         autoSpace = false
 
         keyLayout = prefs.keyLayout
@@ -324,7 +338,7 @@ class FrogKeyboardService :
             else -> EnterLook.NEWLINE
         }
         applyKeyboardConfig(layoutName = "letters", enterLook = enterLook, shift = ShiftState.OFF)
-        closePanel()
+        closePanel(animate = false)
         updateAutoShift()
         applySystemBarsAppearance()
         refreshStrip()
@@ -333,12 +347,14 @@ class FrogKeyboardService :
     private fun applyKeyboardConfig(layoutName: String, enterLook: EnterLook, shift: ShiftState) {
         keys?.apply {
             this.locale = primaryLanguage.locale
+            this.vibrateEnabled = prefs.vibrate
             layout = when (field) {
                 FieldKind.NUMBER -> Layouts.numbers(phone = false)
                 FieldKind.PHONE -> Layouts.numbers(phone = true)
                 else -> when (layoutName) {
                     "symbols" -> Layouts.symbols(field, showLanguageKey)
                     "more" -> Layouts.moreSymbols(field, showLanguageKey)
+                    "numbers" -> Layouts.numbers(phone = false, allowReturnToLetters = true)
                     else -> Layouts.letters(field, prefs.numberRow, keyLayout, suggestionLanguages, showLanguageKey)
                 }
             }
@@ -353,6 +369,7 @@ class FrogKeyboardService :
         showAutofill(emptyList())
         composing.clear()
         lastCommittedWord = null
+        shiftHeld = false
         saveLearned(force = true)
         super.onFinishInputView(finishingInput)
     }
@@ -363,13 +380,19 @@ class FrogKeyboardService :
         selEnd = newSelEnd
         val movedAway = composing.isNotEmpty() && (newSelStart != newSelEnd || candidatesEnd != newSelEnd || candidatesStart < 0)
         if (movedAway) {
-            // The user tapped elsewhere in the text: keep the word as typed.
             currentInputConnection?.finishComposingText()
             composing.clear()
             lastCommittedWord = null
             correction = null
+            doubleSpaceUndo = false
             autoSpace = false
             refreshStrip()
+        } else if (newSelStart != oldSelStart || newSelEnd != oldSelEnd) {
+            doubleSpaceUndo = false
+        }
+        if (pendingRecomposeAfterDelete) {
+            pendingRecomposeAfterDelete = false
+            tryRecomposeWordBeforeCursor()
         }
         if (composing.isEmpty()) updateAutoShift()
     }
@@ -378,20 +401,40 @@ class FrogKeyboardService :
 
     // region keys
 
-    override fun onKeyFeedback() {
-        if (prefs.vibrate) keys?.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-        if (prefs.sound) getSystemService(AudioManager::class.java)?.playSoundEffect(AudioManager.FX_KEYPRESS_STANDARD, -1f)
+    override fun onKeyFeedback(kind: KeyFeedback) {
+        if (prefs.vibrate) {
+            val haptic = if (Build.VERSION.SDK_INT >= 27) HapticFeedbackConstants.KEYBOARD_PRESS else HapticFeedbackConstants.KEYBOARD_TAP
+            keys?.performHapticFeedback(haptic)
+        }
+        if (prefs.sound) {
+            val fx = when (kind) {
+                KeyFeedback.DELETE -> AudioManager.FX_KEYPRESS_DELETE
+                KeyFeedback.SPACE -> AudioManager.FX_KEYPRESS_SPACEBAR
+                KeyFeedback.ENTER -> AudioManager.FX_KEYPRESS_RETURN
+                KeyFeedback.STANDARD -> AudioManager.FX_KEYPRESS_STANDARD
+            }
+            audioManager?.playSoundEffect(fx, -1f)
+        }
+    }
+
+    override fun onKeyFeedback() = onKeyFeedback(KeyFeedback.STANDARD)
+
+    override fun onKeyReleaseFeedback() {
+        if (prefs.vibrate && Build.VERSION.SDK_INT >= 27) {
+            keys?.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_RELEASE)
+        }
     }
 
     override fun onText(text: String) {
         val ic = currentInputConnection ?: return
         strip?.toolbarForced = false
+        // Dismiss the paste chip once typing begins, just like Gboard.
+        recent = null
         correction = null
+        doubleSpaceUndo = false
         val isWord = text.length == 1 && TextRules.isWordChar(text[0]) && field != FieldKind.NUMBER && field != FieldKind.PHONE
         if (isWord && !suggestionsOff && field != FieldKind.PASSWORD) {
-            if (composing.isEmpty()) {
-                autoSpace = false
-            }
+            if (composing.isEmpty()) autoSpace = false
             lastCommittedWord = null
             composing.append(text)
             ic.setComposingText(composing, 1)
@@ -410,15 +453,17 @@ class FrogKeyboardService :
             ic.endBatchEdit()
             lastCommittedWord = null
         }
-        if (keys?.shift == ShiftState.ON) keys?.shift = ShiftState.OFF
-        // ". " and friends start a sentence.
+        // Keep Shift ON while physically held (chorded typing); drop after 1 letter on tap.
+        if (!shiftHeld && keys?.shift == ShiftState.ON) keys?.shift = ShiftState.OFF
         if (!isWord) updateAutoShift()
         refreshStrip()
     }
 
     override fun onSpace() {
         val ic = currentInputConnection ?: return
+        strip?.toolbarForced = false
         correction = null
+        doubleSpaceUndo = false
         val now = SystemClock.elapsedRealtime()
         ic.beginBatchEdit()
         if (composing.isNotEmpty()) {
@@ -428,6 +473,7 @@ class FrogKeyboardService :
             if (prefs.doubleSpacePeriod && !suggestionsOff && now - lastSpaceAt < DOUBLE_SPACE_MS && TextRules.doubleSpaceMakesPeriod(before)) {
                 ic.deleteSurroundingText(1, 0)
                 ic.commitText(". ", 1)
+                doubleSpaceUndo = true
                 lastCommittedWord = null
             } else {
                 val w = TextRules.wordBefore(before)
@@ -438,7 +484,12 @@ class FrogKeyboardService :
         ic.endBatchEdit()
         autoSpace = false
         lastSpaceAt = now
-        if (keys?.shift == ShiftState.ON) keys?.shift = ShiftState.OFF
+        // Gboard rule: Space on symbols or more-symbols auto-returns to letters.
+        val k = keys
+        if (k != null && (k.layout.name == "symbols" || k.layout.name == "more")) {
+            k.layout = Layouts.letters(field, prefs.numberRow, keyLayout, suggestionLanguages, showLanguageKey)
+        }
+        if (!shiftHeld && k?.shift == ShiftState.ON) k.shift = ShiftState.OFF
         updateAutoShift()
         refreshStrip()
     }
@@ -469,8 +520,26 @@ class FrogKeyboardService :
 
     override fun onDelete(repeat: Int) {
         val ic = currentInputConnection ?: return
+        strip?.toolbarForced = false
         autoSpace = false
         lastCommittedWord = null
+
+        // Backspace right after a double-space period restores the space cleanly (Gboard behavior).
+        if (repeat == 0 && doubleSpaceUndo) {
+            doubleSpaceUndo = false
+            lastSpaceAt = 0L
+            if (ic.getTextBeforeCursor(2, 0)?.toString() == ". ") {
+                ic.beginBatchEdit()
+                ic.deleteSurroundingText(2, 0)
+                ic.commitText(" ", 1)
+                ic.endBatchEdit()
+                updateAutoShift()
+                refreshStrip()
+                return
+            }
+        }
+        doubleSpaceUndo = false
+
         // Delete right after an autocorrection brings back what you typed, and remembers it.
         val undo = correction
         correction = null
@@ -510,35 +579,80 @@ class FrogKeyboardService :
             val count = (before.length - trimmed.length) + word.length
             if (count > 0) ic.deleteSurroundingText(count, 0) else ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
         } else {
-            sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+            // Synchronous code-point deletion keeps cursor/selection in sync (avoids async KEYCODE_DEL race).
+            if (!ic.deleteSurroundingTextInCodePoints(1, 0)) {
+                sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+            }
         }
         updateAutoShift()
         refreshStrip()
     }
 
-    override fun onDeleteWord() {
+    /** Gboard-style non-destructive swipe-delete: highlights N words while dragging left/right. */
+    override fun onDeleteSwipeUpdate(wordCount: Int) {
         val ic = currentInputConnection ?: return
-        autoSpace = false
-        lastCommittedWord = null
-        correction = null
-        if (composing.isNotEmpty()) {
-            composing.clear()
-            ic.setComposingText("", 1)
-            updateAutoShift()
-            refreshStrip()
-            return
+        if (swipeDeleteAnchorEnd < 0) {
+            if (composing.isNotEmpty()) {
+                ic.finishComposingText()
+                composing.clear()
+            }
+            swipeDeleteAnchorEnd = selEnd.coerceAtLeast(selStart)
+            swipeDeleteBeforeText = ic.getTextBeforeCursor(160, 0)?.toString().orEmpty()
+            swipeDeleteSpan = 0
         }
-        val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
-        val trimmed = before.trimEnd()
-        val word = TextRules.wordBefore(trimmed).ifEmpty { trimmed.takeLast(1) }
-        val count = (before.length - trimmed.length) + word.length
-        if (count > 0) ic.deleteSurroundingText(count, 0)
+        val span = spanForWordsFromEnd(swipeDeleteBeforeText, wordCount)
+        swipeDeleteSpan = span
+        if (swipeDeleteAnchorEnd >= 0) {
+            val start = (swipeDeleteAnchorEnd - span).coerceAtLeast(0)
+            ic.setSelection(start, swipeDeleteAnchorEnd)
+        }
+    }
+
+    override fun onDeleteSwipeCommit(commit: Boolean) {
+        val ic = currentInputConnection
+        val anchor = swipeDeleteAnchorEnd
+        val span = swipeDeleteSpan
+        swipeDeleteAnchorEnd = -1
+        swipeDeleteBeforeText = ""
+        swipeDeleteSpan = 0
+        if (ic == null) return
+        if (commit && span > 0) {
+            if (anchor >= 0) {
+                ic.commitText("", 1)
+            } else {
+                ic.deleteSurroundingText(span, 0)
+            }
+            lastCommittedWord = null
+            autoSpace = false
+            correction = null
+        } else if (anchor >= 0) {
+            ic.setSelection(anchor, anchor)
+        }
         updateAutoShift()
         refreshStrip()
+    }
+
+    private fun spanForWordsFromEnd(text: String, wordCount: Int): Int {
+        if (wordCount <= 0 || text.isEmpty()) return 0
+        var i = text.length
+        var found = 0
+        while (i > 0 && found < wordCount) {
+            while (i > 0 && text[i - 1].isWhitespace()) i--
+            if (i == 0) break
+            val startOfNonSpace = i
+            while (i > 0 && !text[i - 1].isWhitespace()) i--
+            if (i < startOfNonSpace) found++
+        }
+        return text.length - i
     }
 
     override fun onDeleteRelease() {
-        // Backspacing into the end of a word picks it up again, so suggestions and corrections apply to it.
+        // Defer recomposing until onUpdateSelection confirms the post-delete cursor position, preventing +1 offset bugs.
+        if (suggestionsOff || composing.isNotEmpty()) return
+        pendingRecomposeAfterDelete = true
+    }
+
+    private fun tryRecomposeWordBeforeCursor() {
         if (suggestionsOff || composing.isNotEmpty() || selStart != selEnd || selStart <= 0) return
         val ic = currentInputConnection ?: return
         val after = ic.getTextAfterCursor(1, 0)
@@ -554,7 +668,9 @@ class FrogKeyboardService :
 
     override fun onEnter() {
         val ic = currentInputConnection ?: return
+        strip?.toolbarForced = false
         correction = null
+        doubleSpaceUndo = false
         autoSpace = false
         lastCommittedWord = null
         if (composing.isNotEmpty()) finishWord(autocorrect = true, separator = "")
@@ -563,6 +679,11 @@ class FrogKeyboardService :
             sendKeyChar('\n')
         } else {
             ic.performEditorAction(enterAction)
+        }
+        // Return to letters on Enter from symbols/more.
+        val k = keys
+        if (k != null && (k.layout.name == "symbols" || k.layout.name == "more")) {
+            k.layout = Layouts.letters(field, prefs.numberRow, keyLayout, suggestionLanguages, showLanguageKey)
         }
         updateAutoShift()
         refreshStrip()
@@ -573,7 +694,29 @@ class FrogKeyboardService :
     }
 
     override fun onShiftDoubleTap() {
+        shiftHeld = false
         keys?.shift = ShiftState.LOCKED
+    }
+
+    override fun onShiftHoldStart() {
+        val k = keys ?: return
+        shiftHeld = true
+        k.shift = if (k.shift == ShiftState.OFF) ShiftState.ON else ShiftState.OFF
+    }
+
+    override fun onShiftHoldEnd(typedWhileHeld: Boolean) {
+        shiftHeld = false
+        if (typedWhileHeld && keys?.shift == ShiftState.ON) {
+            keys?.shift = ShiftState.OFF
+        }
+    }
+
+    override fun onSymbolChordEnd() {
+        val k = keys ?: return
+        if (k.layout.name == "symbols" || k.layout.name == "more") {
+            k.layout = Layouts.letters(field, prefs.numberRow, keyLayout, suggestionLanguages, showLanguageKey)
+            updateAutoShift()
+        }
     }
 
     override fun onSwitch(type: KeyType) {
@@ -586,10 +729,11 @@ class FrogKeyboardService :
             cyclePrimaryLanguage()
             return
         }
-        k.layout = when (type) {
-            KeyType.TO_SYMBOLS -> Layouts.symbols(field, showLanguageKey)
-            KeyType.TO_MORE_SYMBOLS -> Layouts.moreSymbols(field, showLanguageKey)
-            else -> Layouts.letters(field, prefs.numberRow, keyLayout, suggestionLanguages, showLanguageKey)
+        when (type) {
+            KeyType.TO_SYMBOLS -> k.setLayoutPreservingTouches(Layouts.symbols(field, showLanguageKey))
+            KeyType.TO_MORE_SYMBOLS -> k.layout = Layouts.moreSymbols(field, showLanguageKey)
+            KeyType.TO_NUMBERS -> k.layout = Layouts.numbers(phone = false, allowReturnToLetters = true)
+            else -> k.layout = Layouts.letters(field, prefs.numberRow, keyLayout, suggestionLanguages, showLanguageKey)
         }
         if (type == KeyType.TO_LETTERS) updateAutoShift()
     }
@@ -635,7 +779,23 @@ class FrogKeyboardService :
         }
         lastCommittedWord = null
         correction = null
+        doubleSpaceUndo = false
         autoSpace = false
+        if (selStart >= 0 && selEnd >= 0) {
+            val clamped = if (delta > 0) {
+                val avail = ic.getTextAfterCursor(delta, 0)?.length ?: 0
+                minOf(delta, avail)
+            } else {
+                maxOf(delta, -selEnd)
+            }
+            if (clamped == 0) return
+            val target = (selEnd + clamped).coerceAtLeast(0)
+            if (ic.setSelection(target, target)) {
+                selStart = target
+                selEnd = target
+                return
+            }
+        }
         val code = if (delta < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
         repeat(kotlin.math.abs(delta)) { sendDownUpKeyEvents(code) }
     }
@@ -644,7 +804,7 @@ class FrogKeyboardService :
 
     private fun updateAutoShift() {
         val k = keys ?: return
-        if (k.shift == ShiftState.LOCKED || k.layout.name != "letters") return
+        if (shiftHeld || k.shift == ShiftState.LOCKED || k.layout.name != "letters") return
         val ic = currentInputConnection ?: return
         val caps = prefs.autoCapitalize && field == FieldKind.TEXT && composing.isEmpty() &&
             selStart == selEnd && ic.getCursorCapsMode(currentInputEditorInfo?.inputType ?: 0) != 0
@@ -691,16 +851,16 @@ class FrogKeyboardService :
         ic.commitText("$word ", 1)
         ic.endBatchEdit()
         if (wasComposing && index == 0) {
-            // Picking what you typed means "this is a word": autocorrect leaves it alone from now on.
             repeat(2) { learn(typed) }
         } else {
             learn(word)
         }
         lastCommittedWord = word
         correction = null
+        doubleSpaceUndo = false
         autoSpace = true
         lastSpaceAt = 0
-        if (keys?.shift == ShiftState.ON) keys?.shift = ShiftState.OFF
+        if (!shiftHeld && keys?.shift == ShiftState.ON) keys?.shift = ShiftState.OFF
         updateAutoShift()
         refreshStrip()
     }
@@ -768,7 +928,7 @@ class FrogKeyboardService :
         s.linkTone = when {
             !status.paired || !prefs.sendCopies -> Strip.Tone.OFF
             status.link == Link.WIFI || status.link == Link.BLUETOOTH -> Strip.Tone.GOOD
-            else -> Strip.Tone.WAITING
+            else -> Strip.Tone.OFF
         }
     }
 
@@ -800,13 +960,14 @@ class FrogKeyboardService :
     override fun onSettings() = openApp(settings = true)
 
     override fun onBackFromPanel() {
-        closePanel()
+        closePanel(animate = true)
         updateAutoShift()
         refreshStrip()
     }
 
     override fun onMenuButton() {
-        if (strip?.activePanel == Strip.ActivePanel.APPEARANCE) onBackFromPanel() else openQuickPanel(QuickPanel.Mode.APPEARANCE)
+        // Idle 4-square menu opens Languages & Layout (distinct from the Palette button).
+        if (strip?.activePanel == Strip.ActivePanel.LANGUAGE) onBackFromPanel() else openQuickPanel(QuickPanel.Mode.LANGUAGE)
     }
 
     override fun onClipboardButton() {
@@ -825,7 +986,19 @@ class FrogKeyboardService :
         if (strip?.activePanel == Strip.ActivePanel.APPEARANCE) onBackFromPanel() else openQuickPanel(QuickPanel.Mode.APPEARANCE)
     }
 
-    private fun openClipPanel() {
+    private fun showPanelAnimated(target: View, animate: Boolean) {
+        if (animate) {
+            target.alpha = 0f
+            target.visibility = View.VISIBLE
+            target.animate().alpha(1f).setDuration(110L).start()
+        } else {
+            target.animate().cancel()
+            target.alpha = 1f
+            target.visibility = View.VISIBLE
+        }
+    }
+
+    private fun openClipPanel(animate: Boolean = true) {
         val k = keys ?: return
         val p = clipPanel ?: return
         hideSubPanels()
@@ -835,13 +1008,13 @@ class FrogKeyboardService :
         }
         p.fixedHeight = k.height
         refreshClipPanel(resetManage = true)
-        p.visibility = View.VISIBLE
         k.visibility = View.INVISIBLE
+        showPanelAnimated(p, animate)
         strip?.activePanel = Strip.ActivePanel.CLIPBOARD
         refreshStrip()
     }
 
-    private fun openQuickPanel(mode: QuickPanel.Mode) {
+    private fun openQuickPanel(mode: QuickPanel.Mode, animate: Boolean = true) {
         val k = keys ?: return
         val q = quickPanel ?: return
         hideSubPanels()
@@ -860,8 +1033,8 @@ class FrogKeyboardService :
                 prefs.autocorrect,
             )
         }
-        q.visibility = View.VISIBLE
         k.visibility = View.INVISIBLE
+        showPanelAnimated(q, animate)
         strip?.activePanel = if (mode == QuickPanel.Mode.LANGUAGE) Strip.ActivePanel.LANGUAGE else Strip.ActivePanel.APPEARANCE
         refreshStrip()
     }
@@ -968,27 +1141,38 @@ class FrogKeyboardService :
     override fun onCloseClipPanel() = onBackFromPanel()
 
     private fun hideSubPanels() {
-        clipPanel?.visibility = View.GONE
-        quickPanel?.visibility = View.GONE
-        emoji?.visibility = View.GONE
+        clipPanel?.apply { animate().cancel(); visibility = View.GONE }
+        quickPanel?.apply { animate().cancel(); visibility = View.GONE }
+        emoji?.apply { animate().cancel(); visibility = View.GONE }
     }
 
-    private fun closePanel() {
+    private fun closePanel(animate: Boolean = true) {
         hideSubPanels()
-        keys?.visibility = View.VISIBLE
+        val k = keys
+        if (k != null) {
+            if (animate && k.visibility != View.VISIBLE) {
+                k.alpha = 0f
+                k.visibility = View.VISIBLE
+                k.animate().alpha(1f).setDuration(100L).start()
+            } else {
+                k.animate().cancel()
+                k.alpha = 1f
+                k.visibility = View.VISIBLE
+            }
+        }
         strip?.activePanel = Strip.ActivePanel.NONE
         strip?.toolbarForced = false
     }
 
-    private fun openEmoji() {
+    private fun openEmoji(animate: Boolean = true) {
         val k = keys ?: return
         val e = emoji ?: return
         hideSubPanels()
         if (composing.isNotEmpty()) finishWord(autocorrect = true, separator = "")
         e.fixedHeight = k.height
         e.open()
-        e.visibility = View.VISIBLE
         k.visibility = View.INVISIBLE
+        showPanelAnimated(e, animate)
         strip?.activePanel = Strip.ActivePanel.EMOJI
         refreshStrip()
     }
@@ -996,6 +1180,7 @@ class FrogKeyboardService :
     override fun onEmoji(emoji: String) {
         val ic = currentInputConnection ?: return
         correction = null
+        doubleSpaceUndo = false
         autoSpace = false
         lastCommittedWord = null
         ic.commitText(emoji, 1)

@@ -129,17 +129,30 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
             setMeasuredDimension(w, total)
         }
 
+        private val clipRect = android.graphics.Rect()
+
         override fun onDraw(canvas: Canvas) {
+            canvas.getClipBounds(clipRect)
             val fm = emojiPaint.fontMetrics
             val hm = headerPaint.fontMetrics
             sections.forEachIndexed { si, s ->
                 val top = tops[si].toFloat()
-                canvas.drawText(s.title, theme.dp(12f), top + header / 2 - (hm.ascent + hm.descent) / 2 + theme.dp(3f), headerPaint)
-                s.emojis.forEachIndexed { i, e ->
-                    val cx = theme.dp(4f) + (i % columns + 0.5f) * cellWidth
-                    val cy = top + header + (i / columns + 0.5f) * cell
-                    if (pressed == si to i) canvas.drawCircle(cx, cy, cell * 0.44f, pressPaint)
-                    canvas.drawText(e, cx, cy - (fm.ascent + fm.descent) / 2, emojiPaint)
+                val bottom = top + header + ((s.emojis.size + columns - 1) / columns) * cell
+                if (bottom < clipRect.top || top > clipRect.bottom) return@forEachIndexed
+                if (top + header >= clipRect.top && top <= clipRect.bottom) {
+                    canvas.drawText(s.title, theme.dp(12f), top + header / 2 - (hm.ascent + hm.descent) / 2 + theme.dp(3f), headerPaint)
+                }
+                val firstRow = (((clipRect.top - top - header) / cell).toInt()).coerceAtLeast(0)
+                val lastRow = (((clipRect.bottom - top - header) / cell).toInt()).coerceAtMost((s.emojis.size - 1) / columns)
+                for (row in firstRow..lastRow) {
+                    val startIdx = row * columns
+                    val endIdx = minOf(s.emojis.size - 1, startIdx + columns - 1)
+                    val cy = top + header + (row + 0.5f) * cell
+                    for (i in startIdx..endIdx) {
+                        val cx = theme.dp(4f) + (i % columns + 0.5f) * cellWidth
+                        if (pressed == si to i) canvas.drawCircle(cx, cy, cell * 0.44f, pressPaint)
+                        canvas.drawText(s.emojis[i], cx, cy - (fm.ascent + fm.descent) / 2, emojiPaint)
+                    }
                 }
             }
         }
@@ -159,7 +172,6 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
                     downX = event.x
                     downY = event.y
                     pressed = hit(event.x, event.y)
-                    if (pressed != null) listener.onKeyFeedback()
                     invalidate()
                 }
                 MotionEvent.ACTION_MOVE -> if (pressed != null && (abs(event.x - downX) > slop || abs(event.y - downY) > slop)) {
@@ -167,7 +179,10 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
                     invalidate()
                 }
                 MotionEvent.ACTION_UP -> {
-                    pressed?.let { (si, i) -> picked(sections[si].emojis[i]) }
+                    pressed?.let { (si, i) ->
+                        listener.onKeyFeedback()
+                        picked(sections[si].emojis[i])
+                    }
                     pressed = null
                     invalidate()
                 }
@@ -210,17 +225,16 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
 
         override fun onDraw(canvas: Canvas) {
             canvas.drawColor(theme.background)
-            paint.color = theme.separator
-            canvas.drawRect(0f, 0f, width.toFloat(), 1f, paint)
             val cy = height / 2f
-            // ABC
-            paint.color = if (pressedArea == -1) theme.pressedKey else theme.specialKey
-            canvas.drawRoundRect(RectF(theme.dp(6f), theme.dp(7f), side - theme.dp(4f), height - theme.dp(7f)), theme.radius, theme.radius, paint)
-            text.color = theme.ink
-            text.textSize = theme.sp(13f)
-            text.typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            // ABC full pill matching Gboard's bottom bar.
+            val abcRect = RectF(theme.dp(6f), theme.dp(7f), side - theme.dp(4f), height - theme.dp(7f))
+            paint.color = if (pressedArea == -1) theme.pressedSpecialKey else theme.specialKey
+            canvas.drawRoundRect(abcRect, abcRect.height() / 2f, abcRect.height() / 2f, paint)
+            text.color = theme.onSpecialKey
+            text.textSize = theme.sp(14f)
+            text.typeface = theme.keyMediumFace
             val fm = text.fontMetrics
-            canvas.drawText("ABC", side / 2 + theme.dp(1f), cy - (fm.ascent + fm.descent) / 2, text)
+            canvas.drawText("ABC", abcRect.centerX(), cy - (fm.ascent + fm.descent) / 2, text)
             // Categories: the current one full strength on a soft fill, the rest faded.
             val w = slotWidth()
             text.typeface = android.graphics.Typeface.DEFAULT

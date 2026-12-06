@@ -163,9 +163,9 @@ class WordPredictor(
         spellerCheck?.takeIf { it.word == typed && !it.inDictionary }?.suggestions.orEmpty()
             .forEachIndexed { i, s -> offer(s, 90 + i * 60) }
 
-        // 5. Offline fuzzy typo correction (when not an exact dictionary word).
+        // 5. Offline fuzzy typo correction (also backfills slot 3 when fewer than 2 candidates exist).
         var fuzzyFix: String? = null
-        if (!inAnyDict && typed.length >= 2 && typed.none { it.isDigit() }) {
+        if (typed.length >= 2 && typed.none { it.isDigit() }) {
             val typedFoldedLen = fold(typed).length
             var bestFuzzyScore = Int.MAX_VALUE
             activeDicts.forEachIndexed { langIdx, dict ->
@@ -175,9 +175,10 @@ class WordPredictor(
                     // Never truncate a live prefix like "tom" (for "tomorrow") into a shorter word like "to".
                     if (isShorter && (hasPrefixCompletion || typedFoldedLen < 4)) continue
                     val lengthPenalty = if (isShorter) 60 else 0
-                    val sc = (if (dist == 1) 70 else 280) + lengthPenalty + langPenalty + e.rank / 10
+                    val base = if (inAnyDict) 260 else if (dist == 1) 70 else 280
+                    val sc = base + lengthPenalty + langPenalty + e.rank / 10
                     offer(e.word, sc)
-                    val canAuto = dist == 1 && (!isShorter || typedFoldedLen >= 4) && !hasPrefixCompletion
+                    val canAuto = !inAnyDict && dist == 1 && (!isShorter || typedFoldedLen >= 4) && !hasPrefixCompletion
                     if (canAuto && sc < bestFuzzyScore && learnedCount < 2) {
                         bestFuzzyScore = sc
                         fuzzyFix = applyCase(e.word, typed, locale)
@@ -186,7 +187,13 @@ class WordPredictor(
             }
         }
 
-        val top = scored.entries.sortedBy { it.value }.mapNotNull { canonical[it.key] }.take(2)
+        // Backfill capitalized form (e.g. "tom" -> "Tom") when still short of 2 suggestions, like Gboard.
+        val topList = scored.entries.sortedBy { it.value }.mapNotNull { canonical[it.key] }.take(2).toMutableList()
+        if (topList.size < 2 && typed.length >= 2 && typed.first().isLowerCase()) {
+            val titled = typed.replaceFirstChar { it.titlecase(locale) }
+            if (titled != typed && titled !in topList) topList.add(titled)
+        }
+        val top = topList.take(2)
         val auto = when {
             inAnyDict || learnedCount >= 2 || typed.length < 2 || typed.any { it.isDigit() } -> null
             umlautFix != null -> umlautFix

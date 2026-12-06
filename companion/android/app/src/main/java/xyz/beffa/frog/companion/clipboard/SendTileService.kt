@@ -22,7 +22,8 @@ class SendTileService : TileService() {
                 Link.WIFI -> "Wi-Fi"
                 Link.BLUETOOTH -> "Bluetooth"
                 Link.SEARCHING -> "Connecting"
-                Link.OFFLINE -> if (status.paired) "Offline" else "Not paired"
+                Link.OFFLINE -> if (status.paired) "Not nearby" else "Not paired"
+                Link.PAUSED -> "Paused"
             }
         }
         tile.updateTile()

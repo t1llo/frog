@@ -37,12 +37,14 @@ class Notifications(private val context: Context) {
             Link.WIFI -> "Connected over Wi-Fi"
             Link.BLUETOOTH -> "Connected over Bluetooth"
             Link.SEARCHING -> "Looking for $mac"
-            Link.OFFLINE -> "Offline"
+            Link.OFFLINE -> "Not connected"
+            Link.PAUSED -> "Paused"
         }
         val text = when (status.link) {
             Link.WIFI, Link.BLUETOOTH -> mac
             Link.SEARCHING -> "Same Wi-Fi or Bluetooth nearby"
-            Link.OFFLINE -> "$mac isn't reachable. Frog Companion keeps trying."
+            Link.OFFLINE -> "Connects automatically when $mac is nearby"
+            Link.PAUSED -> "Tap Resume when you're back at $mac"
         }
         val open = PendingIntent.getActivity(
             context, 0,
@@ -54,7 +56,7 @@ class Notifications(private val context: Context) {
             SendClipboardActivity.intent(context),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        return NotificationCompat.Builder(context, CHANNEL_STATUS)
+        val builder = NotificationCompat.Builder(context, CHANNEL_STATUS)
             .setSmallIcon(R.drawable.ic_stat_frog)
             .setContentTitle(title)
             .setContentText(text)
@@ -65,9 +67,30 @@ class Notifications(private val context: Context) {
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .addAction(R.drawable.ic_send, "Send clipboard", send)
-            .build()
+
+        when (status.link) {
+            Link.WIFI, Link.BLUETOOTH -> {
+                builder.addAction(R.drawable.ic_send, "Send clipboard", send)
+                builder.addAction(0, "Pause", serviceAction(CompanionService.ACTION_PAUSE, 2))
+            }
+            Link.PAUSED -> {
+                builder.addAction(0, "Resume", serviceAction(CompanionService.ACTION_RESUME, 3))
+            }
+            Link.OFFLINE, Link.SEARCHING -> {
+                builder.addAction(0, "Reconnect", serviceAction(CompanionService.ACTION_RECONNECT, 4))
+                builder.addAction(0, "Pause", serviceAction(CompanionService.ACTION_PAUSE, 2))
+            }
+        }
+        return builder.build()
     }
+
+    private fun serviceAction(action: String, code: Int): PendingIntent =
+        PendingIntent.getService(
+            context,
+            code,
+            Intent(context, CompanionService::class.java).setAction(action),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
 
     fun update(status: CompanionStatus) {
         if (canPost()) manager.notify(ID_STATUS, status(status))

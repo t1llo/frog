@@ -36,7 +36,11 @@ class CompanionService : LifecycleService() {
             stopSelf()
             return START_NOT_STICKY
         }
-        controller.start()
+        when (intent?.action) {
+            ACTION_PAUSE -> controller.setPaused(true)
+            ACTION_RESUME, ACTION_RECONNECT -> controller.reconnectNow()
+            else -> controller.start()
+        }
         return START_STICKY
     }
 
@@ -46,6 +50,10 @@ class CompanionService : LifecycleService() {
     }
 
     companion object {
+        const val ACTION_PAUSE = "xyz.beffa.frog.companion.action.PAUSE"
+        const val ACTION_RESUME = "xyz.beffa.frog.companion.action.RESUME"
+        const val ACTION_RECONNECT = "xyz.beffa.frog.companion.action.RECONNECT"
+
         fun start(context: Context) {
             if (CompanionApp.controller(context).store.pairedMac() == null) return
             runCatching {

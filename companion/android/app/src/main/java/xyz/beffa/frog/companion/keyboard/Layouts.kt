@@ -235,7 +235,13 @@ object Layouts {
         return digits.map { Key.char(it.toString(), width = w) }
     }
 
-    private fun bottomRow(field: FieldKind, toOther: Key, totalUnits: Float = 10f, showLanguageKey: Boolean = false): List<Key> {
+    private fun bottomRow(
+        field: FieldKind,
+        toOther: Key,
+        totalUnits: Float = 10f,
+        showLanguageKey: Boolean = false,
+        numpadToggle: Boolean = false,
+    ): List<Key> {
         val left = when (field) {
             FieldKind.EMAIL -> Key.char("@", more = ",")
             FieldKind.URL -> Key.char("/", more = ", :")
@@ -245,18 +251,20 @@ object Layouts {
             FieldKind.EMAIL, FieldKind.URL -> Key.char(".", more = ".com .org .net - _")
             else -> Key.char(".", more = "! ? , ' \" - : ; …")
         }
-        // Passwords get no emoji key: the space bar takes its room.
-        val hasEmoji = field != FieldKind.PASSWORD
+        // Passwords get no emoji key (except symbols layout which shows the 12/34 numpad key).
+        val hasCenterAction = numpadToggle || field != FieldKind.PASSWORD
         val fixed = toOther.width + left.width +
             (if (showLanguageKey) 1f else 0f) +
-            (if (hasEmoji) 1f else 0f) +
+            (if (hasCenterAction) 1f else 0f) +
             period.width + 1.5f
         val spaceWidth = totalUnits - fixed
         return buildList {
             add(toOther)
             add(left)
             if (showLanguageKey) add(Key(KeyType.LANGUAGE))
-            if (hasEmoji) add(Key(KeyType.EMOJI))
+            if (hasCenterAction) {
+                add(if (numpadToggle) Key(KeyType.TO_NUMBERS, "1234") else Key(KeyType.EMOJI))
+            }
             add(Key(KeyType.SPACE, width = spaceWidth))
             add(period)
             add(Key(KeyType.ENTER, width = 1.5f))
@@ -300,7 +308,7 @@ object Layouts {
                     Key.char(s, more = mapOf("*" to "★ †", "\"" to "“ ” „ « »", "'" to "‘ ’ ‚ ‹ ›", "!" to "¡", "?" to "¿")[s].orEmpty())
                 } +
                 Key(KeyType.DELETE, width = 1.5f),
-            bottomRow(field, Key(KeyType.TO_LETTERS, "ABC", 1.5f), showLanguageKey = showLanguageKey),
+            bottomRow(field, Key(KeyType.TO_LETTERS, "ABC", 1.5f), showLanguageKey = showLanguageKey, numpadToggle = true),
         ),
     )
 
@@ -311,19 +319,20 @@ object Layouts {
             "£ ¥ € ¢ ^ ° = { } \\".split(' ').map { Key.char(it) },
             listOf(Key(KeyType.TO_SYMBOLS, "?123", 1.5f)) + "% © ® ™ ✓ [ ]".split(' ').map { Key.char(it) } +
                 Key(KeyType.DELETE, width = 1.5f),
-            bottomRow(field, Key(KeyType.TO_LETTERS, "ABC", 1.5f), showLanguageKey = showLanguageKey),
+            bottomRow(field, Key(KeyType.TO_LETTERS, "ABC", 1.5f), showLanguageKey = showLanguageKey, numpadToggle = true),
         ),
     )
 
-    fun numbers(phone: Boolean): KeyboardLayout {
+    fun numbers(phone: Boolean, allowReturnToLetters: Boolean = false): KeyboardLayout {
         val side = if (phone) listOf("+", "*", "#") else listOf("-", ",", ".")
+        val bottomLeft = if (allowReturnToLetters && !phone) Key(KeyType.TO_LETTERS, "ABC") else Key.char(side[1])
         return KeyboardLayout(
             "numbers",
             listOf(
                 listOf(Key.char("1"), Key.char("2"), Key.char("3"), Key.char(side[0])),
                 listOf(Key.char("4"), Key.char("5"), Key.char("6"), Key(KeyType.SPACE)),
                 listOf(Key.char("7"), Key.char("8"), Key.char("9"), Key(KeyType.DELETE)),
-                listOf(Key.char(side[1]), Key.char("0"), Key.char(side[2]), Key(KeyType.ENTER)),
+                listOf(bottomLeft, Key.char("0"), Key.char(side[2]), Key(KeyType.ENTER)),
             ),
         )
     }

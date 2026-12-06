@@ -47,7 +47,7 @@ import xyz.beffa.frog.companion.transport.TcpPipe
 import xyz.beffa.frog.companion.transport.Transport
 import java.util.UUID
 
-enum class Link { OFFLINE, SEARCHING, WIFI, BLUETOOTH }
+enum class Link { OFFLINE, SEARCHING, WIFI, BLUETOOTH, PAUSED }
 
 data class MacSummary(val id: UUID, val name: String)
 
@@ -58,6 +58,36 @@ data class CompanionStatus(
     val macId: UUID? = null,
     val macs: List<MacSummary> = emptyList(),
 )
+
+/**
+ * Pure reconnect backoff policy so being away from your Mac stays completely quiet:
+ * - Only the first explicit attempt shows SEARCHING; silent background checks never flicker the UI/notification.
+ * - Backs off quickly up to 5–10 minutes and stops BLE polling off Wi-Fi until you return or tap Retry.
+ */
+object ReconnectPolicy {
+    fun showSearching(consecutiveFailures: Int): Boolean = consecutiveFailures == 0
+
+    fun shouldScanBle(consecutiveFailures: Int, onWifi: Boolean): Boolean =
+        consecutiveFailures == 0 || (onWifi && consecutiveFailures <= 2) || (!onWifi && consecutiveFailures == 1)
+
+    fun backoffMs(consecutiveFailures: Int, onWifi: Boolean): Long {
+        val step = consecutiveFailures.coerceAtLeast(1)
+        return if (onWifi) {
+            when (step) {
+                1 -> 15_000L
+                2 -> 45_000L
+                3 -> 120_000L
+                else -> 300_000L
+            }
+        } else {
+            when (step) {
+                1 -> 45_000L
+                2 -> 180_000L
+                else -> 600_000L
+            }
+        }
+    }
+}
 
 sealed interface SendResult {
     data object Sending : SendResult
@@ -71,8 +101,8 @@ sealed interface SendResult {
 
 /**
  * Owns the link to whichever paired Mac is in reach: supports pairing multiple Macs (e.g. a MacBook
- * and a Mac Mini), switching manually between them, and automatically connecting to whichever paired
- * Mac answers over Wi-Fi (direct TCP / NSD) or Bluetooth.
+ * and a Mac Mini), switching manually between them, quiet away-from-Mac standby (no reconnect spam),
+ * and automatic reconnection when you return to Wi-Fi or Bluetooth range.
  */
 class CompanionController(context: Context) : Session.Handler {
     private val app = context.applicationContext
@@ -88,16 +118,15 @@ class CompanionController(context: Context) : Session.Handler {
     val status: StateFlow<CompanionStatus> = _status.asStateFlow()
 
     private var loopJob: Job? = null
-    private val kick = Channel<Unit>(Channel.CONFLATED)
+    private val kick = Channel<Boolean>(Channel.CONFLATED) // true = explicit active wake, false = quiet wake
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    @Volatile
+    private var paused = false
 
     @Volatile
     private var session: Session? = null
 
-    /**
-     * When the user explicitly picks a Mac, try only that Mac for a short grace window so switching
-     * to a waking Mac doesn't immediately bounce back to another nearby Mac.
-     */
     @Volatile
     private var preferOnlyMacId: UUID? = null
 
@@ -138,14 +167,44 @@ class CompanionController(context: Context) : Session.Handler {
     // region lifecycle
 
     @Synchronized
-    fun start() {
+    fun start(explicit: Boolean = false) {
+        if (paused && !explicit) return
+        if (explicit) paused = false
         if (loopJob?.isActive == true) {
-            kick.trySend(Unit)
+            if (explicit) kick.trySend(true)
             return
         }
         if (store.pairedMacs().isEmpty()) return
         registerNetworkCallback()
         loopJob = scope.launch { connectionLoop() }
+    }
+
+    /** User-triggered immediate reconnect (unpauses and runs an active search right away). */
+    @Synchronized
+    fun reconnectNow() {
+        paused = false
+        if (store.pairedMacs().isEmpty()) return
+        if (loopJob?.isActive == true) {
+            kick.trySend(true)
+        } else {
+            registerNetworkCallback()
+            loopJob = scope.launch { connectionLoop() }
+        }
+    }
+
+    /** Pauses all background reconnects until the user taps Resume or Retry. */
+    @Synchronized
+    fun setPaused(pause: Boolean) {
+        paused = pause
+        if (pause) {
+            loopJob?.cancel()
+            loopJob = null
+            session?.close()
+            unregisterNetworkCallback()
+            _status.value = snapshotStatus(Link.PAUSED)
+        } else {
+            reconnectNow()
+        }
     }
 
     @Synchronized
@@ -154,23 +213,25 @@ class CompanionController(context: Context) : Session.Handler {
         loopJob = null
         session?.close()
         unregisterNetworkCallback()
-        _status.value = snapshotStatus(Link.OFFLINE)
+        _status.value = snapshotStatus(if (paused) Link.PAUSED else Link.OFFLINE)
     }
 
     /** Adds or updates a paired Mac (keeping any other paired Macs) and connects to it now. */
     fun pair(code: PairingCode) {
+        paused = false
         stop()
         store.savePairing(code)
         synchronized(receivedLock) { receivedIdsByMac.remove(code.macId) }
         preferOnlyMacId = code.macId
         preferOnlyUntilMs = System.currentTimeMillis() + MANUAL_PREFER_MS
         _status.value = snapshotStatus(Link.SEARCHING)
-        start()
+        start(explicit = true)
     }
 
     /** Switches the preferred Mac and reconnects to it. */
     fun selectMac(id: UUID) {
         if (!store.setActiveMac(id)) return
+        paused = false
         preferOnlyMacId = id
         preferOnlyUntilMs = System.currentTimeMillis() + MANUAL_PREFER_MS
         val current = session
@@ -182,7 +243,7 @@ class CompanionController(context: Context) : Session.Handler {
         }
         stop()
         _status.value = snapshotStatus(Link.SEARCHING)
-        start()
+        start(explicit = true)
     }
 
     /** Tells [macId] (or the active Mac, if connected) and forgets just that Mac. */
@@ -205,6 +266,7 @@ class CompanionController(context: Context) : Session.Handler {
 
         val remaining = store.pairedMacs()
         if (remaining.isEmpty()) {
+            paused = false
             stop()
             scope.launch { outboxLock.withLock { outbox.clear() } }
             history.clear()
@@ -213,8 +275,10 @@ class CompanionController(context: Context) : Session.Handler {
         } else {
             if (wasConnected || wasActive) {
                 stop()
-                _status.value = snapshotStatus(Link.SEARCHING)
-                start()
+                if (!paused) {
+                    _status.value = snapshotStatus(Link.SEARCHING)
+                    start(explicit = true)
+                }
             } else {
                 _status.value = snapshotStatus(_status.value.link)
             }
@@ -260,7 +324,8 @@ class CompanionController(context: Context) : Session.Handler {
             ),
         )
         outboxLock.withLock { outbox += Pending(id, item) }
-        start()
+        // Manual send wakes the link actively; automatic copies stay quiet when away from Mac.
+        if (!automatic) start(explicit = true) else if (!paused && current == null) kick.trySend(false)
         current?.let { s -> scope.launch { flush(s) } }
         return when {
             current == null -> SendResult.Queued
@@ -391,47 +456,63 @@ class CompanionController(context: Context) : Session.Handler {
     }
 
     private suspend fun connectionLoop() {
-        var backoff = MIN_BACKOFF
-        while (true) {
+        var failures = 0
+        while (!paused) {
             val candidates = candidateMacs()
             if (candidates.isEmpty()) return
-            if (_status.value.link != Link.WIFI && _status.value.link != Link.BLUETOOTH) setLink(Link.SEARCHING)
+            val onWifi = onLocalNetwork()
 
-            val tcpMatch = findTcpAny(candidates)
+            // Only show "Looking for..." on explicit/fresh attempts; quiet background probes stay OFFLINE.
+            if (ReconnectPolicy.showSearching(failures) && _status.value.link != Link.WIFI && _status.value.link != Link.BLUETOOTH) {
+                setLink(Link.SEARCHING)
+            }
+
+            val tcpMatch = if (onWifi) findTcpAny(candidates) else null
             val startedAt = System.currentTimeMillis()
             if (tcpMatch != null) {
+                failures = 0
                 runSession(tcpMatch.first, tcpMatch.second)
             } else {
-                val blePipe = connectBle()
+                val blePipe = if (ReconnectPolicy.shouldScanBle(failures, onWifi)) {
+                    connectBle(lowPower = failures > 0)
+                } else {
+                    null
+                }
                 if (blePipe != null) {
+                    failures = 0
                     val handover = runBleSession(blePipe, candidates)
                     if (handover != null) runSession(handover.first, handover.second)
                 } else {
+                    failures++
                     setLink(Link.OFFLINE)
-                    waitForAnyMac(candidates, backoff)
-                    backoff = (backoff * 2).coerceAtMost(MAX_BACKOFF)
+                    val explicitWake = waitForAnyMac(candidates, ReconnectPolicy.backoffMs(failures, onWifi))
+                    if (explicitWake) failures = 0
                     continue
                 }
             }
-            setLink(Link.SEARCHING)
+            if (paused) return
             if (System.currentTimeMillis() - startedAt < 10_000) {
-                waitForAnyMac(candidates, backoff)
-                backoff = (backoff * 2).coerceAtMost(MAX_BACKOFF)
+                failures++
+                setLink(Link.OFFLINE)
+                val explicitWake = waitForAnyMac(candidates, ReconnectPolicy.backoffMs(failures, onLocalNetwork()))
+                if (explicitWake) failures = 0
             } else {
-                backoff = MIN_BACKOFF
+                // Previously healthy session dropped: try one quick silent reconnect before settling to OFFLINE.
+                failures = 1
+                setLink(Link.OFFLINE)
             }
         }
     }
 
     /**
-     * Waits up to [ms] for a reason to try again: a kick (Wi-Fi came up, a clip to send, the app opened)
-     * or, on Wi-Fi, any paired Mac's Bonjour service appearing.
+     * Sleeps up to [ms] waiting for: an explicit wake (user tapped Retry / Wi-Fi came up), a quiet
+     * wake, or (on Wi-Fi) a paired Mac appearing on Bonjour. Returns true if woken explicitly.
      */
-    private suspend fun waitForAnyMac(candidates: List<PairedMac>, ms: Long) = coroutineScope {
+    private suspend fun waitForAnyMac(candidates: List<PairedMac>, ms: Long): Boolean = coroutineScope {
         val appeared = Channel<Unit>(Channel.CONFLATED)
         val watcher = if (onLocalNetwork()) {
             launch {
-                val match = nsd.findAny(candidates.map { it.id }.toSet(), ms)
+                val match = nsd.findAny(candidates.map { it.id }.toSet(), ms.coerceAtMost(NSD_PASSIVE_MS))
                 if (match != null) {
                     store.rememberEndpoint(match.macId, match.host, match.port)
                     appeared.trySend(Unit)
@@ -440,13 +521,15 @@ class CompanionController(context: Context) : Session.Handler {
         } else {
             null
         }
+        var explicitWake = false
         withTimeoutOrNull(ms) {
             select {
-                kick.onReceive {}
-                appeared.onReceive {}
+                kick.onReceive { explicit -> explicitWake = explicit }
+                appeared.onReceive { explicitWake = false }
             }
         }
         watcher?.cancel()
+        explicitWake
     }
 
     private fun onLocalNetwork(): Boolean {
@@ -468,10 +551,6 @@ class CompanionController(context: Context) : Session.Handler {
         }
     }
 
-    /**
-     * Runs a BLE session against whichever candidate paired Mac answers the handshake, retrying TCP
-     * every 30 s so Wi-Fi takes over seamlessly when available.
-     */
     private suspend fun runBleSession(pipe: BytePipe, candidates: List<PairedMac>): Pair<TcpPipe, PairedMac>? = coroutineScope {
         var handover: Pair<TcpPipe, PairedMac>? = null
         val byId = candidates.associateBy { it.id }
@@ -486,6 +565,7 @@ class CompanionController(context: Context) : Session.Handler {
         val retry = launch {
             while (true) {
                 withTimeoutOrNull(Limits.BLE_TCP_RETRY_MS) { kick.receive() }
+                if (!onLocalNetwork()) continue
                 val connected = s.connectedMacId?.let { store.pairedMac(it) }
                 val targets = if (connected != null) listOf(connected) else candidateMacs()
                 val tcp = findTcpAny(targets)
@@ -515,7 +595,6 @@ class CompanionController(context: Context) : Session.Handler {
         ids.forEach { id -> history.update(id) { if (it.state == DeliveryState.SENDING) it.copy(state = DeliveryState.QUEUED) else it } }
     }
 
-    /** Tries known TCP hosts in priority order, then discovers any candidate Mac over NSD. */
     private suspend fun findTcpAny(candidates: List<PairedMac>): Pair<TcpPipe, PairedMac>? {
         for (mac in candidates) {
             for (host in mac.hosts) {
@@ -533,9 +612,10 @@ class CompanionController(context: Context) : Session.Handler {
         return pipe to mac
     }
 
-    private suspend fun connectBle(): BytePipe? {
+    private suspend fun connectBle(lowPower: Boolean = false): BytePipe? {
         if (!hasBlePermissions() || !ble.isAvailable()) return null
-        val device = ble.findMac(BLE_SCAN_MS) ?: return null
+        val timeout = if (lowPower) BLE_QUIET_SCAN_MS else BLE_SCAN_MS
+        val device = ble.findMac(timeout, lowPower = lowPower) ?: return null
         return runCatching { BlePipe.connect(app, device) }
             .onFailure { Log.i(TAG, "BLE connect failed: ${it.message}") }
             .getOrNull()
@@ -559,7 +639,8 @@ class CompanionController(context: Context) : Session.Handler {
         val cm = app.getSystemService(ConnectivityManager::class.java) ?: return
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                kick.trySend(Unit)
+                // Quietly probe when Wi-Fi becomes available (e.g. walking back home) without flickering.
+                kick.trySend(false)
             }
         }
         val request = NetworkRequest.Builder()
@@ -583,11 +664,10 @@ class CompanionController(context: Context) : Session.Handler {
 
     companion object {
         private const val TAG = "FrogCompanion"
-        private const val MIN_BACKOFF = 3_000L
-        // Short, so a Mac that wakes or comes into Bluetooth range is found within seconds.
-        private const val MAX_BACKOFF = 15_000L
-        private const val NSD_TIMEOUT_MS = 4_000L
-        private const val BLE_SCAN_MS = 10_000L
+        private const val NSD_TIMEOUT_MS = 3_000L
+        private const val NSD_PASSIVE_MS = 20_000L
+        private const val BLE_SCAN_MS = 6_000L
+        private const val BLE_QUIET_SCAN_MS = 4_000L
         private const val MANUAL_PREFER_MS = 15_000L
     }
 }

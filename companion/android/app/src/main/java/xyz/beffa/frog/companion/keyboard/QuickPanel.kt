@@ -83,10 +83,10 @@ class QuickPanel(
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val h = if (fixedHeight > 0) fixedHeight.coerceAtLeast(theme.dp(292f).toInt()) else 0
+        // Never grow taller than the keyboard so the host app doesn't jump or reflow on open/close.
         super.onMeasure(
             widthMeasureSpec,
-            if (h > 0) MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY) else heightMeasureSpec,
+            if (fixedHeight > 0) MeasureSpec.makeMeasureSpec(fixedHeight, MeasureSpec.EXACTLY) else heightMeasureSpec,
         )
     }
 
@@ -192,15 +192,14 @@ class QuickPanel(
         text = label
         gravity = Gravity.CENTER
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-        typeface = if (selected) Typeface.create("sans-serif-medium", Typeface.NORMAL) else Typeface.DEFAULT
-        setTextColor(if (selected) theme.onAccent else theme.ink)
+        typeface = if (selected) theme.keyMediumFace else theme.keyFace
+        setTextColor(if (selected) theme.onSpecialKey else theme.ink)
         val ph = theme.dp(11.5f).toInt()
         val pv = theme.dp(6f).toInt()
         setPadding(ph, pv, ph, pv)
         val shape = GradientDrawable().apply {
             cornerRadius = theme.dp(16f)
-            setColor(if (selected) theme.accent else theme.card)
-            if (!selected) setStroke(theme.dp(1f).toInt().coerceAtLeast(1), theme.cardBorder)
+            setColor(if (selected) theme.specialKey else theme.card)
         }
         background = RippleDrawable(ColorStateList.valueOf(theme.pressedKey), shape, null)
         isClickable = true
@@ -219,14 +218,13 @@ class QuickPanel(
                     text = label
                     gravity = Gravity.CENTER
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                    typeface = if (selected) Typeface.create("sans-serif-medium", Typeface.NORMAL) else Typeface.DEFAULT
-                    setTextColor(if (selected) theme.onAccent else theme.ink)
+                    typeface = if (selected) theme.keyMediumFace else theme.keyFace
+                    setTextColor(if (selected) theme.onSpecialKey else theme.ink)
                     val pv = theme.dp(7f).toInt()
                     setPadding(theme.dp(8f).toInt(), pv, theme.dp(8f).toInt(), pv)
                     val shape = GradientDrawable().apply {
                         cornerRadius = theme.dp(12f)
-                        setColor(if (selected) theme.accent else theme.card)
-                        if (!selected) setStroke(theme.dp(1f).toInt().coerceAtLeast(1), theme.cardBorder)
+                        setColor(if (selected) theme.specialKey else theme.card)
                     }
                     background = RippleDrawable(ColorStateList.valueOf(theme.pressedKey), shape, null)
                     isClickable = true
@@ -256,7 +254,7 @@ class QuickPanel(
         gravity = Gravity.CENTER
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        setTextColor(if (active) theme.onAccent else theme.ink)
+        setTextColor(if (active) theme.onAccent else theme.onSpecialKey)
         val ph = theme.dp(14f).toInt()
         setPadding(ph, 0, ph, 0)
         val shape = GradientDrawable().apply {

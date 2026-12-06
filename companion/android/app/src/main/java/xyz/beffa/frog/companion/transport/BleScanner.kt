@@ -22,7 +22,7 @@ class BleScanner(private val context: Context) {
     }
 
     /** First Frog Companion peripheral not in [skip], or null after [timeoutMs]. */
-    suspend fun findMac(timeoutMs: Long, skip: Set<String> = emptySet()): BluetoothDevice? {
+    suspend fun findMac(timeoutMs: Long, skip: Set<String> = emptySet(), lowPower: Boolean = false): BluetoothDevice? {
         val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter ?: return null
         if (!adapter.isEnabled) return null
         val scanner = adapter.bluetoothLeScanner ?: return null
@@ -41,7 +41,8 @@ class BleScanner(private val context: Context) {
             }
         }
         val filters = listOf(ScanFilter.Builder().setServiceUuid(ParcelUuid(CompanionBle.SERVICE)).build())
-        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+        val scanMode = if (lowPower) ScanSettings.SCAN_MODE_LOW_POWER else ScanSettings.SCAN_MODE_LOW_LATENCY
+        val settings = ScanSettings.Builder().setScanMode(scanMode).build()
         return try {
             scanner.startScan(filters, settings, callback)
             withTimeoutOrNull(timeoutMs) { found.await() }

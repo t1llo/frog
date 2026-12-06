@@ -174,6 +174,8 @@ fun HomeScreen(
         onResend = { item -> send { outgoing(context, item) } },
         onSelectMac = { id -> controller.selectMac(id) },
         onAddMac = onAddMac,
+        onReconnect = { controller.reconnectNow() },
+        onTogglePause = { controller.setPaused(status.link != Link.PAUSED) },
         onOpenSettings = onOpenSettings,
         onAddTile = { requestAddSendTile(context) },
         backgroundReady = rememberBackgroundReady(),
@@ -207,6 +209,8 @@ fun HomeContent(
     onOpenBatterySettings: () -> Unit,
     onSelectMac: (UUID) -> Unit = {},
     onAddMac: () -> Unit = {},
+    onReconnect: () -> Unit = {},
+    onTogglePause: () -> Unit = {},
     copiedId: String? = null,
     showAddTile: Boolean = canRequestTile,
     keyboard: KeyboardState = KeyboardState(enabled = false, selected = false),
@@ -238,7 +242,7 @@ fun HomeContent(
             ),
             modifier = Modifier.fillMaxSize(),
         ) {
-            item(key = "mac") { MacCard(status, onSend, onSelectMac, onAddMac) }
+            item(key = "mac") { MacCard(status, onSend, onSelectMac, onAddMac, onReconnect, onTogglePause) }
             item(key = "background") {
                 BackgroundAccess(backgroundReady, onOpenBatterySettings, Modifier.padding(top = 12.dp))
             }
@@ -285,6 +289,8 @@ private fun MacCard(
     onSend: () -> Unit,
     onSelectMac: (UUID) -> Unit = {},
     onAddMac: () -> Unit = {},
+    onReconnect: () -> Unit = {},
+    onTogglePause: () -> Unit = {},
 ) {
     val reduced = LocalReducedMotion.current
     val view = LocalView.current
@@ -294,7 +300,7 @@ private fun MacCard(
             Link.WIFI -> frog.good
             Link.BLUETOOTH -> frog.series
             Link.SEARCHING -> frog.warning
-            Link.OFFLINE -> frog.muted.copy(alpha = 0.6f)
+            Link.OFFLINE, Link.PAUSED -> frog.muted.copy(alpha = 0.55f)
         },
         animationSpec = motionSpec(reduced),
         label = "dot",
@@ -336,6 +342,11 @@ private fun MacCard(
                         )
                     }
                 }
+            }
+            when (status.link) {
+                Link.OFFLINE -> FrogButton("Retry", onReconnect, kind = FrogButtonKind.Secondary, size = FrogButtonSize.Compact)
+                Link.PAUSED -> FrogButton("Resume", onTogglePause, kind = FrogButtonKind.Primary, size = FrogButtonSize.Compact)
+                else -> FrogButton("Pause", onTogglePause, kind = FrogButtonKind.Ghost, size = FrogButtonSize.Compact)
             }
         }
         if (status.macs.size > 1) {
@@ -383,7 +394,8 @@ fun linkText(link: Link): String = when (link) {
     Link.WIFI -> "Connected over Wi-Fi"
     Link.BLUETOOTH -> "Connected over Bluetooth"
     Link.SEARCHING -> "Looking for your Mac"
-    Link.OFFLINE -> "Offline. Frog Companion keeps trying."
+    Link.OFFLINE -> "Not nearby · Connects when in reach"
+    Link.PAUSED -> "Paused"
 }
 
 /**

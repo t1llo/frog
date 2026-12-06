@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
@@ -23,9 +24,9 @@ enum class KeyboardThemeStyle(val id: String, val label: String) {
 }
 
 enum class KeyboardHeight(val id: String, val label: String, val rowDp: Float) {
-    COMPACT("compact", "Compact", 51f),
-    NORMAL("normal", "Normal", 58.5f),
-    TALL("tall", "Tall", 65f);
+    COMPACT("compact", "Compact", 51.5f),
+    NORMAL("normal", "Normal", 58.9f),
+    TALL("tall", "Tall", 65.5f);
 
     companion object {
         fun byId(id: String?): KeyboardHeight = entries.firstOrNull { it.id == id } ?: NORMAL
@@ -34,8 +35,8 @@ enum class KeyboardHeight(val id: String, val label: String, val rowDp: Float) {
 
 enum class KeyboardLift(val id: String, val label: String, val extraBottomDp: Float) {
     LOW("low", "Low", 0f),
-    NORMAL("normal", "Normal", 8f),
-    RAISED("raised", "Raised", 22f);
+    NORMAL("normal", "Normal", 6.5f),
+    RAISED("raised", "Raised", 18f);
 
     companion object {
         fun byId(id: String?): KeyboardLift = entries.firstOrNull { it.id == id } ?: NORMAL
@@ -44,7 +45,7 @@ enum class KeyboardLift(val id: String, val label: String, val extraBottomDp: Fl
 
 /**
  * Keyboard design tokens matching Gboard's modern Material 3 flat surfaces, tonal containers,
- * proportions, and corner radii 1:1, with Dynamic wallpaper colors plus curated Frog themes.
+ * pixel-snapped proportions, typography, and icon strokes 1:1.
  */
 class KeyboardTheme(
     context: Context,
@@ -53,20 +54,35 @@ class KeyboardTheme(
     val bottomLift: KeyboardLift = KeyboardLift.NORMAL,
 ) {
     val dark = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-    private val density = context.resources.displayMetrics.density
+    val density = context.resources.displayMetrics.density
     private val fontScale = context.resources.configuration.fontScale
 
     fun dp(v: Float) = v * density
     fun sp(v: Float) = v * density * fontScale
+
+    /** Uses Google Sans when available on the device, falling back seamlessly to system sans-serif. */
+    val keyFace: Typeface = run {
+        val gsText = Typeface.create("google-sans-text", Typeface.NORMAL)
+        if (gsText != Typeface.DEFAULT) gsText else {
+            val gs = Typeface.create("google-sans", Typeface.NORMAL)
+            if (gs != Typeface.DEFAULT) gs else Typeface.DEFAULT
+        }
+    }
+    val keyMediumFace: Typeface = Typeface.create(keyFace, Typeface.BOLD).let {
+        val gsMed = Typeface.create("google-sans-text-medium", Typeface.NORMAL)
+        if (gsMed != Typeface.DEFAULT) gsMed else Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    }
 
     private data class Palette(
         val background: Int,
         val stripBackground: Int,
         val key: Int,
         val specialKey: Int,
+        val onSpecialKey: Int,
         val enterKey: Int,
         val onEnterKey: Int,
         val pressedKey: Int,
+        val pressedSpecialKey: Int,
         val card: Int,
         val cardBorder: Int,
         val ink: Int,
@@ -84,11 +100,12 @@ class KeyboardTheme(
     val background = palette.background
     val stripBackground = palette.stripBackground
     val key = palette.key
-    val keyShadow = 0x00000000
     val specialKey = palette.specialKey
+    val onSpecialKey = palette.onSpecialKey
     val enterKey = palette.enterKey
     val onEnterKey = palette.onEnterKey
     val pressedKey = palette.pressedKey
+    val pressedSpecialKey = palette.pressedSpecialKey
     val card = palette.card
     val cardBorder = palette.cardBorder
     val ink = palette.ink
@@ -104,15 +121,14 @@ class KeyboardTheme(
     val warning = if (dark) 0xFFE0A84A.toInt() else 0xFFB7791F.toInt()
     val danger = if (dark) 0xFFE56B6F.toInt() else 0xFFC83E43.toInt()
 
-    // Exact Gboard geometry measured at 420dpi: 4.5dp outer margin, 5.3dp h-gap, 58.5dp row, 11.6dp v-gap, 7dp radius.
+    // Exact pixel-measured Gboard geometry: 58.9dp row pitch, 47.1dp (124px) key face, 11.8dp (31px) row gap.
     val rowHeight = dp(heightPreset.rowDp)
-    val stripHeight = dp(50f)
+    val stripHeight = dp(46.8f)
     val extraBottomPx = dp(bottomLift.extraBottomDp).toInt()
     val sidePadding = dp(2f)
     val gapX = dp(2.65f)
-    val gapY = dp(5.8f)
+    val gapY = dp(5.9f)
     val radius = dp(7f)
-    val shadowOffset = 0f
 
     private fun buildPalette(context: Context, style: KeyboardThemeStyle, dark: Boolean): Palette {
         if (style == KeyboardThemeStyle.DYNAMIC && Build.VERSION.SDK_INT >= 31) {
@@ -126,17 +142,26 @@ class KeyboardTheme(
         }
     }
 
-    /** Matches Gboard's exact Material You Dynamic Light (#EEEDF4 / #FFFFFF / #DCE2F9) & Dark (#1E1F25 / #33343A / #404659). */
+    /** Matches Gboard's exact Material You Dynamic Light & Dark secondary-container tokens. */
     private fun dynamicPalette(context: Context, dark: Boolean): Palette {
         fun sys(res: Int) = ContextCompat.getColor(context, res)
         return if (dark) {
             val n1_900 = sys(android.R.color.system_neutral1_900)
+            val n1_800 = sys(android.R.color.system_neutral1_800)
+            val n1_700 = sys(android.R.color.system_neutral1_700)
             val n2_800 = sys(android.R.color.system_neutral2_800)
-            val n2_700 = sys(android.R.color.system_neutral2_700)
-            val bg = ColorUtils.blendARGB(n1_900, n2_800, 0.22f)
-            val keyColor = ColorUtils.blendARGB(n2_800, n2_700, 0.12f)
-            val special = ColorUtils.blendARGB(sys(android.R.color.system_accent1_800), sys(android.R.color.system_accent2_700), 0.55f)
-            val pressed = n2_700
+            val bg = if (Build.VERSION.SDK_INT >= 34) {
+                sys(android.R.color.system_surface_container_dark)
+            } else {
+                ColorUtils.blendARGB(n1_900, n2_800, 0.22f)
+            }
+            val keyColor = if (Build.VERSION.SDK_INT >= 34) {
+                sys(android.R.color.system_surface_container_highest_dark)
+            } else {
+                ColorUtils.blendARGB(n1_800, n1_700, 0.20f)
+            }
+            val special = sys(android.R.color.system_accent2_700)
+            val onSpecial = sys(android.R.color.system_accent2_100)
             val inkColor = sys(android.R.color.system_neutral1_100)
             val accentColor = sys(android.R.color.system_accent1_200)
             Palette(
@@ -144,29 +169,35 @@ class KeyboardTheme(
                 stripBackground = bg,
                 key = keyColor,
                 specialKey = special,
+                onSpecialKey = onSpecial,
                 enterKey = special,
-                onEnterKey = inkColor,
-                pressedKey = pressed,
+                onEnterKey = onSpecial,
+                pressedKey = n1_700,
+                pressedSpecialKey = ColorUtils.blendARGB(special, inkColor, 0.16f),
                 card = keyColor,
                 cardBorder = 0x1AFFFFFF,
                 ink = inkColor,
-                hintInk = ColorUtils.setAlphaComponent(inkColor, 0xCC),
+                hintInk = sys(android.R.color.system_neutral2_200),
                 muted = sys(android.R.color.system_neutral2_300),
-                separator = 0x33FFFFFF,
+                separator = sys(android.R.color.system_neutral2_700),
                 accent = accentColor,
                 accentSoft = ColorUtils.setAlphaComponent(accentColor, 0x33),
                 onAccent = sys(android.R.color.system_accent1_900),
-                popup = n2_700,
+                popup = ColorUtils.blendARGB(special, keyColor, 0.30f),
             )
         } else {
-            val bg = ColorUtils.blendARGB(
-                sys(android.R.color.system_neutral2_50),
-                sys(android.R.color.system_neutral2_100),
-                0.35f,
-            )
+            val bg = if (Build.VERSION.SDK_INT >= 34) {
+                sys(android.R.color.system_surface_container_light)
+            } else {
+                ColorUtils.blendARGB(
+                    sys(android.R.color.system_neutral1_50),
+                    sys(android.R.color.system_neutral1_100),
+                    0.20f,
+                )
+            }
             val keyColor = sys(android.R.color.system_neutral1_0)
-            val special = sys(android.R.color.system_accent1_100)
-            val pressed = sys(android.R.color.system_neutral2_200)
+            val special = sys(android.R.color.system_accent2_100)
+            val onSpecial = sys(android.R.color.system_accent2_700)
             val inkColor = sys(android.R.color.system_neutral1_900)
             val accentColor = sys(android.R.color.system_accent1_600)
             Palette(
@@ -174,19 +205,21 @@ class KeyboardTheme(
                 stripBackground = bg,
                 key = keyColor,
                 specialKey = special,
+                onSpecialKey = onSpecial,
                 enterKey = special,
-                onEnterKey = inkColor,
-                pressedKey = pressed,
+                onEnterKey = onSpecial,
+                pressedKey = sys(android.R.color.system_neutral2_200),
+                pressedSpecialKey = ColorUtils.blendARGB(special, inkColor, 0.12f),
                 card = keyColor,
                 cardBorder = 0x14000000,
                 ink = inkColor,
-                hintInk = ColorUtils.setAlphaComponent(inkColor, 0xC4),
+                hintInk = sys(android.R.color.system_neutral2_700),
                 muted = sys(android.R.color.system_neutral2_600),
-                separator = 0x26000000,
+                separator = sys(android.R.color.system_neutral2_200),
                 accent = accentColor,
                 accentSoft = ColorUtils.setAlphaComponent(accentColor, 0x22),
                 onAccent = keyColor,
-                popup = keyColor,
+                popup = special,
             )
         }
     }
@@ -197,19 +230,21 @@ class KeyboardTheme(
             stripBackground = 0xFF1E1F25.toInt(),
             key = 0xFF33343A.toInt(),
             specialKey = 0xFF404659.toInt(),
+            onSpecialKey = 0xFFDCE2F9.toInt(),
             enterKey = 0xFF404659.toInt(),
-            onEnterKey = 0xFFE2E2E9.toInt(),
+            onEnterKey = 0xFFDCE2F9.toInt(),
             pressedKey = 0xFF4C4E56.toInt(),
+            pressedSpecialKey = 0xFF545B73.toInt(),
             card = 0xFF2B2D33.toInt(),
             cardBorder = 0x1AFFFFFF,
             ink = 0xFFE2E2E9.toInt(),
-            hintInk = 0xCCE2E2E9.toInt(),
+            hintInk = 0xFFC5C6D0.toInt(),
             muted = 0xFFA1A4AE.toInt(),
-            separator = 0x33FFFFFF,
+            separator = 0xFF44464F.toInt(),
             accent = 0xFFB8C4FF.toInt(),
             accentSoft = 0x33B8C4FF,
             onAccent = 0xFF1E2952.toInt(),
-            popup = 0xFF45474F.toInt(),
+            popup = 0xFF4D546B.toInt(),
         )
     } else {
         Palette(
@@ -217,19 +252,21 @@ class KeyboardTheme(
             stripBackground = 0xFFEEEDF4.toInt(),
             key = 0xFFFFFFFF.toInt(),
             specialKey = 0xFFDCE2F9.toInt(),
+            onSpecialKey = 0xFF404659.toInt(),
             enterKey = 0xFFDCE2F9.toInt(),
-            onEnterKey = 0xFF1A1B20.toInt(),
+            onEnterKey = 0xFF404659.toInt(),
             pressedKey = 0xFFD0D4E2.toInt(),
+            pressedSpecialKey = 0xFFC5CEE8.toInt(),
             card = 0xFFFFFFFF.toInt(),
             cardBorder = 0x14000000,
             ink = 0xFF1A1B20.toInt(),
-            hintInk = 0xC41A1B20.toInt(),
+            hintInk = 0xFF44464F.toInt(),
             muted = 0xFF5F626D.toInt(),
-            separator = 0x26000000,
+            separator = 0xFFC5C6D0.toInt(),
             accent = 0xFF3E5AA9.toInt(),
             accentSoft = 0x223E5AA9,
             onAccent = 0xFFFFFFFF.toInt(),
-            popup = 0xFFFFFFFF.toInt(),
+            popup = 0xFFDCE2F9.toInt(),
         )
     }
 
@@ -238,20 +275,22 @@ class KeyboardTheme(
             background = 0xFF1B1E1C.toInt(),
             stripBackground = 0xFF1B1E1C.toInt(),
             key = 0xFF2F3430.toInt(),
-            specialKey = 0xFF36493A.toInt(),
+            specialKey = 0xFF38473B.toInt(),
+            onSpecialKey = 0xFFD6ECD9.toInt(),
             enterKey = 0xFF5E8F5F.toInt(),
             onEnterKey = 0xFFFFFFFF.toInt(),
             pressedKey = 0xFF444C46.toInt(),
+            pressedSpecialKey = 0xFF4A5E4E.toInt(),
             card = 0xFF272C28.toInt(),
             cardBorder = 0x1AFFFFFF,
             ink = 0xFFECEFE9.toInt(),
-            hintInk = 0xCCECEFE9.toInt(),
+            hintInk = 0xFFC1CDC3.toInt(),
             muted = 0xFF9AA59B.toInt(),
-            separator = 0x30FFFFFF,
+            separator = 0xFF414C43.toInt(),
             accent = 0xFF79B37A.toInt(),
             accentSoft = 0x3379B37A,
             onAccent = 0xFF0E2510.toInt(),
-            popup = 0xFF3E453F.toInt(),
+            popup = 0xFF435747.toInt(),
         )
     } else {
         Palette(
@@ -259,19 +298,21 @@ class KeyboardTheme(
             stripBackground = 0xFFEBF0EC.toInt(),
             key = 0xFFFFFFFF.toInt(),
             specialKey = 0xFFD5E6D7.toInt(),
+            onSpecialKey = 0xFF2E4931.toInt(),
             enterKey = 0xFF5E8F5F.toInt(),
             onEnterKey = 0xFFFFFFFF.toInt(),
             pressedKey = 0xFFC5DAC8.toInt(),
+            pressedSpecialKey = 0xFFBDD5C0.toInt(),
             card = 0xFFFFFFFF.toInt(),
             cardBorder = 0x14000000,
             ink = 0xFF1A201B.toInt(),
-            hintInk = 0xC41A201B.toInt(),
+            hintInk = 0xFF455247.toInt(),
             muted = 0xFF5B665D.toInt(),
-            separator = 0x24000000,
+            separator = 0xFFC0CEC2.toInt(),
             accent = 0xFF4E8250.toInt(),
             accentSoft = 0x244E8250,
             onAccent = 0xFFFFFFFF.toInt(),
-            popup = 0xFFFFFFFF.toInt(),
+            popup = 0xFFD5E6D7.toInt(),
         )
     }
 
@@ -279,21 +320,23 @@ class KeyboardTheme(
         Palette(
             background = 0xFF000000.toInt(),
             stripBackground = 0xFF000000.toInt(),
-            key = 0xFF1C1D20.toInt(),
-            specialKey = 0xFF282B33.toInt(),
-            enterKey = 0xFF282B33.toInt(),
-            onEnterKey = 0xFFF2F3F6.toInt(),
+            key = 0xFF1D1E22.toInt(),
+            specialKey = 0xFF2D313B.toInt(),
+            onSpecialKey = 0xFFE2E6F2.toInt(),
+            enterKey = 0xFF2D313B.toInt(),
+            onEnterKey = 0xFFE2E6F2.toInt(),
             pressedKey = 0xFF363942.toInt(),
+            pressedSpecialKey = 0xFF3F4554.toInt(),
             card = 0xFF151619.toInt(),
             cardBorder = 0x22FFFFFF,
             ink = 0xFFF2F3F6.toInt(),
-            hintInk = 0xCCF2F3F6.toInt(),
+            hintInk = 0xFFB8BDC7.toInt(),
             muted = 0xFF9095A0.toInt(),
-            separator = 0x2EFFFFFF,
+            separator = 0xFF383C46.toInt(),
             accent = 0xFF8AB4F8.toInt(),
             accentSoft = 0x338AB4F8,
             onAccent = 0xFF0E2447.toInt(),
-            popup = 0xFF2D3038.toInt(),
+            popup = 0xFF383D4A.toInt(),
         )
     } else {
         Palette(
@@ -301,19 +344,21 @@ class KeyboardTheme(
             stripBackground = 0xFFF4F5F7.toInt(),
             key = 0xFFFFFFFF.toInt(),
             specialKey = 0xFFE3E6EC.toInt(),
+            onSpecialKey = 0xFF3A3F4B.toInt(),
             enterKey = 0xFFE3E6EC.toInt(),
-            onEnterKey = 0xFF16181C.toInt(),
+            onEnterKey = 0xFF3A3F4B.toInt(),
             pressedKey = 0xFFD4D8E0.toInt(),
+            pressedSpecialKey = 0xFFC9CFD9.toInt(),
             card = 0xFFFFFFFF.toInt(),
             cardBorder = 0x14000000,
             ink = 0xFF16181C.toInt(),
-            hintInk = 0xC416181C.toInt(),
+            hintInk = 0xFF454A54.toInt(),
             muted = 0xFF60656F.toInt(),
-            separator = 0x22000000,
+            separator = 0xFFC5C9D2.toInt(),
             accent = 0xFF1F2329.toInt(),
             accentSoft = 0x1C1F2329,
             onAccent = 0xFFFFFFFF.toInt(),
-            popup = 0xFFFFFFFF.toInt(),
+            popup = 0xFFE3E6EC.toInt(),
         )
     }
 
@@ -323,19 +368,21 @@ class KeyboardTheme(
             stripBackground = 0xFF171D19.toInt(),
             key = 0xFF2A332D.toInt(),
             specialKey = 0xFF34473A.toInt(),
+            onSpecialKey = 0xFFD6EBD9.toInt(),
             enterKey = 0xFF34473A.toInt(),
-            onEnterKey = 0xFFE7F0E9.toInt(),
+            onEnterKey = 0xFFD6EBD9.toInt(),
             pressedKey = 0xFF3D4E42.toInt(),
+            pressedSpecialKey = 0xFF465F4E.toInt(),
             card = 0xFF222B25.toInt(),
             cardBorder = 0x1EFFFFFF,
             ink = 0xFFE7F0E9.toInt(),
-            hintInk = 0xCCE7F0E9.toInt(),
+            hintInk = 0xFFC0D1C4.toInt(),
             muted = 0xFF97AA9C.toInt(),
-            separator = 0x2EFFFFFF,
+            separator = 0xFF3F4F44.toInt(),
             accent = 0xFF95D5A0.toInt(),
             accentSoft = 0x3395D5A0,
             onAccent = 0xFF0E2914.toInt(),
-            popup = 0xFF354539.toInt(),
+            popup = 0xFF405647.toInt(),
         )
     } else {
         Palette(
@@ -343,24 +390,26 @@ class KeyboardTheme(
             stripBackground = 0xFFE8F0EA.toInt(),
             key = 0xFFFCFEFC.toInt(),
             specialKey = 0xFFD1E4D6.toInt(),
+            onSpecialKey = 0xFF2D4934.toInt(),
             enterKey = 0xFFD1E4D6.toInt(),
-            onEnterKey = 0xFF19241C.toInt(),
+            onEnterKey = 0xFF2D4934.toInt(),
             pressedKey = 0xFFC0D8C6.toInt(),
+            pressedSpecialKey = 0xFFB5D1BC.toInt(),
             card = 0xFFFCFEFC.toInt(),
             cardBorder = 0x14000000,
             ink = 0xFF19241C.toInt(),
-            hintInk = 0xC419241C.toInt(),
+            hintInk = 0xFF415447.toInt(),
             muted = 0xFF536658.toInt(),
-            separator = 0x24000000,
+            separator = 0xFFBDD0C2.toInt(),
             accent = 0xFF3A7842.toInt(),
             accentSoft = 0x243A7842,
             onAccent = 0xFFFFFFFF.toInt(),
-            popup = 0xFFFFFFFF.toInt(),
+            popup = 0xFFD1E4D6.toInt(),
         )
     }
 }
 
-/** Keyboard glyphs drawn as crisp Material-style strokes/fills in a 24-unit box. */
+/** Keyboard glyphs drawn with fixed physical stroke weight and Gboard-matched Material geometry. */
 object Icons {
     enum class Kind {
         SHIFT, SHIFT_ON, SHIFT_LOCKED, DELETE, ENTER, SEARCH, SEND, NEXT, DONE,
@@ -369,103 +418,134 @@ object Icons {
 
     private val path = Path()
 
-    fun draw(canvas: Canvas, kind: Kind, cx: Float, cy: Float, size: Float, color: Int, paint: Paint) {
+    fun draw(
+        canvas: Canvas,
+        kind: Kind,
+        cx: Float,
+        cy: Float,
+        size: Float,
+        color: Int,
+        paint: Paint,
+        strokePx: Float = 0f,
+    ) {
         val s = size / 24f
         canvas.save()
         canvas.translate(cx - size / 2, cy - size / 2)
         canvas.scale(s, s)
         paint.color = color
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 1.9f
+        // Keep stroke optically consistent across 20dp toolbar icons and 31dp key icons.
+        paint.strokeWidth = if (strokePx > 0f) (strokePx / s).coerceIn(1.45f, 2.3f) else 1.75f
         paint.strokeCap = Paint.Cap.ROUND
         paint.strokeJoin = Paint.Join.ROUND
         path.reset()
         when (kind) {
             Kind.SHIFT, Kind.SHIFT_ON, Kind.SHIFT_LOCKED -> {
-                path.moveTo(12f, 4.5f); path.lineTo(19.5f, 12.5f); path.lineTo(15.2f, 12.5f); path.lineTo(15.2f, 18f)
-                path.lineTo(8.8f, 18f); path.lineTo(8.8f, 12.5f); path.lineTo(4.5f, 12.5f); path.close()
+                // Tall, balanced Material shift arrow matching Gboard's 58x56 aspect.
+                path.moveTo(12f, 3.4f)
+                path.lineTo(20.2f, 12.1f)
+                path.lineTo(15.6f, 12.1f)
+                path.lineTo(15.6f, 19.6f)
+                path.lineTo(8.4f, 19.6f)
+                path.lineTo(8.4f, 12.1f)
+                path.lineTo(3.8f, 12.1f)
+                path.close()
                 if (kind != Kind.SHIFT) paint.style = Paint.Style.FILL_AND_STROKE
                 canvas.drawPath(path, paint)
                 if (kind == Kind.SHIFT_LOCKED) {
                     paint.style = Paint.Style.STROKE
-                    canvas.drawLine(8.5f, 21f, 15.5f, 21f, paint)
+                    canvas.drawLine(8.2f, 22f, 15.8f, 22f, paint)
                 }
             }
             Kind.DELETE -> {
-                path.moveTo(8f, 5.5f); path.lineTo(20.5f, 5.5f); path.lineTo(20.5f, 18.5f); path.lineTo(8f, 18.5f)
-                path.lineTo(2.8f, 12f); path.close()
+                // Rounded-right-corner Material backspace outline matching Gboard's 67x54 silhouette.
+                path.moveTo(7.8f, 4.8f)
+                path.lineTo(19.6f, 4.8f)
+                path.quadTo(21.4f, 4.8f, 21.4f, 6.6f)
+                path.lineTo(21.4f, 17.4f)
+                path.quadTo(21.4f, 19.2f, 19.6f, 19.2f)
+                path.lineTo(7.8f, 19.2f)
+                path.lineTo(2.4f, 12f)
+                path.close()
                 canvas.drawPath(path, paint)
-                canvas.drawLine(11.2f, 9.2f, 16.8f, 14.8f, paint)
-                canvas.drawLine(16.8f, 9.2f, 11.2f, 14.8f, paint)
+                canvas.drawLine(11.3f, 9.1f, 16.9f, 14.9f, paint)
+                canvas.drawLine(16.9f, 9.1f, 11.3f, 14.9f, paint)
             }
             Kind.ENTER -> {
-                path.moveTo(19f, 5.5f); path.lineTo(19f, 13f); path.lineTo(5.5f, 13f)
-                path.moveTo(9.5f, 9f); path.lineTo(5.5f, 13f); path.lineTo(9.5f, 17f)
+                path.moveTo(19.2f, 5.2f); path.lineTo(19.2f, 13.2f); path.lineTo(5.2f, 13.2f)
+                path.moveTo(9.4f, 9f); path.lineTo(5.2f, 13.2f); path.lineTo(9.4f, 17.4f)
                 canvas.drawPath(path, paint)
             }
             Kind.SEARCH -> {
-                canvas.drawCircle(10.5f, 10.5f, 5.8f, paint)
-                canvas.drawLine(14.8f, 14.8f, 19.5f, 19.5f, paint)
+                canvas.drawCircle(10.3f, 10.3f, 6.3f, paint)
+                canvas.drawLine(15.0f, 15.0f, 20.2f, 20.2f, paint)
             }
             Kind.SEND -> {
-                path.moveTo(4f, 5f); path.lineTo(20f, 12f); path.lineTo(4f, 19f); path.lineTo(6.5f, 12f); path.close()
-                path.moveTo(6.5f, 12f); path.lineTo(12f, 12f)
+                path.moveTo(3.8f, 4.8f); path.lineTo(20.4f, 12f); path.lineTo(3.8f, 19.2f); path.lineTo(6.5f, 12f); path.close()
+                path.moveTo(6.5f, 12f); path.lineTo(12.2f, 12f)
                 canvas.drawPath(path, paint)
             }
             Kind.NEXT, Kind.BACK -> {
                 if (kind == Kind.BACK) canvas.scale(-1f, 1f, 12f, 12f)
-                path.moveTo(5f, 12f); path.lineTo(19f, 12f)
-                path.moveTo(13f, 6f); path.lineTo(19f, 12f); path.lineTo(13f, 18f)
+                path.moveTo(4.8f, 12f); path.lineTo(19.2f, 12f)
+                path.moveTo(13f, 5.8f); path.lineTo(19.2f, 12f); path.lineTo(13f, 18.2f)
                 canvas.drawPath(path, paint)
             }
             Kind.DONE -> {
-                path.moveTo(5f, 12.5f); path.lineTo(10f, 17.5f); path.lineTo(19.5f, 7f)
+                path.moveTo(4.6f, 12.6f); path.lineTo(9.8f, 17.8f); path.lineTo(19.8f, 6.8f)
                 canvas.drawPath(path, paint)
             }
             Kind.EMOJI -> {
-                canvas.drawCircle(12f, 12f, 8.8f, paint)
-                path.moveTo(8.2f, 13.8f); path.quadTo(12f, 17.6f, 15.8f, 13.8f)
-                canvas.drawPath(path, paint)
+                // Gboard's joyful emoji face: crisp circle, vertical oval eyes, filled D-shaped grin.
+                canvas.drawCircle(12f, 12f, 9.2f, paint)
                 paint.style = Paint.Style.FILL
-                canvas.drawCircle(9.2f, 9.8f, 1.25f, paint)
-                canvas.drawCircle(14.8f, 9.8f, 1.25f, paint)
+                canvas.drawOval(RectF(7.8f, 7.6f, 10.1f, 10.8f), paint)
+                canvas.drawOval(RectF(13.9f, 7.6f, 16.2f, 10.8f), paint)
+                path.moveTo(7.4f, 13.3f)
+                path.lineTo(16.6f, 13.3f)
+                path.arcTo(RectF(7.4f, 8.9f, 16.6f, 17.7f), 0f, 180f, false)
+                path.close()
+                canvas.drawPath(path, paint)
             }
             Kind.GLOBE -> {
-                canvas.drawCircle(12f, 12f, 8.8f, paint)
-                canvas.drawOval(RectF(8.3f, 3.3f, 15.7f, 20.7f), paint)
-                canvas.drawLine(3.6f, 9.2f, 20.4f, 9.2f, paint)
-                canvas.drawLine(3.6f, 14.8f, 20.4f, 14.8f, paint)
+                canvas.drawCircle(12f, 12f, 9f, paint)
+                canvas.drawOval(RectF(8.1f, 3f, 15.9f, 21f), paint)
+                canvas.drawLine(3.3f, 9.1f, 20.7f, 9.1f, paint)
+                canvas.drawLine(3.3f, 14.9f, 20.7f, 14.9f, paint)
             }
             Kind.GRID -> {
-                // Gboard's signature 4 rounded-square features menu icon.
+                // Gboard's bold 4 rounded-square features menu icon (filling 2.5..21.5).
                 paint.style = Paint.Style.FILL
-                val r = 2.1f
-                canvas.drawRoundRect(RectF(3.5f, 3.5f, 10.7f, 10.7f), r, r, paint)
-                canvas.drawRoundRect(RectF(13.3f, 3.5f, 20.5f, 10.7f), r, r, paint)
-                canvas.drawRoundRect(RectF(3.5f, 13.3f, 10.7f, 20.5f), r, r, paint)
-                canvas.drawRoundRect(RectF(13.3f, 13.3f, 20.5f, 20.5f), r, r, paint)
+                val r = 2.6f
+                canvas.drawRoundRect(RectF(2.5f, 2.5f, 10.8f, 10.8f), r, r, paint)
+                canvas.drawRoundRect(RectF(13.2f, 2.5f, 21.5f, 10.8f), r, r, paint)
+                canvas.drawRoundRect(RectF(2.5f, 13.2f, 10.8f, 21.5f), r, r, paint)
+                canvas.drawRoundRect(RectF(13.2f, 13.2f, 21.5f, 21.5f), r, r, paint)
             }
             Kind.PALETTE -> {
-                // Gboard's painter's palette icon (filled silhouette with 4 paint dots cut out).
+                // Gboard's painter's palette icon with 4 cut-out paint wells.
                 paint.style = Paint.Style.FILL
                 path.fillType = Path.FillType.EVEN_ODD
-                path.addArc(RectF(3f, 3f, 21f, 21f), 90f, 270f)
-                path.quadTo(21f, 15.2f, 17.2f, 15.2f)
-                path.quadTo(15f, 15.2f, 15.2f, 17.6f)
-                path.quadTo(15.4f, 21f, 12f, 21f)
+                path.addArc(RectF(2.5f, 2.5f, 21.5f, 21.5f), 90f, 270f)
+                path.quadTo(21.5f, 15.3f, 17.4f, 15.3f)
+                path.quadTo(15.1f, 15.3f, 15.3f, 17.8f)
+                path.quadTo(15.5f, 21.5f, 12f, 21.5f)
                 path.close()
-                path.addCircle(7.6f, 12.2f, 1.45f, Path.Direction.CW)
-                path.addCircle(9.8f, 7.8f, 1.45f, Path.Direction.CW)
-                path.addCircle(14.5f, 7.8f, 1.45f, Path.Direction.CW)
-                path.addCircle(16.8f, 11.4f, 1.45f, Path.Direction.CW)
+                path.addCircle(7.4f, 12.2f, 1.55f, Path.Direction.CW)
+                path.addCircle(9.7f, 7.6f, 1.55f, Path.Direction.CW)
+                path.addCircle(14.5f, 7.6f, 1.55f, Path.Direction.CW)
+                path.addCircle(16.9f, 11.4f, 1.55f, Path.Direction.CW)
                 canvas.drawPath(path, paint)
                 path.fillType = Path.FillType.WINDING
             }
             Kind.CLIPBOARD -> {
-                canvas.drawRoundRect(RectF(5.5f, 5f, 18.5f, 21f), 2f, 2f, paint)
-                canvas.drawRoundRect(RectF(9f, 3f, 15f, 7f), 1.2f, 1.2f, paint)
-                canvas.drawLine(9f, 12f, 15f, 12f, paint)
-                canvas.drawLine(9f, 16f, 13.5f, 16f, paint)
+                // Bold Gboard-style clipboard with 3 content lines and top clip clasp.
+                paint.strokeWidth = (paint.strokeWidth * 1.1f).coerceAtLeast(2.0f)
+                canvas.drawRoundRect(RectF(4.8f, 4.8f, 19.2f, 21f), 2.2f, 2.2f, paint)
+                canvas.drawRoundRect(RectF(8.6f, 2.6f, 15.4f, 6.6f), 1.4f, 1.4f, paint)
+                canvas.drawLine(8.2f, 10.6f, 15.8f, 10.6f, paint)
+                canvas.drawLine(8.2f, 14.0f, 15.8f, 14.0f, paint)
+                canvas.drawLine(8.2f, 17.4f, 13.4f, 17.4f, paint)
             }
             Kind.PIN, Kind.PIN_FILLED -> {
                 canvas.rotate(45f, 12f, 12f)
@@ -492,19 +572,20 @@ object Icons {
                 canvas.drawPath(path, paint)
             }
             Kind.GEAR -> {
-                // Gboard's crisp filled 8-tooth settings cog.
-                paint.style = Paint.Style.FILL
+                // Smooth Material 6-tooth settings gear with wider center hole matching Gboard.
+                paint.style = Paint.Style.FILL_AND_STROKE
+                paint.strokeWidth = 1.6f
                 path.fillType = Path.FillType.EVEN_ODD
-                val teeth = 8
+                val teeth = 6
                 for (i in 0 until teeth * 4) {
                     val a = Math.toRadians(i * 360.0 / (teeth * 4) - 90 + 360.0 / (teeth * 8))
-                    val r = if ((i / 2) % 2 == 0) 9.8f else 7.4f
+                    val r = if ((i / 2) % 2 == 0) 9.4f else 7.1f
                     val x = 12f + r * Math.cos(a).toFloat()
                     val y = 12f + r * Math.sin(a).toFloat()
                     if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
                 path.close()
-                path.addCircle(12f, 12f, 3.3f, Path.Direction.CW)
+                path.addCircle(12f, 12f, 3.9f, Path.Direction.CW)
                 canvas.drawPath(path, paint)
                 path.fillType = Path.FillType.WINDING
             }

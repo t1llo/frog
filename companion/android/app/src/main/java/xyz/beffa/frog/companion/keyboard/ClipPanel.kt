@@ -174,8 +174,7 @@ class ClipPanel(
             setPadding(ph, pv, ph, theme.dp(8f).toInt())
             val shape = GradientDrawable().apply {
                 cornerRadius = theme.dp(14f)
-                setColor(theme.card)
-                setStroke(theme.dp(1f).toInt().coerceAtLeast(1), if (entry.pinned) theme.accentSoft else theme.cardBorder)
+                setColor(if (entry.pinned) theme.specialKey else theme.card)
             }
             background = RippleDrawable(ColorStateList.valueOf(theme.pressedKey), shape, null)
             isClickable = true
@@ -314,12 +313,12 @@ class ClipPanel(
     }
 
     private fun updatePillStyle(btn: TextView, active: Boolean) {
-        btn.setTextColor(if (active) theme.onAccent else theme.ink)
+        btn.setTextColor(if (active) theme.onAccent else theme.onSpecialKey)
         val shape = GradientDrawable().apply {
             cornerRadius = theme.dp(17f)
             setColor(if (active) theme.accent else theme.specialKey)
         }
-        btn.background = RippleDrawable(ColorStateList.valueOf(theme.pressedKey), shape, null)
+        btn.background = RippleDrawable(ColorStateList.valueOf(theme.pressedSpecialKey), shape, null)
     }
 
     @SuppressLint("ViewConstructor")

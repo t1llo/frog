@@ -4,56 +4,67 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
-import android.graphics.Typeface
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.round
 
 enum class ShiftState { OFF, ON, LOCKED }
 
 /** What the Enter key shows; the service picks it from the editor's action. */
 enum class EnterLook { NEWLINE, SEARCH, SEND, NEXT, DONE, GO }
 
+/** Sound & haptic category per key, matching Gboard's differentiated feedback. */
+enum class KeyFeedback { STANDARD, DELETE, SPACE, ENTER }
+
 /**
- * The key area: draws a [KeyboardLayout] and turns touches into key events. Built on a plain View, not
- * Compose, so a key press reaches the editor within one frame.
- *
- * Gboard-like touch rules: letters type on release (so a long press can open accents), a second finger
- * landing types the first finger's key at once (fast two-thumb typing), sliding along the space bar moves
- * the cursor, delete repeats and then deletes whole words, and Shift tapped twice locks caps.
+ * The key area: draws a pixel-snapped [KeyboardLayout] matching Gboard's Material 3 visual and
+ * tactile design: per-pointer lingering key previews, right-anchored 2-row accent popups, 6dp
+ * border hysteresis, chorded/slide Shift and ?123 modifiers, selection-based swipe-delete, and
+ * spacebar trackpad dimming.
  */
 @SuppressLint("ViewConstructor")
 class KeyboardView(context: Context, private val theme: KeyboardTheme, private val listener: Listener) : View(context) {
 
     interface Listener {
-        fun onKeyFeedback()
+        fun onKeyFeedback(kind: KeyFeedback = KeyFeedback.STANDARD)
+        fun onKeyReleaseFeedback() {}
         fun onText(text: String)
         fun onDelete(repeat: Int)
-        fun onDeleteWord()
+        fun onDeleteSwipeUpdate(wordCount: Int)
+        fun onDeleteSwipeCommit(commit: Boolean)
         fun onSpace()
         fun onEnter()
         fun onShiftTap()
         fun onShiftDoubleTap()
+        fun onShiftHoldStart()
+        fun onShiftHoldEnd(typedWhileHeld: Boolean)
         fun onSwitch(type: KeyType)
+        fun onSymbolChordEnd()
         fun onCursor(delta: Int)
         fun onSpaceLongPress()
         fun onDeleteRelease()
     }
 
-    /** Draws key previews and accent popups above the keys, including over the suggestion strip. */
+    /** Draws lingering key previews and 2-row accent popups above the keys and strip. */
     var overlay: KeyOverlay? = null
 
     var layout: KeyboardLayout = Layouts.letters(FieldKind.TEXT, false)
         set(value) {
             if (field == value) return
-            cancelAll()
+            if (!preserveTouchesOnLayoutSwap) cancelAll()
             field = value
             requestLayout()
             computeRects()
@@ -77,18 +88,26 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
 
     var locale: Locale = Locale.getDefault()
 
+    var vibrateEnabled: Boolean = true
+
+    private fun tickHaptic(constant: Int) {
+        if (vibrateEnabled) performHapticFeedback(constant)
+    }
+
     private class Slot(val key: Key, val hit: RectF, val face: RectF)
 
     private var slots: List<List<Slot>> = emptyList()
     private val pressed = HashSet<Key>()
+    private var preserveTouchesOnLayoutSwap = false
+    private var spaceTrackpadActive = false
 
     private val keyPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
-    private val mediumFace = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-    private val shadowRect = RectF()
+    private val xBounds = Rect()
+    private var cachedXSize = -1f
+    private var cachedXHeight = 0f
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -96,11 +115,21 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         isHapticFeedbackEnabled = true
     }
 
+    /** Swaps layout without cancelling active pointers (used for ?123 hold/slide chording). */
+    fun setLayoutPreservingTouches(newLayout: KeyboardLayout) {
+        preserveTouchesOnLayoutSwap = true
+        try {
+            layout = newLayout
+        } finally {
+            preserveTouchesOnLayoutSwap = false
+        }
+    }
+
     // region layout and drawing
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
-        val height = (layout.rows.size * theme.rowHeight + theme.dp(4f)).toInt()
+        val height = round(layout.rows.size * theme.rowHeight).toInt()
         setMeasuredDimension(width, height)
     }
 
@@ -112,10 +141,9 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         val usable = (width - side * 2f).coerceAtLeast(1f)
         val unit = usable / layout.units
         val gapX = if (layout.units > 10.5f) theme.dp(2.0f) else theme.gapX
-        val top = theme.dp(2f)
         slots = layout.rows.mapIndexed { r, row ->
             var x = side + layout.indent[r] * unit
-            val y = top + r * theme.rowHeight
+            val y = r * theme.rowHeight
             row.mapIndexed { i, key ->
                 val w = key.width * unit
                 // Hit areas reach the edges and fill the indent, so a touch never lands between keys.
@@ -125,7 +153,13 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                     if (i == row.lastIndex) width.toFloat() else x + w,
                     if (r == layout.rows.lastIndex) height.toFloat() else y + theme.rowHeight,
                 )
-                val face = RectF(x + gapX, y + theme.gapY, x + w - gapX, y + theme.rowHeight - theme.gapY)
+                // Snap faces to whole pixels so corners match Gboard's crisp 7dp radius with zero edge fuzz.
+                val face = RectF(
+                    round(x + gapX),
+                    round(y + theme.gapY),
+                    round(x + w - gapX),
+                    round(y + theme.rowHeight - theme.gapY),
+                )
                 x += w
                 Slot(key, hit, face)
             }
@@ -139,7 +173,8 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         key.type == KeyType.ENTER || key.type == KeyType.TO_SYMBOLS || key.type == KeyType.TO_LETTERS
 
     private fun isSpecial(key: Key, rowIndex: Int): Boolean =
-        (key.type != KeyType.CHAR && key.type != KeyType.SPACE && key.type != KeyType.EMOJI && key.type != KeyType.LANGUAGE) ||
+        (key.type != KeyType.CHAR && key.type != KeyType.SPACE && key.type != KeyType.EMOJI &&
+            key.type != KeyType.LANGUAGE && key.type != KeyType.TO_NUMBERS) ||
             isBottomPunctuation(key, rowIndex)
 
     override fun onDraw(canvas: Canvas) {
@@ -153,53 +188,82 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         val key = slot.key
         val face = slot.face
         val isEnter = key.type == KeyType.ENTER
-        val isShiftActive = key.type == KeyType.SHIFT && shift != ShiftState.OFF
+        val isShiftLocked = key.type == KeyType.SHIFT && shift == ShiftState.LOCKED
+        val special = isSpecial(key, rowIndex)
         val radius = if (isPill(key)) face.height() / 2f else theme.radius
         val isPressed = key in pressed
 
         keyPaint.color = when {
+            isPressed && (special || isEnter) -> theme.pressedSpecialKey
             isPressed -> theme.pressedKey
             isEnter -> theme.enterKey
-            isShiftActive -> theme.accent
-            isSpecial(key, rowIndex) -> theme.specialKey
+            isShiftLocked -> theme.accent
+            special -> theme.specialKey
             else -> theme.key
         }
         canvas.drawRoundRect(face, radius, radius, keyPaint)
 
         val cx = face.centerX()
         val cy = face.centerY()
-        val icon = min(face.height() * 0.50f, theme.dp(23f))
+        val icon = min(face.height() * 0.61f, theme.dp(28.8f))
+        val stroke = theme.dp(2.0f)
+        val glyphAlpha = if (spaceTrackpadActive && key.type != KeyType.SPACE) 90 else 255
+
         when (key.type) {
             KeyType.CHAR -> {
                 val text = display(key.text)
-                labelPaint.color = theme.ink
-                labelPaint.typeface = Typeface.DEFAULT
+                val bottomPunct = isBottomPunctuation(key, rowIndex)
+                labelPaint.color = if (bottomPunct) theme.onSpecialKey else theme.ink
+                labelPaint.alpha = glyphAlpha
+                labelPaint.typeface = theme.keyFace
+                labelPaint.letterSpacing = 0f
                 val charSp = when {
-                    text.length > 1 -> 15.5f
-                    isBottomPunctuation(key, rowIndex) -> 21f
-                    layout.units > 10.5f -> 20.5f
-                    else -> 23f
+                    text.length > 1 -> 16f
+                    bottomPunct -> 25f
+                    layout.units > 10.5f -> 24.5f
+                    else -> 27.5f
                 }
                 labelPaint.textSize = theme.sp(charSp)
-                drawCentered(canvas, text, cx, cy, labelPaint)
+                if (text.length == 1 && !bottomPunct && text[0].isLowerCase()) {
+                    drawOpticalCentered(canvas, text, cx, cy, labelPaint)
+                } else {
+                    drawCentered(canvas, text, cx, cy, labelPaint)
+                }
                 key.hint?.let { hint ->
                     hintPaint.color = theme.hintInk
-                    hintPaint.textSize = theme.sp(10.5f)
-                    canvas.drawText(hint, face.right - theme.dp(5.5f), face.top + theme.sp(12f), hintPaint)
+                    hintPaint.alpha = glyphAlpha
+                    hintPaint.typeface = theme.keyFace
+                    hintPaint.textSize = theme.sp(11.25f)
+                    canvas.drawText(hint, face.right - theme.dp(5.2f), face.top + theme.dp(12.2f), hintPaint)
                 }
             }
-            KeyType.SHIFT -> Icons.draw(
-                canvas,
-                when (shift) {
-                    ShiftState.OFF -> Icons.Kind.SHIFT
-                    ShiftState.ON -> Icons.Kind.SHIFT_ON
-                    ShiftState.LOCKED -> Icons.Kind.SHIFT_LOCKED
-                },
-                cx, cy, icon, if (isShiftActive) theme.onAccent else theme.ink, iconPaint,
-            )
-            KeyType.DELETE -> Icons.draw(canvas, Icons.Kind.DELETE, cx, cy, icon, theme.ink, iconPaint)
-            KeyType.EMOJI -> Icons.draw(canvas, Icons.Kind.EMOJI, cx, cy, icon * 0.92f, theme.ink, iconPaint)
-            KeyType.LANGUAGE -> Icons.draw(canvas, Icons.Kind.GLOBE, cx, cy, icon * 0.92f, theme.ink, iconPaint)
+            KeyType.SHIFT -> {
+                val tint = if (isShiftLocked) theme.onAccent else theme.onSpecialKey
+                iconPaint.alpha = glyphAlpha
+                Icons.draw(
+                    canvas,
+                    when (shift) {
+                        ShiftState.OFF -> Icons.Kind.SHIFT
+                        ShiftState.ON -> Icons.Kind.SHIFT_ON
+                        ShiftState.LOCKED -> Icons.Kind.SHIFT_LOCKED
+                    },
+                    cx, cy, icon, withAlpha(tint, glyphAlpha), iconPaint, stroke,
+                )
+            }
+            KeyType.DELETE -> Icons.draw(canvas, Icons.Kind.DELETE, cx, cy, icon, withAlpha(theme.onSpecialKey, glyphAlpha), iconPaint, stroke)
+            KeyType.EMOJI -> Icons.draw(canvas, Icons.Kind.EMOJI, cx, cy, icon * 0.81f, withAlpha(theme.ink, glyphAlpha), iconPaint, stroke)
+            KeyType.LANGUAGE -> Icons.draw(canvas, Icons.Kind.GLOBE, cx, cy, icon * 0.81f, withAlpha(theme.ink, glyphAlpha), iconPaint, stroke)
+            KeyType.TO_NUMBERS -> {
+                // Gboard's crisp stacked 2-row "12" / "34" numpad key (44x60px with wide tracking).
+                labelPaint.color = withAlpha(theme.ink, glyphAlpha)
+                labelPaint.typeface = theme.keyMediumFace
+                labelPaint.letterSpacing = 0.10f
+                labelPaint.textSize = theme.sp(13.5f)
+                val offset = theme.dp(6.6f)
+                drawCentered(canvas, "12", cx, cy - offset, labelPaint)
+                drawCentered(canvas, "34", cx, cy + offset, labelPaint)
+                labelPaint.letterSpacing = 0f
+            }
             KeyType.ENTER -> {
                 val kind = when (enterLook) {
                     EnterLook.NEWLINE -> Icons.Kind.ENTER
@@ -208,49 +272,86 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                     EnterLook.NEXT, EnterLook.GO -> Icons.Kind.NEXT
                     EnterLook.DONE -> Icons.Kind.DONE
                 }
-                Icons.draw(canvas, kind, cx, cy, icon, theme.onEnterKey, iconPaint)
+                Icons.draw(canvas, kind, cx, cy, icon, withAlpha(theme.onEnterKey, glyphAlpha), iconPaint, stroke)
             }
             KeyType.SPACE -> if (spaceLabel.isNotEmpty() && face.width() > theme.dp(90f)) {
                 labelPaint.color = theme.muted
-                labelPaint.typeface = Typeface.DEFAULT
-                labelPaint.textSize = theme.sp(12f)
+                labelPaint.typeface = theme.keyFace
+                labelPaint.textSize = theme.sp(12.5f)
                 drawCentered(canvas, spaceLabel, cx, cy, labelPaint)
             }
             else -> {
-                labelPaint.color = theme.ink
-                labelPaint.typeface = mediumFace
-                labelPaint.textSize = theme.sp(14.5f)
+                labelPaint.color = withAlpha(theme.onSpecialKey, glyphAlpha)
+                labelPaint.typeface = theme.keyMediumFace
+                labelPaint.letterSpacing = if (key.type == KeyType.TO_SYMBOLS) -0.05f else 0f
+                val labelSp = if (key.type == KeyType.TO_MORE_SYMBOLS) 16.5f else 18.5f
+                labelPaint.textSize = theme.sp(labelSp)
                 drawCentered(canvas, key.text, cx, cy, labelPaint)
+                labelPaint.letterSpacing = 0f
             }
         }
+        labelPaint.alpha = 255
+        hintPaint.alpha = 255
+    }
+
+    private fun withAlpha(color: Int, alpha: Int): Int = (color and 0x00FFFFFF) or ((alpha and 0xFF) shl 24)
+
+    /** Centers single letters by optical x-height so lowercase keys align evenly like Gboard. */
+    private fun drawOpticalCentered(canvas: Canvas, text: String, cx: Float, cy: Float, paint: Paint) {
+        if (cachedXSize != paint.textSize) {
+            cachedXSize = paint.textSize
+            paint.getTextBounds("x", 0, 1, xBounds)
+            cachedXHeight = xBounds.height().toFloat()
+        }
+        canvas.drawText(text, cx, cy + cachedXHeight * 0.52f, paint)
     }
 
     private fun drawCentered(canvas: Canvas, text: String, cx: Float, cy: Float, paint: Paint) {
         val fm = paint.fontMetrics
-        canvas.drawText(text, cx, cy - (fm.ascent + fm.descent) / 2, paint)
+        canvas.drawText(text, cx, cy - (fm.ascent + fm.descent) / 2f, paint)
     }
 
-    /** A character as typed now: upper case while Shift is on. */
-    fun display(text: String): String = if (shift != ShiftState.OFF && layout.name == "letters") text.uppercase(locale) else text
+    /** A character as typed now: upper case while Shift is on, preserving ß in popups cleanly. */
+    fun display(text: String): String = when {
+        shift == ShiftState.OFF || layout.name != "letters" -> text
+        text == "ß" -> "ß"
+        else -> text.uppercase(locale)
+    }
 
     // endregion
 
     // region touch
 
-    private inner class Touch(val id: Int, var slot: Slot, val downX: Float) {
+    private inner class Touch(val id: Int, var slot: Slot, val downX: Float, val downY: Float) {
         var done = false
         var longPressed = false
+        var popupMoved = false
         var choices: List<String> = emptyList()
         var choice = 0
         var dragging = false
         var cursorAnchorX = downX
         var deleteRepeats = 0
+        var deleteSwipeWords = 0
+        var deleteDidRepeat = false
+        var chordShift = false
+        var chordTyped = false
+        var chordSymbol = false
+        var slideFromModifier = false
+        var slidOff = false
         val longPress = Runnable { onLongPress(this) }
         val repeat = object : Runnable {
             override fun run() {
+                deleteDidRepeat = true
                 deleteRepeats++
-                listener.onDelete(deleteRepeats)
-                handler.postDelayed(this, if (deleteRepeats > 12) REPEAT_FAST_MS else REPEAT_MS)
+                if (deleteRepeats > WORD_DELETE_AFTER) {
+                    tickHaptic(HapticFeedbackConstants.CLOCK_TICK)
+                    listener.onDelete(deleteRepeats)
+                    handler.postDelayed(this, REPEAT_WORD_MS)
+                } else {
+                    tickHaptic(HapticFeedbackConstants.CLOCK_TICK)
+                    listener.onDelete(deleteRepeats)
+                    handler.postDelayed(this, REPEAT_CHAR_MS)
+                }
             }
         }
     }
@@ -270,7 +371,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 val i = event.actionIndex
-                touches.remove(event.getPointerId(i))?.let { up(it) }
+                touches.remove(event.getPointerId(i))?.let { up(it, event.getX(i), event.getY(i)) }
             }
             MotionEvent.ACTION_CANCEL -> cancelAll()
         }
@@ -283,23 +384,58 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         return row.firstOrNull { x < it.hit.right } ?: row.last()
     }
 
+    private fun isOutsideWithSlop(rect: RectF, x: Float, y: Float, slop: Float): Boolean =
+        x < rect.left - slop || x > rect.right + slop || y < rect.top - slop || y > rect.bottom + slop
+
     private fun down(id: Int, x: Float, y: Float, time: Long) {
         val slot = slotAt(x, y) ?: return
-        // Rollover: a new finger types the key still held by another finger.
-        touches.values.filter { it.slot.key.type == KeyType.CHAR && !it.done && !it.longPressed }.forEach { other ->
-            commitChar(other)
+        // Rollover: flush any older held CHAR, SPACE, or single-tap DELETE so two-thumb order is always exact.
+        touches.values.filter { !it.done && !it.longPressed && !it.dragging }.forEach { other ->
+            when (other.slot.key.type) {
+                KeyType.CHAR -> {
+                    commitChar(other)
+                    press(other.slot.key, false)
+                    overlay?.hidePreview(other.id, linger = true)
+                }
+                KeyType.SPACE -> if (slot.key.type == KeyType.CHAR || slot.key.type == KeyType.SPACE) {
+                    other.done = true
+                    handler.removeCallbacks(other.longPress)
+                    press(other.slot.key, false)
+                    listener.onSpace()
+                }
+                KeyType.DELETE -> if (!other.deleteDidRepeat && (slot.key.type == KeyType.CHAR || slot.key.type == KeyType.SPACE)) {
+                    other.done = true
+                    handler.removeCallbacks(other.repeat)
+                    press(other.slot.key, false)
+                    listener.onDelete(0)
+                }
+                else -> Unit
+            }
         }
-        val touch = Touch(id, slot, x)
+        // Mark any held Shift or ?123 modifier as having chorded with another key.
+        if (slot.key.type == KeyType.CHAR) {
+            touches.values.forEach { other ->
+                if (other.chordShift || other.chordSymbol) other.chordTyped = true
+            }
+        }
+
+        val touch = Touch(id, slot, x, y)
         touches[id] = touch
         press(slot.key, true)
-        listener.onKeyFeedback()
+        val feedback = when (slot.key.type) {
+            KeyType.DELETE -> KeyFeedback.DELETE
+            KeyType.SPACE -> KeyFeedback.SPACE
+            KeyType.ENTER -> KeyFeedback.ENTER
+            else -> KeyFeedback.STANDARD
+        }
+        listener.onKeyFeedback(feedback)
         when (slot.key.type) {
             KeyType.CHAR -> {
-                overlay?.showPreview(faceInOverlay(slot), display(slot.key.text))
+                overlay?.showPreview(id, faceInOverlay(slot), display(slot.key.text))
                 if (slot.key.popup.isNotEmpty()) handler.postDelayed(touch.longPress, LONG_PRESS_MS)
             }
             KeyType.DELETE -> {
-                listener.onDelete(0)
+                // Delay single delete until release or hold so swipe-left can highlight cleanly first.
                 handler.postDelayed(touch.repeat, REPEAT_START_MS)
             }
             KeyType.SHIFT -> {
@@ -308,13 +444,20 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                     listener.onShiftDoubleTap()
                 } else {
                     lastShiftTap = time
-                    listener.onShiftTap()
+                    touch.chordShift = true
+                    listener.onShiftHoldStart()
                 }
             }
-            KeyType.TO_SYMBOLS, KeyType.TO_LETTERS, KeyType.TO_MORE_SYMBOLS, KeyType.TO_NUMBERS, KeyType.EMOJI -> {
+            KeyType.TO_SYMBOLS -> {
+                // Switch to symbols while keeping the touch live for Gboard's slide-to-one-symbol gesture.
+                touch.chordSymbol = true
+                listener.onSwitch(KeyType.TO_SYMBOLS)
+            }
+            KeyType.TO_LETTERS, KeyType.TO_MORE_SYMBOLS, KeyType.TO_NUMBERS -> {
                 touch.done = true
                 listener.onSwitch(slot.key.type)
             }
+            KeyType.EMOJI -> Unit // Fires on release, like Gboard.
             KeyType.LANGUAGE -> handler.postDelayed(touch.longPress, SPACE_LONG_PRESS_MS)
             KeyType.SPACE -> handler.postDelayed(touch.longPress, SPACE_LONG_PRESS_MS)
             KeyType.ENTER -> Unit
@@ -324,10 +467,39 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
     private fun move(t: Touch, x: Float, y: Float) {
         when {
             t.longPressed && t.choices.isNotEmpty() -> {
-                val idx = overlay?.choiceAt(x + overlayDx()) ?: 0
-                if (idx != t.choice) {
-                    t.choice = idx
-                    overlay?.selectChoice(idx)
+                val slop = theme.dp(10f)
+                if (!t.popupMoved && (abs(x - t.downX) > slop || abs(y - t.downY) > slop)) {
+                    t.popupMoved = true
+                }
+                if (t.popupMoved) {
+                    val idx = overlay?.choiceAt(x + overlayDx(), y + overlayDy()) ?: t.choice
+                    if (idx != t.choice) {
+                        t.choice = idx
+                        tickHaptic(HapticFeedbackConstants.CLOCK_TICK)
+                        overlay?.selectChoice(idx)
+                    }
+                }
+            }
+            t.chordShift && !t.chordTyped -> {
+                // Sliding from Shift onto a letter key types one capital letter on release (Gboard Shift-slide).
+                val now = slotAt(x, y) ?: return
+                if (now.key.type == KeyType.CHAR && isOutsideWithSlop(t.slot.face, x, y, theme.dp(6f))) {
+                    press(t.slot.key, false)
+                    t.slot = now
+                    t.slideFromModifier = true
+                    press(now.key, true)
+                    overlay?.showPreview(t.id, faceInOverlay(now), display(now.key.text))
+                }
+            }
+            t.chordSymbol && !t.chordTyped -> {
+                // Sliding from ?123 onto any symbol types that symbol on release and bounces back to letters.
+                val now = slotAt(x, y) ?: return
+                if (now.key.type == KeyType.CHAR && isOutsideWithSlop(t.slot.face, x, y, theme.dp(6f))) {
+                    press(t.slot.key, false)
+                    t.slot = now
+                    t.slideFromModifier = true
+                    press(now.key, true)
+                    overlay?.showPreview(t.id, faceInOverlay(now), display(now.key.text))
                 }
             }
             t.slot.key.type == KeyType.SPACE -> {
@@ -336,64 +508,137 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                     t.dragging = true
                     t.cursorAnchorX = x
                     handler.removeCallbacks(t.longPress)
+                    if (!spaceTrackpadActive) {
+                        spaceTrackpadActive = true
+                        invalidate()
+                    }
                 }
                 if (t.dragging) {
                     val steps = ((x - t.cursorAnchorX) / step).toInt()
                     if (steps != 0) {
                         t.cursorAnchorX += steps * step
-                        performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                        tickHaptic(HapticFeedbackConstants.CLOCK_TICK)
                         listener.onCursor(steps)
+                    }
+                } else {
+                    val off = isOutsideWithSlop(t.slot.face, x, y, theme.dp(20f))
+                    if (off != t.slidOff) {
+                        t.slidOff = off
+                        press(t.slot.key, !off)
                     }
                 }
             }
             t.slot.key.type == KeyType.DELETE -> {
-                // Swipe left on Delete to delete whole words, Gboard-style.
+                // Selection-based swipe-delete: slide left to highlight words, slide right to unselect, commit on lift.
                 val step = theme.dp(WORD_DELETE_STEP_DP)
-                if (!t.dragging && t.downX - x > theme.dp(20f)) {
+                val dx = t.downX - x
+                if (!t.dragging && !t.deleteDidRepeat && dx > theme.dp(18f)) {
                     t.dragging = true
-                    t.cursorAnchorX = x
                     handler.removeCallbacks(t.repeat)
-                    performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
-                    listener.onDeleteWord()
-                } else if (t.dragging && t.cursorAnchorX - x >= step) {
-                    t.cursorAnchorX -= step
-                    performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
-                    listener.onDeleteWord()
+                }
+                if (t.dragging) {
+                    // Add 4dp hysteresis at word boundaries so thumb jitter never buzzes back and forth.
+                    val hyst = theme.dp(4f)
+                    val target = if (dx <= theme.dp(14f)) {
+                        0
+                    } else {
+                        val raw = ((dx - theme.dp(12f)) / step).toInt() + 1
+                        if (raw > t.deleteSwipeWords) {
+                            if (dx >= theme.dp(12f) + (t.deleteSwipeWords) * step + hyst) raw else t.deleteSwipeWords
+                        } else if (raw < t.deleteSwipeWords) {
+                            if (dx <= theme.dp(12f) + (t.deleteSwipeWords - 1) * step - hyst) raw else t.deleteSwipeWords
+                        } else {
+                            t.deleteSwipeWords
+                        }
+                    }
+                    if (target != t.deleteSwipeWords) {
+                        t.deleteSwipeWords = target
+                        tickHaptic(HapticFeedbackConstants.CLOCK_TICK)
+                        listener.onDeleteSwipeUpdate(target)
+                    }
+                }
+            }
+            t.slot.key.type == KeyType.ENTER || t.slot.key.type == KeyType.EMOJI -> {
+                val off = isOutsideWithSlop(t.slot.face, x, y, theme.dp(18f))
+                if (off != t.slidOff) {
+                    t.slidOff = off
+                    press(t.slot.key, !off)
                 }
             }
             t.slot.key.type == KeyType.CHAR && !t.done -> {
-                // Sliding to a neighbour before release types the neighbour, as on Gboard.
-                val now = slotAt(x, y) ?: return
-                if (now !== t.slot && now.key.type == KeyType.CHAR) {
-                    press(t.slot.key, false)
-                    handler.removeCallbacks(t.longPress)
-                    t.slot = now
-                    press(now.key, true)
-                    overlay?.showPreview(faceInOverlay(now), display(now.key.text))
-                    if (now.key.popup.isNotEmpty()) handler.postDelayed(t.longPress, LONG_PRESS_MS)
+                // Slide-to-neighbor with 6dp border hysteresis so natural thumb roll never misfires.
+                if (isOutsideWithSlop(t.slot.hit, x, y, theme.dp(6f))) {
+                    val now = slotAt(x, y) ?: return
+                    if (now !== t.slot && now.key.type == KeyType.CHAR) {
+                        press(t.slot.key, false)
+                        handler.removeCallbacks(t.longPress)
+                        t.slot = now
+                        press(now.key, true)
+                        overlay?.showPreview(t.id, faceInOverlay(now), display(now.key.text))
+                        if (now.key.popup.isNotEmpty()) handler.postDelayed(t.longPress, LONG_PRESS_MS)
+                    }
                 }
             }
         }
     }
 
-    private fun up(t: Touch) {
+    private fun up(t: Touch, x: Float, y: Float) {
         handler.removeCallbacks(t.longPress)
         handler.removeCallbacks(t.repeat)
         press(t.slot.key, false)
-        when (t.slot.key.type) {
-            KeyType.CHAR -> {
+        if (spaceTrackpadActive && touches.values.none { it.slot.key.type == KeyType.SPACE && it.dragging }) {
+            spaceTrackpadActive = false
+            invalidate()
+        }
+        when {
+            t.chordShift && !t.slideFromModifier -> {
+                // Commit any chorded CHAR pointer still held before dropping Shift so Shift-up-first types uppercase!
+                touches.values.filter { it.slot.key.type == KeyType.CHAR && !it.done && !it.longPressed }.forEach { other ->
+                    commitChar(other)
+                    press(other.slot.key, false)
+                    overlay?.hidePreview(other.id, linger = true)
+                    t.chordTyped = true
+                }
+                listener.onShiftHoldEnd(t.chordTyped)
+            }
+            t.chordSymbol && !t.slideFromModifier -> {
+                // Commit any chorded symbol still held before bouncing back to letters.
+                touches.values.filter { it.slot.key.type == KeyType.CHAR && !it.done && !it.longPressed }.forEach { other ->
+                    commitChar(other)
+                    press(other.slot.key, false)
+                    overlay?.hidePreview(other.id, linger = true)
+                    t.chordTyped = true
+                }
+                if (t.chordTyped) listener.onSymbolChordEnd()
+            }
+            t.slot.key.type == KeyType.CHAR -> {
                 if (t.longPressed) {
                     t.choices.getOrNull(t.choice)?.let { listener.onText(display(it)) }
                     overlay?.hideChoices()
                 } else {
                     commitChar(t)
                 }
-                overlay?.hidePreview()
+                overlay?.hidePreview(t.id, linger = true)
+                if (t.slideFromModifier) {
+                    if (t.chordShift) listener.onShiftHoldEnd(true)
+                    if (t.chordSymbol) listener.onSymbolChordEnd()
+                }
+                listener.onKeyReleaseFeedback()
             }
-            KeyType.SPACE -> if (!t.dragging && !t.longPressed) listener.onSpace()
-            KeyType.LANGUAGE -> if (!t.longPressed) listener.onSwitch(KeyType.LANGUAGE)
-            KeyType.ENTER -> listener.onEnter()
-            KeyType.DELETE -> listener.onDeleteRelease()
+            t.slot.key.type == KeyType.SPACE -> if (!t.done && !t.dragging && !t.longPressed && !t.slidOff) listener.onSpace()
+            t.slot.key.type == KeyType.LANGUAGE -> if (!t.longPressed) listener.onSwitch(KeyType.LANGUAGE)
+            t.slot.key.type == KeyType.EMOJI -> if (!t.slidOff) listener.onSwitch(KeyType.EMOJI)
+            t.slot.key.type == KeyType.ENTER -> if (!t.slidOff) listener.onEnter()
+            t.slot.key.type == KeyType.DELETE -> {
+                if (t.dragging) {
+                    listener.onDeleteSwipeCommit(t.deleteSwipeWords > 0)
+                } else if (!t.done && !t.deleteDidRepeat) {
+                    listener.onDelete(0)
+                    listener.onDeleteRelease()
+                } else if (!t.done) {
+                    listener.onDeleteRelease()
+                }
+            }
             else -> Unit
         }
     }
@@ -410,29 +655,42 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         when (t.slot.key.type) {
             KeyType.SPACE, KeyType.LANGUAGE -> {
                 t.longPressed = true
+                tickHaptic(HapticFeedbackConstants.LONG_PRESS)
                 listener.onSpaceLongPress()
             }
             KeyType.CHAR -> {
                 t.longPressed = true
-                t.choices = t.slot.key.popup
+                t.popupMoved = false
+                val raw = t.slot.key.popup
+                val face = faceInOverlay(t.slot)
+                val rightSide = face.centerX() > width / 2f
+                // Keep index 0 as default; KeyOverlay mirrors columns per row on right half so default sits
+                // directly above the finger in the bottom row for both 1-row and 2-row popups!
+                t.choices = raw
                 t.choice = 0
-                performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-                overlay?.hidePreview()
-                overlay?.showChoices(faceInOverlay(t.slot), t.choices.map(::display))
+                tickHaptic(HapticFeedbackConstants.LONG_PRESS)
+                overlay?.hidePreview(t.id, linger = false)
+                overlay?.showChoices(face, raw.map(::display), 0, rightSide)
             }
             else -> Unit
         }
     }
 
     fun cancelAll() {
+        var hadShiftHold = false
         for (t in touches.values) {
             handler.removeCallbacks(t.longPress)
             handler.removeCallbacks(t.repeat)
+            if (t.chordShift) hadShiftHold = true
+            if (t.slot.key.type == KeyType.DELETE && t.dragging) {
+                listener.onDeleteSwipeCommit(false)
+            }
         }
         touches.clear()
         pressed.clear()
-        overlay?.hidePreview()
-        overlay?.hideChoices()
+        spaceTrackpadActive = false
+        overlay?.clearAll()
+        if (hadShiftHold) listener.onShiftHoldEnd(true)
         invalidate()
     }
 
@@ -456,6 +714,13 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         return (loc[0] - overlayLoc[0]).toFloat()
     }
 
+    private fun overlayDy(): Float {
+        val o = overlay ?: return 0f
+        getLocationInWindow(loc)
+        o.getLocationInWindow(overlayLoc)
+        return (loc[1] - overlayLoc[1]).toFloat()
+    }
+
     private fun faceInOverlay(slot: Slot): RectF {
         val o = overlay ?: return RectF(slot.face)
         getLocationInWindow(loc)
@@ -466,26 +731,31 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
     // endregion
 
     private companion object {
-        const val LONG_PRESS_MS = 320L
-        const val SPACE_LONG_PRESS_MS = 550L
+        const val LONG_PRESS_MS = 300L
+        const val SPACE_LONG_PRESS_MS = 520L
         const val DOUBLE_TAP_MS = 320L
-        const val REPEAT_START_MS = 380L
-        const val REPEAT_MS = 55L
-        const val REPEAT_FAST_MS = 90L
+        const val REPEAT_START_MS = 360L
+        const val REPEAT_CHAR_MS = 55L
+        const val REPEAT_WORD_MS = 180L
+        const val WORD_DELETE_AFTER = 14
         const val CURSOR_STEP_DP = 11f
         const val WORD_DELETE_STEP_DP = 24f
     }
 }
 
-/** Key previews and the long-press accent row, drawn above everything in the keyboard window. */
+/**
+ * Per-pointer lingering Material 3 key previews (65ms dwell + 45ms fade) and right-anchored
+ * multi-row long-press accent popups drawn above the keyboard and strip.
+ */
 @SuppressLint("ViewConstructor")
 class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(context) {
-    private var preview: RectF? = null
-    private var previewText = ""
+    private data class PreviewEntry(val rect: RectF, val label: String, var releaseAt: Long = 0L)
+
+    private val previews = LinkedHashMap<Int, PreviewEntry>()
     private var choicesRect: RectF? = null
     private var choices: List<String> = emptyList()
+    private var choiceCells: List<RectF> = emptyList()
     private var selected = 0
-    private var cell = 0f
 
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
@@ -497,82 +767,168 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
 
     override fun onTouchEvent(event: MotionEvent?) = false
 
-    /** Takes no room of its own: the parent stretches it over the strip and keys once they are measured. */
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val h = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) MeasureSpec.getSize(heightMeasureSpec) else 0
         setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), h)
     }
 
-    fun showPreview(key: RectF, label: String) {
-        val h = theme.dp(54f)
-        val w = max(key.width() + theme.dp(10f), theme.dp(42f))
-        val bottom = key.top + theme.dp(4f)
-        val left = (key.centerX() - w / 2).coerceIn(0f, max(0f, width - w))
-        preview = RectF(left, max(0f, bottom - h), left + w, bottom)
-        previewText = label
+    fun showPreview(pointerId: Int, key: RectF, label: String) {
+        val h = theme.dp(56f)
+        val w = max(key.width() + theme.dp(12f), theme.dp(46f))
+        val bottom = key.top - theme.dp(2f)
+        val left = (key.centerX() - w / 2f).coerceIn(theme.dp(2f), max(theme.dp(2f), width - w - theme.dp(2f)))
+        val top = max(0f, bottom - h)
+        previews[pointerId] = PreviewEntry(RectF(round(left), round(top), round(left + w), round(top + h)), label)
         invalidate()
     }
 
-    fun hidePreview() {
-        if (preview != null) { preview = null; invalidate() }
+    fun hidePreview(pointerId: Int, linger: Boolean = true) {
+        val entry = previews[pointerId] ?: return
+        if (!linger) {
+            previews.remove(pointerId)
+            invalidate()
+        } else if (entry.releaseAt == 0L) {
+            entry.releaseAt = SystemClock.uptimeMillis()
+            invalidate()
+        }
     }
 
-    fun showChoices(key: RectF, items: List<String>) {
+    fun showChoices(key: RectF, items: List<String>, defaultIndex: Int, rightAligned: Boolean) {
         choices = items
-        selected = 0
-        cell = max(key.width(), theme.dp(34f))
-        val w = cell * items.size + theme.dp(8f)
-        val h = theme.dp(50f)
-        val bottom = key.top + theme.dp(4f)
-        var left = key.left - theme.dp(4f)
-        if (left + w > width) left = width - w
-        left = max(0f, left)
-        choicesRect = RectF(left, max(0f, bottom - h), left + w, bottom)
+        selected = defaultIndex.coerceIn(0, max(0, items.lastIndex))
+        val pad = theme.dp(5f)
+        val cellW = max(key.width() * 1.05f, theme.dp(38f))
+        val cellH = theme.dp(46f)
+        val cols = if (items.size > 5) ceil(items.size / 2.0).toInt() else items.size
+        val rows = if (items.size > 5) 2 else 1
+        val totalW = cols * cellW + pad * 2f
+        val totalH = rows * cellH + pad * 2f
+        val bottom = key.top - theme.dp(2f)
+        // Anchor directly over the pressed key: grow right on left half, grow left on right half.
+        var left = if (rightAligned) key.right - totalW + pad else key.left - pad
+        left = left.coerceIn(theme.dp(4f), max(theme.dp(4f), width - totalW - theme.dp(4f)))
+        val top = max(theme.dp(2f), bottom - totalH)
+        choicesRect = RectF(round(left), round(top), round(left + totalW), round(top + totalH))
+
+        // Lay out cells with row 0 on the bottom (closest to thumb); mirror columns on the right half
+        // so index 0 (default hint e.g. 7, 8, 9, 0) ALWAYS sits in the bottom-right cell above the finger!
+        val cells = ArrayList<RectF>(items.size)
+        for (i in items.indices) {
+            val rowFromBottom = i / cols
+            val colInRow = i % cols
+            val col = if (rightAligned) (cols - 1) - colInRow else colInRow
+            val visualRow = (rows - 1) - rowFromBottom
+            val l = left + pad + col * cellW
+            val t = top + pad + visualRow * cellH
+            cells.add(RectF(round(l), round(t), round(l + cellW), round(t + cellH)))
+        }
+        choiceCells = cells
         invalidate()
     }
 
-    /** Index of the choice under [x] (overlay coordinates). */
-    fun choiceAt(x: Float): Int {
-        val r = choicesRect ?: return 0
-        return floor((x - r.left - theme.dp(4f)) / cell).toInt().coerceIn(0, max(0, choices.lastIndex))
+    /** Index of the choice closest to ([x], [y]) in overlay coordinates. */
+    fun choiceAt(x: Float, y: Float): Int {
+        if (choiceCells.isEmpty()) return 0
+        var best = selected.coerceIn(0, choiceCells.lastIndex)
+        var bestDist = Float.MAX_VALUE
+        choiceCells.forEachIndexed { i, r ->
+            if (r.contains(x, y)) return i
+            val dx = x - r.centerX()
+            val dy = y - r.centerY()
+            val d = dx * dx + dy * dy
+            if (d < bestDist) {
+                bestDist = d
+                best = i
+            }
+        }
+        return best
     }
 
     fun selectChoice(i: Int) {
-        selected = i
-        invalidate()
+        if (i != selected) {
+            selected = i
+            invalidate()
+        }
     }
 
     fun hideChoices() {
-        if (choicesRect != null) { choicesRect = null; choices = emptyList(); invalidate() }
+        if (choicesRect != null) {
+            choicesRect = null
+            choices = emptyList()
+            choiceCells = emptyList()
+            invalidate()
+        }
+    }
+
+    fun clearAll() {
+        previews.clear()
+        hideChoices()
+        invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
-        preview?.let { r ->
+        val now = SystemClock.uptimeMillis()
+        var needsNextFrame = false
+        val iter = previews.entries.iterator()
+        while (iter.hasNext()) {
+            val e = iter.next().value
+            val alpha = if (e.releaseAt == 0L) {
+                255
+            } else {
+                val elapsed = now - e.releaseAt
+                when {
+                    elapsed < PREVIEW_LINGER_MS -> { needsNextFrame = true; 255 }
+                    elapsed < PREVIEW_LINGER_MS + PREVIEW_FADE_MS -> {
+                        needsNextFrame = true
+                        ((1f - (elapsed - PREVIEW_LINGER_MS).toFloat() / PREVIEW_FADE_MS) * 255f).toInt().coerceIn(0, 255)
+                    }
+                    else -> { iter.remove(); continue }
+                }
+            }
+            val r = e.rect
             bg.color = theme.popup
-            bg.setShadowLayer(theme.dp(6f), 0f, theme.dp(2f), 0x40000000)
-            canvas.drawRoundRect(r, theme.dp(10f), theme.dp(10f), bg)
+            bg.alpha = alpha
+            bg.setShadowLayer(theme.dp(5f), 0f, theme.dp(2f), ((0x32 * alpha) / 255) shl 24)
+            canvas.drawRoundRect(r, theme.dp(12f), theme.dp(12f), bg)
             bg.clearShadowLayer()
-            text.color = theme.ink
-            text.textSize = theme.sp(if (previewText.length > 1) 20f else 28f)
+            text.color = theme.onSpecialKey
+            text.alpha = alpha
+            text.typeface = theme.keyFace
+            text.textSize = theme.sp(if (e.label.length > 1) 20f else 30f)
             val fm = text.fontMetrics
-            canvas.drawText(previewText, r.centerX(), r.centerY() - (fm.ascent + fm.descent) / 2, text)
+            canvas.drawText(e.label, r.centerX(), r.centerY() - (fm.ascent + fm.descent) / 2f, text)
         }
+        bg.alpha = 255
+        text.alpha = 255
+
         choicesRect?.let { r ->
             bg.color = theme.popup
-            bg.setShadowLayer(theme.dp(8f), 0f, theme.dp(3f), 0x48000000)
-            canvas.drawRoundRect(r, theme.dp(10f), theme.dp(10f), bg)
+            bg.setShadowLayer(theme.dp(8f), 0f, theme.dp(3f), 0x44000000)
+            canvas.drawRoundRect(r, theme.dp(14f), theme.dp(14f), bg)
             bg.clearShadowLayer()
             choices.forEachIndexed { i, s ->
-                val cellRect = RectF(r.left + theme.dp(4f) + i * cell, r.top + theme.dp(4f), r.left + theme.dp(4f) + (i + 1) * cell, r.bottom - theme.dp(4f))
+                val cellRect = choiceCells.getOrNull(i) ?: return@forEachIndexed
                 if (i == selected) {
                     bg.color = theme.accent
-                    canvas.drawRoundRect(cellRect, theme.dp(7f), theme.dp(7f), bg)
+                    canvas.drawRoundRect(
+                        RectF(cellRect.left + theme.dp(2f), cellRect.top + theme.dp(2f), cellRect.right - theme.dp(2f), cellRect.bottom - theme.dp(2f)),
+                        theme.dp(10f),
+                        theme.dp(10f),
+                        bg,
+                    )
                 }
-                text.color = if (i == selected) theme.onAccent else theme.ink
-                text.textSize = theme.sp(if (s.length > 2) 15f else 20f)
+                text.color = if (i == selected) theme.onAccent else theme.onSpecialKey
+                text.typeface = theme.keyFace
+                text.textSize = theme.sp(if (s.length > 2) 15f else 22f)
                 val fm = text.fontMetrics
-                canvas.drawText(s, cellRect.centerX(), cellRect.centerY() - (fm.ascent + fm.descent) / 2, text)
+                canvas.drawText(s, cellRect.centerX(), cellRect.centerY() - (fm.ascent + fm.descent) / 2f, text)
             }
         }
+        if (needsNextFrame) postInvalidateOnAnimation()
+    }
+
+    private companion object {
+        const val PREVIEW_LINGER_MS = 65L
+        const val PREVIEW_FADE_MS = 45L
     }
 }
