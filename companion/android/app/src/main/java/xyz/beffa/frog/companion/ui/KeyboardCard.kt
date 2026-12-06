@@ -4,7 +4,6 @@ import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -74,7 +73,6 @@ fun keyboardNextStep(context: android.content.Context, state: KeyboardState) {
 fun KeyboardCard(
     state: KeyboardState,
     onNext: () -> Unit,
-    onUseAccessibility: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val frog = frogColors
@@ -110,17 +108,6 @@ fun KeyboardCard(
                     style = FrogType.caption,
                     color = frog.muted,
                     modifier = Modifier.padding(top = 6.dp),
-                )
-            }
-            if (onUseAccessibility != null) {
-                Text(
-                    "Keep your keyboard? Use Automatic copy instead",
-                    style = FrogType.label,
-                    color = frog.ink,
-                    modifier = Modifier
-                        .padding(top = 10.dp)
-                        .clickable(onClick = onUseAccessibility)
-                        .padding(vertical = 4.dp),
                 )
             }
         }
@@ -215,7 +202,7 @@ fun KeyboardSection(state: KeyboardState, onNext: () -> Unit) {
 @Composable
 fun KeyboardCardPreview() = FrogTheme {
     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        KeyboardCard(KeyboardState(enabled = false, selected = false), {}, {})
-        KeyboardCard(KeyboardState(enabled = true, selected = true), {}, null)
+        KeyboardCard(KeyboardState(enabled = false, selected = false), {})
+        KeyboardCard(KeyboardState(enabled = true, selected = true), {})
     }
 }

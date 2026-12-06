@@ -32,14 +32,11 @@ fun SettingsScreen(controller: CompanionController, status: CompanionStatus, onB
     SettingsContent(
         status = status,
         deviceName = controller.deviceName(),
-        autoCopy = rememberAutoCopyState(),
         keyboard = rememberKeyboardState(),
         onKeyboardNext = { keyboardNextStep(context, it) },
         backgroundReady = rememberBackgroundReady(),
         onBack = onBack,
         onUnpair = { confirmUnpair = true },
-        onOpenAutoCopy = { openAutoCopySettings(context) },
-        onOpenAppInfo = { openAutoCopyAppInfo(context) },
         onOpenBatterySettings = { openBatterySettings(context) },
         onAddTile = { requestAddSendTile(context) },
     )
@@ -66,12 +63,9 @@ fun SettingsScreen(controller: CompanionController, status: CompanionStatus, onB
 fun SettingsContent(
     status: CompanionStatus,
     deviceName: String,
-    autoCopy: AutoCopyState,
     backgroundReady: Boolean,
     onBack: () -> Unit,
     onUnpair: () -> Unit,
-    onOpenAutoCopy: () -> Unit,
-    onOpenAppInfo: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     onAddTile: () -> Unit,
     showAddTile: Boolean = canRequestTile,
@@ -104,7 +98,6 @@ fun SettingsContent(
                 }
             }
             item { KeyboardSection(keyboard) { onKeyboardNext(keyboard) } }
-            item { AutoCopySection(autoCopy, onOpenAutoCopy, onOpenAppInfo) }
             item {
                 FrogSection("Background") {
                     row {
@@ -151,9 +144,8 @@ private fun SettingsPreview(dark: Boolean) = FrogTheme(dark = dark) {
     SettingsContent(
         status = CompanionStatus(paired = true, macName = "Studio Mac", link = Link.WIFI),
         deviceName = "Pixel 9 Pro",
-        autoCopy = AutoCopyState(on = true, mayNeedRestrictedSettings = false),
         backgroundReady = false,
-        onBack = {}, onUnpair = {}, onOpenAutoCopy = {}, onOpenAppInfo = {}, onOpenBatterySettings = {}, onAddTile = {},
+        onBack = {}, onUnpair = {}, onOpenBatterySettings = {}, onAddTile = {},
         showAddTile = Build.VERSION.SDK_INT >= 33,
     )
 }

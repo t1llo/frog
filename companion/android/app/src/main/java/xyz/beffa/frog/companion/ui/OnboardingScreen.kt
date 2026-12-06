@@ -83,10 +83,7 @@ fun OnboardingScreen(onDone: () -> Unit) {
     OnboardingContent(
         asks = asks,
         granted = grants,
-        autoCopy = rememberAutoCopyState(),
         onAllow = { ask -> launcher.launch(ask.permissions.toTypedArray()) },
-        onOpenAutoCopy = { openAutoCopySettings(context) },
-        onOpenAppInfo = { openAutoCopyAppInfo(context) },
         onDone = onDone,
     )
 }
@@ -95,10 +92,7 @@ fun OnboardingScreen(onDone: () -> Unit) {
 private fun OnboardingContent(
     asks: List<PermissionAsk>,
     granted: List<Boolean>,
-    autoCopy: AutoCopyState,
     onAllow: (PermissionAsk) -> Unit,
-    onOpenAutoCopy: () -> Unit,
-    onOpenAppInfo: () -> Unit,
     onDone: () -> Unit,
 ) {
     val frog = frogColors
@@ -121,13 +115,9 @@ private fun OnboardingContent(
             }
         }
         Spacer(Modifier.height(FrogSize.sectionSpacing))
-        if (autoCopy.on) {
-            AutoCopyCard(autoCopy, onOpenAutoCopy, onOpenAppInfo)
-        } else {
-            val context = androidx.compose.ui.platform.LocalContext.current
-            val keyboard = rememberKeyboardState()
-            KeyboardCard(keyboard, { keyboardNextStep(context, keyboard) }, onOpenAutoCopy)
-        }
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val keyboard = rememberKeyboardState()
+        KeyboardCard(keyboard, { keyboardNextStep(context, keyboard) })
     }
 }
 
@@ -139,8 +129,7 @@ private fun OnboardingPreview(dark: Boolean) = FrogTheme(dark = dark) {
     OnboardingContent(
         asks = asks,
         granted = asks.mapIndexed { i, _ -> i == 0 },
-        autoCopy = AutoCopyState(on = false, mayNeedRestrictedSettings = true),
-        onAllow = {}, onOpenAutoCopy = {}, onOpenAppInfo = {}, onDone = {},
+        onAllow = {}, onDone = {},
     )
 }
 

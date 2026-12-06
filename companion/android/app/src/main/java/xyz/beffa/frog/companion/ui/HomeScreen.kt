@@ -81,7 +81,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.beffa.frog.companion.R
-import xyz.beffa.frog.companion.clipboard.AutoCopy
 import xyz.beffa.frog.companion.clipboard.ContentReader
 import xyz.beffa.frog.companion.clipboard.OutgoingItem
 import xyz.beffa.frog.companion.clipboard.TooLargeException
@@ -142,7 +141,6 @@ fun HomeScreen(controller: CompanionController, status: CompanionStatus, onOpenS
         now = now,
         openedAt = openedAt,
         copiedId = copied,
-        autoCopy = rememberAutoCopyState(),
         keyboard = rememberKeyboardState(),
         onSend = {
             // The app has window focus here, so it may read the clipboard directly.
@@ -154,8 +152,6 @@ fun HomeScreen(controller: CompanionController, status: CompanionStatus, onOpenS
             }
         },
         onCopy = { item ->
-            // Your Mac has this clip already: the copy overlay must not send it straight back.
-            AutoCopy.appliedFromMac()
             if (copyToPhone(context, item)) {
                 copied = item.id
                 copies++
@@ -170,8 +166,6 @@ fun HomeScreen(controller: CompanionController, status: CompanionStatus, onOpenS
         onAddTile = { requestAddSendTile(context) },
         backgroundReady = rememberBackgroundReady(),
         onOpenBatterySettings = { openBatterySettings(context) },
-        onOpenAutoCopy = { openAutoCopySettings(context) },
-        onOpenAppInfo = { openAutoCopyAppInfo(context) },
         onKeyboardNext = { state -> keyboardNextStep(context, state) },
     )
 }
@@ -192,7 +186,6 @@ fun HomeContent(
     history: List<HistoryItem>,
     now: Long,
     openedAt: Long,
-    autoCopy: AutoCopyState,
     onSend: () -> Unit,
     onCopy: (HistoryItem) -> Unit,
     onResend: (HistoryItem) -> Unit,
@@ -200,8 +193,6 @@ fun HomeContent(
     onAddTile: () -> Unit,
     backgroundReady: Boolean,
     onOpenBatterySettings: () -> Unit,
-    onOpenAutoCopy: () -> Unit,
-    onOpenAppInfo: () -> Unit,
     copiedId: String? = null,
     showAddTile: Boolean = canRequestTile,
     keyboard: KeyboardState = KeyboardState(enabled = false, selected = false),
@@ -237,13 +228,13 @@ fun HomeContent(
             item(key = "background") {
                 BackgroundAccess(backgroundReady, onOpenBatterySettings, Modifier.padding(top = 12.dp))
             }
-            if (!keyboard.selected && !autoCopy.on) {
+            if (!keyboard.selected) {
                 item(key = "keyboard") {
-                    KeyboardCard(keyboard, { onKeyboardNext(keyboard) }, onOpenAutoCopy, Modifier.padding(top = 12.dp))
+                    KeyboardCard(keyboard, { onKeyboardNext(keyboard) }, Modifier.padding(top = 12.dp))
                 }
             }
             item(key = "how") {
-                HowToSend(autoCopy.on || keyboard.selected, showAddTile, onAddTile, Modifier.padding(top = FrogSize.sectionSpacing))
+                HowToSend(keyboard.selected, showAddTile, onAddTile, Modifier.padding(top = FrogSize.sectionSpacing))
             }
             item(key = "recent-title") { RecentHeader(history.size, Modifier.padding(top = FrogSize.sectionSpacing)) }
             if (history.isNotEmpty()) {
@@ -675,7 +666,6 @@ private fun HomePreview(history: List<HistoryItem>, link: Link, dark: Boolean = 
             history = history,
             now = PREVIEW_NOW,
             openedAt = PREVIEW_NOW,
-            autoCopy = AutoCopyState(on = false, mayNeedRestrictedSettings = true),
             onSend = {},
             onCopy = {},
             onResend = {},
@@ -683,8 +673,6 @@ private fun HomePreview(history: List<HistoryItem>, link: Link, dark: Boolean = 
             onAddTile = {},
             backgroundReady = backgroundReady,
             onOpenBatterySettings = {},
-            onOpenAutoCopy = {},
-            onOpenAppInfo = {},
             showAddTile = true,
         )
     }

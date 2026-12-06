@@ -26,7 +26,6 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
-import xyz.beffa.frog.companion.clipboard.AutoCopy
 import xyz.beffa.frog.companion.clipboard.IncomingClips
 import xyz.beffa.frog.companion.clipboard.OutgoingItem
 import xyz.beffa.frog.companion.clipboard.fingerprint
@@ -249,7 +248,6 @@ class CompanionController(context: Context) : Session.Handler {
     override suspend fun onClip(session: Session, clip: Message.Clip): Boolean {
         if (clip.id in receivedIds) return true
         lastReceivedFingerprint = fingerprint(clip.kind, clip.body)
-        AutoCopy.appliedFromMac()
         val stored = try {
             incoming.store(clip)
         } catch (e: Exception) {

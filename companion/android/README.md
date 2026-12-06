@@ -3,7 +3,7 @@
 Frog Companion is the Android side of Frog's **Phone** feature. It keeps one Android phone and Frog on your Mac in sync:
 
 - What you copy on the Mac lands on the phone's clipboard. Files are saved to Downloads.
-- What you copy on the phone lands on the Mac's clipboard on its own while **Frog Keyboard** is your keyboard, including codes you tap in an authenticator app. Without it, **Automatic copy** does the same through an accessibility service.
+- What you copy on the phone lands on the Mac's clipboard on its own while **Frog Keyboard** is your keyboard, including codes you tap in an authenticator app.
 - Shared text, photos and files go to the Mac from the share sheet; the notification, a Quick Settings tile and the launcher shortcut send the clipboard with one tap.
 - The history keeps recent clips in both directions; tap one to copy it again.
 
@@ -20,12 +20,6 @@ Android 10+ lets only the app on screen and the keyboard in use read the clipboa
 - Long-press the space bar to switch keyboards. Settings → Frog Keyboard has its switches.
 
 Turn it on from the card in the app: **Turn on Frog Keyboard** (Android's keyboard list), then **Switch to Frog Keyboard**. Not there yet: swipe typing, voice typing, emoji search and skin tones, and next-word prediction.
-
-### Automatic copy
-
-For people who keep another keyboard. Automatic copy is an accessibility service that notices *that* you copied something: a Copy button or menu item, a "Copied" message, or the clipboard preview Android 13+ shows after every copy. It then opens an invisible window for a fraction of a second, reads the clip while that window has focus, and sends it. It doesn't read anything else on screen and keeps nothing. It stays out of the way while Frog Keyboard is in use.
-
-Turn it on from Settings in the app, or Settings → Accessibility → Frog Companion. On Android 13+ an app installed outside the Play Store needs one extra step first: App info → ⋮ → **Allow restricted settings**.
 
 Once paired, the app reconnects on its own: it tries the Mac's last addresses, then Bonjour, then Bluetooth LE, retries at most every 15 seconds, and connects within moments when Wi-Fi comes back or the Mac's Bonjour service appears.
 
