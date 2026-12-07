@@ -115,7 +115,7 @@ struct PopupWindowSizing: NSViewRepresentable {
 
         private func resizeNow() {
             // Only borderless popups: the settings window sizes itself.
-            guard !resizing, let window, window.styleMask.contains(.borderless), bounds.width > 0, bounds.height > 0 else { return }
+            guard !resizing, let window, window.styleMask == .borderless && window.isVisible, bounds.width > 0, bounds.height > 0 else { return }
             let size = NSSize(width: ceil(bounds.width), height: ceil(bounds.height))
             let current = window.contentRect(forFrameRect: window.frame).size
             guard abs(current.width - size.width) > 0.5 || abs(current.height - size.height) > 0.5 else { return }

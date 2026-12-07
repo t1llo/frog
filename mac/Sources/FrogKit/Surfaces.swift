@@ -232,7 +232,7 @@ private struct FrogControlSurface: ViewModifier {
     func body(content: Content) -> some View {
         let corner = radius ?? (capsule ? (height ?? FrogStyle.controlHeight) / 2 : FrogStyle.controlRadius)
         let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
-        content.frame(minHeight: height)
+        content.frame(height: height)
             .background {
                 ZStack {
                     shape.fill(FrogStyle.control).opacity(faded ? FrogStyle.disabledOpacity : 1)

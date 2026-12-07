@@ -1,4 +1,5 @@
 public import SwiftUI
+import AppKit
 import FrogKit
 
 /// The Models page of the settings window: which model each feature uses, the models on this Mac with their downloads,
@@ -52,19 +53,42 @@ public struct ModelsPage: View {
     // MARK: Choices
 
     private var choices: some View {
-        FrogSection("Use", footer: footer) {
+        FrogSection("Use") {
             ForEach([ModelUse.writing, .explain], id: \.self) { use in
                 FrogRow(use.title, caption: use == .writing ? "Rewrites the selection" : "Answers about the selection") {
                     languageDropdown(use)
                 }
             }
             FrogRow("Dictation", caption: "Turns speech into text") { speechDropdown }
+            if let reason = systemAvailabilityReason {
+                HStack(spacing: FrogStyle.space8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(FrogStyle.warning)
+                        .accessibilityHidden(true)
+                    Text(reason)
+                        .font(FrogType.small)
+                        .foregroundStyle(FrogStyle.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: FrogStyle.space8)
+                    Button("Open System Settings") { openAppleIntelligenceSettings() }
+                        .buttonStyle(.frog())
+                        .fixedSize()
+                }
+                .padding(.vertical, FrogStyle.space8)
+            }
         }
     }
 
-    private var footer: String? {
+    private var systemAvailabilityReason: String? {
         let reasons = [manager.systemLanguage.reason, manager.systemSpeech.reason].compactMap { $0 }
         return reasons.isEmpty ? nil : reasons.joined(separator: " ")
+    }
+
+    private func openAppleIntelligenceSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Siri-Settings.extension") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     private func languageDropdown(_ use: ModelUse) -> some View {
@@ -108,13 +132,20 @@ public struct ModelsPage: View {
                 }
             }
             if !available.isEmpty {
-                FrogSection("Speech models") {
-                    ForEach(available.filter { $0.kind == .speech }) { modelRow($0) }
-                    if available.allSatisfy({ $0.kind != .speech }) { FrogRowNote("Every speech model is downloaded.") }
-                }
-                FrogSection("Language models", footer: "Models run in a separate process on this Mac. Nothing you write leaves it.") {
-                    ForEach(available.filter { $0.kind == .language }) { modelRow($0) }
-                    if available.allSatisfy({ $0.kind != .language }) { FrogRowNote("Every language model is downloaded.") }
+                let speech = available.filter { $0.kind == .speech }
+                let language = available.filter { $0.kind == .language }
+                FrogSection("Available models", count: available.count,
+                            footer: "Models run in a separate process on this Mac. Nothing you write leaves it.") {
+                    if !speech.isEmpty {
+                        SectionCaption("Speech")
+                            .padding(.top, FrogStyle.space8)
+                        ForEach(speech) { modelRow($0) }
+                    }
+                    if !language.isEmpty {
+                        SectionCaption("Language")
+                            .padding(.top, FrogStyle.space8)
+                        ForEach(language) { modelRow($0) }
+                    }
                 }
             }
         }
@@ -124,7 +155,7 @@ public struct ModelsPage: View {
         let state = manager.downloadState(model.id)
         return VStack(alignment: .leading, spacing: FrogStyle.space4) {
             FrogRow(model.name, caption: caption(model, state: state), icon: {
-                FrogIconTile(symbol: model.kind == .speech ? "waveform" : "text.bubble", tint: model.kind == .speech ? .orange : .purple)
+                FrogIconTile(symbol: model.kind == .speech ? "waveform" : "text.bubble", tint: model.kind == .speech ? .red : .purple)
             }) {
                 HStack(spacing: FrogStyle.space8) {
                     if model.isRecommended, state != .installed { FrogBadge("Recommended", tone: .accent) }

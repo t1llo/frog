@@ -61,6 +61,18 @@ public final class SystemMonitorFeature: Feature {
         return AnyView(SystemMonitorPage(model: model, settings: settings))
     }
 
+    /// Embedded telemetry cards for Frog's main menu bar `System` tab.
+    public func menuTabContent(openPage: @escaping () -> Void, close: @escaping () -> Void) -> AnyView? {
+        guard let model else { return nil }
+        return AnyView(SystemMenuTabView(model: model, openPage: openPage, close: close))
+    }
+
+    /// Live status indicator for Frog's main menu bar footer while the `System` tab is active.
+    public func menuTabStatus() -> AnyView? {
+        guard let model else { return nil }
+        return AnyView(LiveStatus(model: model))
+    }
+
     private func apply(_ value: SystemMonitorSettings) {
         guard let model, value != applied else { return }
         applied = value

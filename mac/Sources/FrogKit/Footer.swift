@@ -74,7 +74,7 @@ public struct FrogFooterHint: View {
     private var label: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: FrogStyle.space6) {
-                Text(title).font(FrogType.label).foregroundStyle(FrogStyle.ink).lineLimit(1)
+                Text(title).font(FrogType.caption.weight(.medium)).foregroundStyle(FrogStyle.ink.opacity(0.86)).lineLimit(1)
                 if !keys.isEmpty { KeyCaps(keys) }
             }
             .padding(.horizontal, FrogStyle.space6).fixedSize()
@@ -94,10 +94,12 @@ public struct PanelFooter: View {
     var closeTitle: String?
 
     public init(symbol: String, name: String, detail: String? = nil, primaryTitle: String? = nil,
-                showsActions: Bool = true, closeTitle: String? = "Close") {
+                showsActions: Bool = true, closeTitle: String? = "Close", onActions: (() -> Void)? = nil) {
         self.symbol = symbol; self.name = name; self.detail = detail; self.primaryTitle = primaryTitle
-        self.showsActions = showsActions; self.closeTitle = closeTitle
+        self.showsActions = showsActions; self.closeTitle = closeTitle; self.onActions = onActions
     }
+
+    var onActions: (() -> Void)?
 
     public var body: some View {
         FrogFooter {
@@ -105,7 +107,7 @@ public struct PanelFooter: View {
             Text(verbatim: [name, detail].compactMap { $0 }.joined(separator: " · ")).monospacedDigit()
         } actions: {
             if let primaryTitle { FrogFooterHint(primaryTitle, keys: "↩") }
-            if showsActions { FrogFooterHint("Actions", keys: "⌘K") }
+            if showsActions { FrogFooterHint("Actions", keys: "⌘K", action: onActions) }
             if let closeTitle { FrogFooterHint(closeTitle, keys: "esc") }
         }
     }

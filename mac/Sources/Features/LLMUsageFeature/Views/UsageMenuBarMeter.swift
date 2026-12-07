@@ -129,11 +129,11 @@ enum UsageMenuBarMeter {
     private static func rgb(_ red: Double, _ green: Double, _ blue: Double) -> NSColor {
         NSColor(srgbRed: red, green: green, blue: blue, alpha: 1)
     }
-    private static func green(_ dark: Bool) -> NSColor { dark ? rgb(0.20, 0.84, 0.36) : rgb(0.13, 0.64, 0.29) }
-    private static func lime(_ dark: Bool) -> NSColor { dark ? rgb(0.62, 0.88, 0.18) : rgb(0.42, 0.70, 0.08) }
-    private static func yellow(_ dark: Bool) -> NSColor { dark ? rgb(1.00, 0.84, 0.04) : rgb(0.93, 0.68, 0.00) }
-    private static func orange(_ dark: Bool) -> NSColor { dark ? rgb(1.00, 0.60, 0.04) : rgb(0.94, 0.46, 0.00) }
-    private static func red(_ dark: Bool) -> NSColor { dark ? rgb(1.00, 0.29, 0.25) : rgb(0.89, 0.19, 0.16) }
+    private static func green(_ dark: Bool) -> NSColor { dark ? rgb(0.20, 0.84, 0.36) : rgb(0.04, 0.43, 0.17) }
+    private static func lime(_ dark: Bool) -> NSColor { dark ? rgb(0.62, 0.88, 0.18) : rgb(0.32, 0.56, 0.05) }
+    private static func yellow(_ dark: Bool) -> NSColor { dark ? rgb(1.00, 0.84, 0.04) : rgb(0.76, 0.50, 0.00) }
+    private static func orange(_ dark: Bool) -> NSColor { dark ? rgb(1.00, 0.60, 0.04) : rgb(0.78, 0.30, 0.00) }
+    private static func red(_ dark: Bool) -> NSColor { dark ? rgb(1.00, 0.29, 0.25) : rgb(0.76, 0.11, 0.11) }
 
     /// Green below 70%, amber below 90%, red from there.
     static func level(_ fraction: Double, dark: Bool) -> NSColor {

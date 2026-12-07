@@ -22,6 +22,8 @@ enum MonitorChart {
     static let endInset: CGFloat = 8
     /// The column left of the page's chart for its scale, so no label sits on the plot.
     static let scaleGutter: CGFloat = 42
+    /// The compact leading gutter beside the popup sparkline for its 100%, 50% and 0% bounds.
+    static let compactScaleGutter: CGFloat = 34
     /// Which corner the chip takes: away from the pointer, so it never covers what it names.
     static func chipAlignment(pointerAt fraction: Double) -> Alignment { fraction > 0.5 ? .topLeading : .topTrailing }
 }
@@ -50,7 +52,7 @@ struct HistoryGraph: View, Equatable {
         let gpu = HistoryRun.thinned(HistoryRun.runs(history, value: \.gpu), maxPoints: Self.maxPoints)
         let window = Self.span
         Chart {
-            ForEach(wide ? [0, 0.5, 1] : [0.5], id: \.self) { value in
+            ForEach([0.0, 0.5, 1.0], id: \.self) { value in
                 RuleMark(y: .value("Grid", value)).lineStyle(MonitorChart.gridLine).foregroundStyle(FrogStyle.hairline)
                     .accessibilityHidden(true)
             }
@@ -148,6 +150,33 @@ struct ChartScaleGutter: View {
     private func label(_ text: String) -> some View {
         Text(text).font(FrogType.caption).monospacedDigit().foregroundStyle(FrogStyle.muted)
             .fixedSize().frame(width: MonitorChart.scaleGutter - 8, alignment: .trailing)
+    }
+}
+
+/// The 100%, 50% and 0% bounds in the leading gutter of the compact sparkline, aligned with its dashed gridlines.
+struct CompactChartScaleGutter: View {
+    let height: CGFloat
+    var inset: CGFloat = 6
+
+    var body: some View {
+        let top = inset, bottom = height - inset
+        let labelWidth = MonitorChart.compactScaleGutter - 4
+        ZStack(alignment: .topLeading) {
+            label("100%", width: labelWidth).position(x: labelWidth / 2, y: top)
+            label("50%", width: labelWidth).position(x: labelWidth / 2, y: (top + bottom) / 2)
+            label("0%", width: labelWidth).position(x: labelWidth / 2, y: bottom)
+        }
+        .frame(width: MonitorChart.compactScaleGutter, height: height)
+        .allowsHitTesting(false).accessibilityHidden(true)
+    }
+
+    private func label(_ text: String, width: CGFloat) -> some View {
+        Text(text)
+            .font(FrogType.caption)
+            .monospacedDigit()
+            .foregroundStyle(FrogStyle.muted)
+            .fixedSize()
+            .frame(width: width, alignment: .trailing)
     }
 }
 

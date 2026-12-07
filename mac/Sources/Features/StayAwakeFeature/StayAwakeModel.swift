@@ -279,7 +279,7 @@ public final class StayAwakeModel {
 
     /// What the session means, under its title.
     public func caption(at now: Date) -> String {
-        guard isEnabled else { return "Your Mac sleeps when idle. Turn this on to keep it awake." }
+        guard isEnabled else { return "Turn on to keep this Mac awake." }
         let screen = keepScreenOn ? "The screen stays on." : "The screen can sleep."
         guard let deadline else { return screen }
         let left = Duration.seconds(max(60, deadline.timeIntervalSince(now)))

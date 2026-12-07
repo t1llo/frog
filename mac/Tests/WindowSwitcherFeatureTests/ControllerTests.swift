@@ -398,4 +398,39 @@ import Testing
         #expect(steps == [false, true, true])
         #expect(cancels == 1)
     }
+
+    @Test func actionsOverlayKeyboardAndSentenceCaseBadge() {
+        let otherSpaceRow = SwitcherRow(id: WindowID(rawValue: 1), pid: 101, title: "Terminal", appName: "Ghostty", isOnOtherSpace: true)
+        #expect(otherSpaceRow.badge?.title == "Other desktop")
+
+        let model = SwitcherModel()
+        model.rows = [otherSpaceRow]
+        model.selected = otherSpaceRow.id
+        var toggled = 0
+        var actionMoves: [Int] = []
+        var ran: [SwitcherRowAction.Kind] = []
+        model.onToggleActions = {
+            toggled += 1
+            model.actionSelection = 0
+            model.actionsShown.toggle()
+        }
+        model.onMoveAction = { actionMoves.append($0) }
+        model.onRunAction = { ran.append($0) }
+
+        #expect(model.selectedActions.map(\.title) == ["Switch to window", "Copy window title", "Hide app"])
+        #expect(SwitcherSearchKeyHandler.handleCommand("k", composing: true, model: model) == .ignored)
+        #expect(SwitcherSearchKeyHandler.handleCommand("k", composing: false, model: model) == .handled)
+        #expect(toggled == 1)
+        #expect(model.actionsShown)
+
+        #expect(SwitcherSearchKeyHandler.handle(.downArrow, composing: false, model: model) == .handled)
+        #expect(SwitcherSearchKeyHandler.handle(.upArrow, composing: false, model: model) == .handled)
+        #expect(actionMoves == [1, -1])
+
+        #expect(SwitcherSearchKeyHandler.handle(.escape, composing: false, model: model) == .handled)
+        #expect(!model.actionsShown)
+
+        #expect(SwitcherSearchKeyHandler.handleCommand("h", composing: false, model: model) == .handled)
+        #expect(ran == [.hideApp])
+    }
 }

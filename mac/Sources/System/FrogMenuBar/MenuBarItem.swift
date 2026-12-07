@@ -3,6 +3,12 @@ public import SwiftUI
 import FrogKit
 import FrogCore
 
+public extension Notification.Name {
+    /// Posted when any Frog menu bar popup is about to open (`object` is the sender's `MenuBarItem.id`),
+    /// so every other open Frog menu bar popup closes itself cleanly.
+    static let frogMenuPopupWillOpen = Notification.Name("xyz.beffa.frog.menuPopupWillOpen")
+}
+
 /// Computes the screen frame of a popup anchored beneath a status bar button, keeping its top edge pinned as its
 /// content grows or shrinks and keeping it inside the visible screen area.
 enum MenuBarPopupFrame {
@@ -28,7 +34,8 @@ enum MenuBarPopupFrame {
 }
 
 /// An `NSHostingView` that notifies whenever its SwiftUI content changes intrinsic fitting size, so a menu bar popup
-/// resizes immediately when rows appear, expand or collapse (such as Stay awake's custom duration row).
+/// resizes immediately when rows appear, expand or collapse (such as switching Frog's menu tabs or expanding Stay
+/// awake's custom duration row).
 @MainActor
 final class ResizingHostingView: NSHostingView<AnyView> {
     var onFittingSizeChange: ((NSSize) -> Void)?
@@ -69,10 +76,26 @@ public final class MenuBarItem {
     private let popupContent: (() -> AnyView)?
     private var popup: FrogFloatingPanel?
     private var outsideClick: Any?
+    private var localClick: Any?
+    private var popupWillOpenObserver: (any NSObjectProtocol)?
     private var pendingResizeSize: NSSize?
     private var resizeScheduled = false
     /// Called on a click when there's no popup.
     public var onClick: (() -> Void)?
+    /// Optional context menu shown on right-click while left-click opens the SwiftUI popup.
+    public var secondaryMenu: (() -> NSMenu?)?
+    /// Dynamic tooltip applied to the status bar button.
+    public var toolTip: String? {
+        didSet { statusItem?.button?.toolTip = toolTip }
+    }
+    /// Accessibility label applied to the status bar button.
+    public var accessibilityLabel: String? {
+        didSet { statusItem?.button?.setAccessibilityLabel(accessibilityLabel) }
+    }
+    /// Whether this item's popup panel is currently visible on screen.
+    public var isPopupVisible: Bool { popup?.isVisible == true }
+    /// Test hook invoked whenever `closePopup()` runs.
+    var onClosePopup: (() -> Void)?
 
     public init<Label: View>(id: String, @ViewBuilder label: @escaping () -> Label) {
         self.id = id
@@ -85,9 +108,13 @@ public final class MenuBarItem {
         self.id = id
         self.label = { AnyView(label()) }
         self.popupContent = { AnyView(popup()) }
+        installPopupObserver()
     }
 
     isolated deinit {
+        if let popupWillOpenObserver {
+            NotificationCenter.default.removeObserver(popupWillOpenObserver)
+        }
         remove()
     }
 
@@ -98,6 +125,22 @@ public final class MenuBarItem {
 
     /// The status item's button, for placement (Hidden bar) or tests.
     public var button: NSStatusBarButton? { statusItem?.button }
+
+    private func installPopupObserver() {
+        popupWillOpenObserver = NotificationCenter.default.addObserver(
+            forName: .frogMenuPopupWillOpen, object: nil, queue: .main
+        ) { [weak self] note in
+            let senderID = note.object as? String
+            MainActor.assumeIsolated {
+                guard let self, Self.shouldClose(ownID: self.id, openingID: senderID) else { return }
+                self.closePopup()
+            }
+        }
+    }
+
+    static func shouldClose(ownID: String, openingID: String?) -> Bool {
+        openingID != ownID
+    }
 
     private func show() {
         guard statusItem == nil else { return }
@@ -114,6 +157,9 @@ public final class MenuBarItem {
             ])
             button.target = self
             button.action = #selector(clicked)
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            if let toolTip { button.toolTip = toolTip }
+            if let accessibilityLabel { button.setAccessibilityLabel(accessibilityLabel) }
         }
         self.hosting = hosting
         statusItem = item
@@ -128,33 +174,81 @@ public final class MenuBarItem {
     }
 
     @objc private func clicked() {
+        if NSApp?.currentEvent?.type == .rightMouseUp, let menu = secondaryMenu?(), let statusItem {
+            closePopup()
+            statusItem.menu = menu
+            statusItem.button?.performClick(nil)
+            statusItem.menu = nil
+            return
+        }
         guard popupContent != nil else { onClick?(); return }
         if popup?.isVisible == true { closePopup() } else { openPopup() }
     }
 
     public func openPopup() {
         guard let popupContent, let button = statusItem?.button, let window = button.window else { return }
+        NotificationCenter.default.post(name: .frogMenuPopupWillOpen, object: id)
         let panel = popup ?? makePopup(popupContent)
         popup = panel
         panel.contentView?.layoutSubtreeIfNeeded()
         let size = panel.contentView?.fittingSize ?? NSSize(width: 320, height: 200)
-        positionPopup(panel, size: size, button: button, window: window)
+        positionPopup(panel, size: size, button: button, window: window, animated: false)
         pendingResizeSize = nil
         panel.orderFrontRegardless()
         panel.makeKey()
         button.highlight(true)
-        if let outsideClick { NSEvent.removeMonitor(outsideClick) }
-        outsideClick = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            MainActor.assumeIsolated { self?.closePopup() }
-        }
+        installClickMonitors()
     }
 
     public func closePopup() {
         pendingResizeSize = nil
         popup?.orderOut(nil)
         statusItem?.button?.highlight(false)
+        removeClickMonitors()
+        onClosePopup?()
+    }
+
+    private func installClickMonitors() {
+        removeClickMonitors()
+        outsideClick = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                // Clicking this item's own status bar button lets `clicked()` toggle the popup cleanly instead of
+                // closing and immediately reopening.
+                if self.isPointerInStatusButton() { return }
+                self.closePopup()
+            }
+        }
+        localClick = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self, let panel = self.popup, panel.isVisible else { return }
+                if self.isPointerInStatusButton() { return }
+                if let window = event.window,
+                   window === panel || window.parent === panel || panel.childWindows?.contains(where: { $0 === window }) == true {
+                    return
+                }
+                self.closePopup()
+            }
+            return event
+        }
+    }
+
+    private func removeClickMonitors() {
         if let outsideClick { NSEvent.removeMonitor(outsideClick) }
         outsideClick = nil
+        if let localClick { NSEvent.removeMonitor(localClick) }
+        localClick = nil
+    }
+
+    private func isPointerInStatusButton(_ location: NSPoint = NSEvent.mouseLocation) -> Bool {
+        guard let button = statusItem?.button, let window = button.window else { return false }
+        let rect = window.convertToScreen(button.convert(button.bounds, to: nil))
+        return rect.contains(location)
+    }
+
+    private func hasPresentedChildWindow(_ panel: FrogFloatingPanel) -> Bool {
+        if let key = NSApp?.keyWindow, key !== panel, key.parent === panel { return true }
+        return panel.childWindows?.contains(where: { $0.isVisible }) == true
     }
 
     private func scheduleResize(to size: NSSize) {
@@ -173,16 +267,28 @@ public final class MenuBarItem {
     private func resizePopup(to size: NSSize) {
         guard let panel = popup, panel.isVisible,
               let button = statusItem?.button, let window = button.window else { return }
-        positionPopup(panel, size: size, button: button, window: window)
+        positionPopup(panel, size: size, button: button, window: window, animated: true)
     }
 
-    private func positionPopup(_ panel: FrogFloatingPanel, size: NSSize, button: NSStatusBarButton, window: NSWindow) {
+    private func positionPopup(_ panel: FrogFloatingPanel, size: NSSize, button: NSStatusBarButton, window: NSWindow, animated: Bool) {
         let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
         let screen = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
         let target = MenuBarPopupFrame.frame(anchor: anchor, size: size, screen: screen)
         guard panel.frame != target else { return }
-        panel.setFrame(target, display: true)
-        panel.invalidateShadow()
+        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.16
+                context.timingFunction = FrogMotion.fadeOutCurve
+                panel.animator().setFrame(target, display: true)
+            } completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.popup?.invalidateShadow()
+                }
+            }
+        } else {
+            panel.setFrame(target, display: true)
+            panel.invalidateShadow()
+        }
     }
 
     private func makePopup(_ content: () -> AnyView) -> FrogFloatingPanel {
@@ -195,7 +301,11 @@ public final class MenuBarItem {
         hosting.layoutSubtreeIfNeeded()
         panel.setContentSize(hosting.fittingSize)
         panel.onCancel = { [weak self] in self?.closePopup() }
-        panel.onResignKey = { [weak self] in self?.closePopup() }
+        panel.onResignKey = { [weak self, weak panel] in
+            guard let self, let panel else { return }
+            if self.isPointerInStatusButton() || self.hasPresentedChildWindow(panel) { return }
+            self.closePopup()
+        }
         return panel
     }
 }

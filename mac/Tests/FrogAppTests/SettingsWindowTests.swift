@@ -138,6 +138,45 @@ struct SettingsModelTests {
         #expect(!model.isEnabled(id))
         #expect(!model.isRunning(id))
     }
+
+    @Test func backAndForwardNavigationTracksHistoryAndDeduplicates() {
+        let (_, model) = makeModel()
+        #expect(model.route == .general)
+        #expect(!model.canGoBack)
+        #expect(!model.canGoForward)
+
+        // Navigating to the current route does not push a duplicate.
+        model.navigate(to: .general)
+        #expect(!model.canGoBack)
+
+        model.navigate(to: .appearance)
+        model.navigate(to: .models)
+        #expect(model.route == .models)
+        #expect(model.canGoBack)
+        #expect(!model.canGoForward)
+
+        model.goBack()
+        #expect(model.route == .appearance)
+        #expect(model.canGoBack)
+        #expect(model.canGoForward)
+
+        model.goBack()
+        #expect(model.route == .general)
+        #expect(!model.canGoBack)
+        #expect(model.canGoForward)
+
+        model.goForward()
+        #expect(model.route == .appearance)
+        #expect(model.canGoBack)
+        #expect(model.canGoForward)
+
+        // Navigating to a new page clears forward history.
+        let firstFeature = SettingsRoute.feature(FeatureCatalog.all[0].info.id)
+        model.navigate(to: firstFeature)
+        #expect(model.route == firstFeature)
+        #expect(!model.canGoForward)
+        #expect(model.backStack == [.general, .appearance])
+    }
 }
 
 @MainActor

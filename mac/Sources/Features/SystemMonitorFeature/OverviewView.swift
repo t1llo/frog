@@ -8,9 +8,10 @@ struct MonitorOverview: View {
     let model: SystemMonitorModel
     let presenter: MonitorPresenter
     var wide = false
+    var openPage: (() -> Void)? = nil
 
     var body: some View {
-        OverviewContent(snapshot: model.snapshot, history: model.history, wide: wide)
+        OverviewContent(snapshot: model.snapshot, history: model.history, wide: wide, openPage: openPage)
             .background(WindowVisibility { model.setPresented($0, for: presenter) })
     }
 }
@@ -23,6 +24,8 @@ struct OverviewContent: View {
     var wide = false
     /// Whether this Mac has a battery, read once: the battery card's place is held while its first reading comes.
     var expectsBattery = OverviewContent.hasInternalBattery
+    /// Optional open-page shortcut shown quietly in Card 1's top-right corner when embedded in Frog's menu tab.
+    var openPage: (() -> Void)? = nil
     /// Seconds from the newest sample to the moment under the pointer.
     @State private var inspected: Double?
 
@@ -83,30 +86,40 @@ struct OverviewContent: View {
 
     /// One legend entry per line in the graph, each with its dot, then the graph and its time axis.
     private func load(_ sample: HistorySample?) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: wide ? 8 : 6) {
             HStack(alignment: .top, spacing: columnGap) {
                 legend("CPU", color: FrogStyle.series, recorded: sample.map(\.cpu), now: snapshot.cpu)
                     .help(cpuHelp)
                 legend("GPU", color: FrogStyle.seriesSecondary, recorded: sample.map(\.gpu), now: snapshot.gpu)
                     .help("The busiest GPU, when its driver reports it.")
             }
+            .overlay(alignment: .topTrailing) {
+                if let openPage {
+                    IconAction("Open System monitor", symbol: "arrow.up.forward.app", bordered: false, action: openPage)
+                        .offset(x: 4, y: -4)
+                }
+            }
             HStack(spacing: 0) {
-                if wide { ChartScaleGutter(height: 150) }
+                if wide {
+                    ChartScaleGutter(height: 150)
+                } else {
+                    CompactChartScaleGutter(height: 60)
+                }
                 if history.count < 2 {
                     // The graph's place is held, so the card does not grow when the first readings arrive.
-                    ChartPlaceholder(height: wide ? 150 : 54) {
+                    ChartPlaceholder(height: wide ? 150 : 60) {
                         SkeletonLine().stroke(FrogStyle.skeleton, style: MonitorChart.line)
                     }
                     .accessibilityLabel("Measuring")
                 } else {
                     HistoryGraph(history: history, inspected: $inspected, sample: sample, wide: wide).equatable()
-                        .frame(height: wide ? 150 : 54)
+                        .frame(height: wide ? 150 : 60)
                 }
             }
             // On the page the scale's 100% label stands clear of the meters above it.
             .padding(.top, wide ? FrogStyle.space16 : 0)
             GraphAxis(leading: MonitorFormat.ago(HistoryGraph.span), trailing: "Now")
-                .padding(.leading, wide ? MonitorChart.scaleGutter : 0)
+                .padding(.leading, wide ? MonitorChart.scaleGutter : MonitorChart.compactScaleGutter)
         }
     }
 
@@ -148,27 +161,30 @@ struct OverviewContent: View {
                   ?? "Memory in use as Activity Monitor counts it: app memory, wired and compressed.")
     }
 
-    /// Free space on the startup disk, as Finder counts it: what is free, its share of the disk, a meter filled with
-    /// that free share, and how free space changed since about this time yesterday.
+    /// Space used on the startup disk, aligned with its used-space meter (matching Memory directly above), plus free
+    /// space and how free space changed since yesterday once available.
     private var storage: some View {
         let storage = snapshot.storage
         return VStack(alignment: .leading, spacing: 6) {
             CardTitle("Storage", symbol: "internaldrive")
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 if let storage {
-                    Text(MonitorFormat.diskBytes(storage.available)).font(GraphStyle.figure).monospacedDigit()
-                    Text("free · \(Int((storage.freeFraction * 100).rounded()))% of \(MonitorFormat.diskBytes(storage.total))")
+                    let used = max(0, storage.total - storage.available)
+                    Text(MonitorFormat.diskBytes(used)).font(GraphStyle.figure).monospacedDigit()
+                    Text("of \(MonitorFormat.diskBytes(storage.total)) · \(MonitorFormat.diskBytes(storage.available)) free")
                         .font(FrogType.small).foregroundStyle(FrogStyle.muted).monospacedDigit().lineLimit(1)
                 } else {
                     SkeletonText(font: GraphStyle.figure, width: 64, height: 12)
                 }
             }
-            // It fills with the free share the headline names, and turns warning under 15% free, critical under 5%.
-            FrogMeter(storage?.freeFraction ?? 0,
+            // Fills with the used share (matching Memory above), turning warning at 85% used and critical at 95%.
+            FrogMeter(storage?.usedFraction ?? 0,
                       tint: storage.map { FrogStyle.level($0.usedFraction, warning: 0.85, critical: 0.95) } ?? FrogStyle.accent)
             if let storage {
-                Text(MonitorFormat.storageChange(storage.changeSinceDayAgo))
-                    .font(FrogType.small).foregroundStyle(FrogStyle.muted).monospacedDigit().lineLimit(1)
+                if let change = storage.changeSinceDayAgo {
+                    Text(MonitorFormat.storageChange(change))
+                        .font(FrogType.small).foregroundStyle(FrogStyle.muted).monospacedDigit().lineLimit(1)
+                }
             } else {
                 SkeletonText(font: FrogType.small, width: 120, height: 10)
             }

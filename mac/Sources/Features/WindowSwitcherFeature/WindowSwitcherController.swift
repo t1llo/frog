@@ -58,6 +58,9 @@ final class WindowSwitcherController {
         model.onStep = { [weak self] backwards in self?.keyStep(backwards: backwards) }
         model.onCommit = { [weak self] in self?.commit() }
         model.onCancel = { [weak self] in self?.cancel() }
+        model.onToggleActions = { [weak self] in self?.toggleActions() }
+        model.onMoveAction = { [weak self] offset in self?.moveAction(by: offset) }
+        model.onRunAction = { [weak self] kind in self?.runAction(kind) }
     }
 
     var isRunning: Bool { presenter != nil }
@@ -99,6 +102,7 @@ final class WindowSwitcherController {
         presenter = nil
         icons.clear()
         model.rows = []; model.icons = [:]; model.selected = nil; model.query = ""
+        model.actionsShown = false; model.actionSelection = 0
     }
 
     /// Follows a settings change: a new chord is subscribed at once; the list options apply to the next session.
@@ -177,6 +181,8 @@ final class WindowSwitcherController {
             let list = currentList()
             if let list { requestIcons(list.windows) }
             model.set(\.selectionFromPointer, false)
+            model.set(\.actionsShown, false)
+            model.set(\.actionSelection, 0)
             run(session.begin(mode, backwards: backwards, list: list, showDelay: settings.showDelay))
             if session.mode == .held { startHeldWatchdog() }
         }
@@ -190,6 +196,8 @@ final class WindowSwitcherController {
     /// A key moved the selection or the search: the pointer must travel again before it selects.
     private func keyMoved() {
         model.set(\.selectionFromPointer, false)
+        model.set(\.actionsShown, false)
+        model.set(\.actionSelection, 0)
         pointer.rest(at: pointerLocation(), now: now())
         sync()
     }
@@ -204,10 +212,14 @@ final class WindowSwitcherController {
               pointer.selects(at: pointerLocation(), now: now()) else { return }
         session.select(id)
         model.set(\.selectionFromPointer, true)
+        model.set(\.actionsShown, false)
+        model.set(\.actionSelection, 0)
         sync()
     }
 
     private func choose(_ id: WindowID) {
+        model.set(\.actionsShown, false)
+        model.set(\.actionSelection, 0)
         let wasHeld = session.mode == .held
         let commands = session.choose(id, now: now())
         if wasHeld, !commands.isEmpty {
@@ -217,7 +229,38 @@ final class WindowSwitcherController {
         run(commands)
     }
 
+    func toggleActions() {
+        guard model.actionsShown || !model.selectedActions.isEmpty else { return }
+        model.actionSelection = 0
+        model.actionsShown.toggle()
+    }
+
+    func moveAction(by offset: Int) {
+        let count = model.selectedActions.count
+        guard count > 0 else { return }
+        model.actionSelection = min(count - 1, max(0, model.actionSelection + offset))
+    }
+
+    func runAction(_ kind: SwitcherRowAction.Kind) {
+        model.set(\.actionsShown, false)
+        model.set(\.actionSelection, 0)
+        guard let row = model.selectedRow else { return }
+        switch kind {
+        case .switchToWindow:
+            commit()
+        case .copyTitle:
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(row.title, forType: .string)
+            cancel()
+        case .hideApp:
+            NSRunningApplication(processIdentifier: row.pid)?.hide()
+            cancel()
+        }
+    }
+
     func commit() {
+        model.set(\.actionsShown, false)
+        model.set(\.actionSelection, 0)
         let wasHeld = session.mode == .held
         let commands = session.commit(now: now())
         if wasHeld, !commands.isEmpty {
@@ -228,6 +271,8 @@ final class WindowSwitcherController {
     }
 
     func cancel() {
+        model.set(\.actionsShown, false)
+        model.set(\.actionSelection, 0)
         let wasHeld = session.mode == .held
         let commands = session.cancel()
         if wasHeld {

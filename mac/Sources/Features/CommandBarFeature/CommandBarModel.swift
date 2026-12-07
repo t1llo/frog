@@ -242,7 +242,10 @@ final class CommandBarModel {
     private func rebuildActions() {
         let ownID = CommandBarFeature.info.id
         let listed = dependencies.registry.actions(on: .commandBar).filter { dependencies.registry.owner(of: $0.id) != ownID }
-        let signature = listed.map { "\($0.id)\u{1}\($0.title)\u{1}\($0.subtitle ?? "")\u{1}\($0.keywords.joined(separator: " "))\u{1}\($0.symbol)" }
+        let signature = listed.map {
+            let shortcut = $0.defaultShortcut.map { "\($0.keyCode):\($0.modifiers.rawValue)" } ?? ""
+            return "\($0.id)\u{1}\($0.title)\u{1}\($0.subtitle ?? "")\u{1}\($0.keywords.joined(separator: " "))\u{1}\($0.symbol)\u{1}\(shortcut)"
+        }
         guard signature != actionSignature else { return }
         actionSignature = signature
         actionEntries = listed.map { actionEntry($0) }
@@ -289,8 +292,9 @@ final class CommandBarModel {
     private func actionEntry(_ action: Action) -> CommandEntry {
         let record = SearchRecord(id: "action:\(action.id.rawValue)", title: action.title, subtitle: action.subtitle ?? "",
                                   keywords: action.keywords.joined(separator: " "), symbol: action.symbol)
-        return CommandEntry(record: record, kind: .command, icon: .symbol(action.symbol, nil),
-                            primary: runAction(action.id, text: nil))
+        let tint = dependencies.registry.owner(of: action.id).flatMap(FrogFeatureTint.optionalTint(for:))
+        return CommandEntry(record: record, kind: .command, icon: .symbol(action.symbol, tint),
+                            primary: runAction(action.id, text: nil), shortcut: action.defaultShortcut)
     }
 
     private func runAction(_ id: ActionID, text: String?) -> CommandRun {
@@ -451,8 +455,8 @@ final class CommandBarModel {
             return left != right ? left < right : lhs.id < rhs.id
         }
         leadingIDs = Set(leading.map(\.id))
-        return leading.map { CommandResult(record: $0.record, kind: $0.kind, icon: $0.icon) }
-            + ranked.compactMap { record in entry(record.id).map { CommandResult(record: record, kind: $0.kind, icon: $0.icon) } }
+        return leading.map { CommandResult(record: $0.record, kind: $0.kind, icon: $0.icon, shortcut: $0.shortcut) }
+            + ranked.compactMap { record in entry(record.id).map { CommandResult(record: record, kind: $0.kind, icon: $0.icon, shortcut: $0.shortcut) } }
     }
 
     /// A mix of what the bar can do before anything is typed or learned: a few commands, so the first rows are not
@@ -479,7 +483,8 @@ final class CommandBarModel {
                 guard let argument = ActionText.split(query, names: action.names) else { continue }
                 let record = SearchRecord(id: "action-text:\(action.id.rawValue)", title: action.title,
                                           subtitle: "“\(argument.text)”", symbol: action.symbol)
-                rows[record.id] = CommandEntry(record: record, kind: .command, icon: .symbol(action.symbol, nil),
+                let tint = dependencies.registry.owner(of: action.id).flatMap(FrogFeatureTint.optionalTint(for:))
+                rows[record.id] = CommandEntry(record: record, kind: .command, icon: .symbol(action.symbol, tint),
                                                primary: runAction(action.id, text: argument.text),
                                                learnedID: "action:\(action.id.rawValue)", learnedText: argument.name)
             }

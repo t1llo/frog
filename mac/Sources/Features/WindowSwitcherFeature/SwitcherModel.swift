@@ -27,8 +27,27 @@ public struct SwitcherRow: Identifiable, Equatable, Sendable {
     public var badge: (title: String, symbol: String)? {
         if isMinimized { return ("Minimized", "arrow.down.right.and.arrow.up.left") }
         if isAppHidden { return ("Hidden", "eye.slash") }
-        if isOnOtherSpace { return ("Other Desktop", "rectangle.on.rectangle") }
+        if isOnOtherSpace { return ("Other desktop", "rectangle.on.rectangle") }
         return nil
+    }
+}
+
+/// One of the selected window's actions, listed over the footer by ⌘K.
+public struct SwitcherRowAction: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
+        case switchToWindow
+        case copyTitle
+        case hideApp
+    }
+
+    public let title: String
+    public let keys: String
+    public let kind: Kind
+
+    public init(title: String, keys: String, kind: Kind) {
+        self.title = title
+        self.keys = keys
+        self.kind = kind
     }
 }
 
@@ -52,6 +71,20 @@ public final class SwitcherModel {
     public var selectionFromPointer = false
     /// Why the last switch failed, for the settings page.
     public var problem: String?
+    /// The selected row's actions, listed over the footer by ⌘K.
+    public var actionsShown = false
+    public var actionSelection = 0
+
+    public var selectedRow: SwitcherRow? { rows.first { $0.id == selected } }
+
+    public var selectedActions: [SwitcherRowAction] {
+        guard selectedRow != nil else { return [] }
+        return [
+            SwitcherRowAction(title: "Switch to window", keys: "↩", kind: .switchToWindow),
+            SwitcherRowAction(title: "Copy window title", keys: "⌘C", kind: .copyTitle),
+            SwitcherRowAction(title: "Hide app", keys: "⌘H", kind: .hideApp),
+        ]
+    }
 
     @ObservationIgnored var onChoose: (WindowID) -> Void = { _ in }
     @ObservationIgnored var onHover: (WindowID) -> Void = { _ in }
@@ -59,6 +92,9 @@ public final class SwitcherModel {
     @ObservationIgnored var onStep: (Bool) -> Void = { _ in }
     @ObservationIgnored var onCommit: () -> Void = {}
     @ObservationIgnored var onCancel: () -> Void = {}
+    @ObservationIgnored var onToggleActions: () -> Void = {}
+    @ObservationIgnored var onMoveAction: (Int) -> Void = { _ in }
+    @ObservationIgnored var onRunAction: (SwitcherRowAction.Kind) -> Void = { _ in }
 
     public init() {}
 

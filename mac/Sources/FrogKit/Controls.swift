@@ -38,6 +38,7 @@ struct FrogSwitch: View {
                 Capsule(style: .continuous)
                     .fill(on ? (active && enabled ? FrogStyle.switchOn : FrogStyle.switchOnInactive) : FrogStyle.switchTrack)
                 Circle().fill(Color.white)
+                    .overlay(Circle().strokeBorder(.black.opacity(0.08), lineWidth: 0.5))
                     .shadow(color: .black.opacity(0.22), radius: 1, y: 0.5)
                     .frame(width: knob, height: knob).padding(2)
             }
@@ -156,7 +157,7 @@ private struct FrogButtonBody: View {
             .font(small ? FrogType.label : FrogType.bodyMedium).lineLimit(1)
             .padding(.horizontal, small ? FrogStyle.space10 : FrogButtonStyle.horizontalPadding)
             .foregroundStyle(foreground)
-            .frame(minHeight: height)
+            .frame(height: height)
         Group {
             // One disabled look for every kind: the secondary pill, faded, with its label in `muted`.
             switch enabled || kind == .ghost ? kind : .secondary {
@@ -217,7 +218,7 @@ public struct FrogAddButton: View {
     public var body: some View {
         Button(action: action) {
             HStack(spacing: FrogStyle.space4) {
-                Image(systemName: "plus").font(.system(size: 10, weight: .bold)).accessibilityHidden(true)
+                Image(systemName: "plus").font(.system(size: 10, weight: .semibold)).accessibilityHidden(true)
                 Text(title).lineLimit(1)
             }
         }

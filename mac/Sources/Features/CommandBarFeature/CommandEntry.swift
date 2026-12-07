@@ -1,3 +1,4 @@
+import FrogCore
 import FrogKit
 
 /// What a row is: the word on its trailing side and the group it is listed in before anything is typed.
@@ -72,9 +73,11 @@ struct CommandEntry {
     var learnedID: String?
     /// The typed text a pick is learned for, when it differs from the query (the action's name, not its text).
     var learnedText: String?
+    /// An assigned global shortcut shown beside the row's kind label when present.
+    var shortcut: KeyCombo?
 
     init(record: SearchRecord, kind: CommandKind, icon: CommandIcon, primary: CommandRun?, secondary: CommandRun? = nil,
-         learnedID: String? = nil, learnedText: String? = nil) {
+         learnedID: String? = nil, learnedText: String? = nil, shortcut: KeyCombo? = nil) {
         self.record = record
         self.kind = kind
         self.icon = icon
@@ -82,6 +85,7 @@ struct CommandEntry {
         self.secondary = secondary
         self.learnedID = learnedID
         self.learnedText = learnedText
+        self.shortcut = shortcut
     }
 
     var id: String { record.id }
@@ -100,5 +104,6 @@ struct CommandResult: Identifiable, Equatable {
     var record: SearchRecord
     var kind: CommandKind
     var icon: CommandIcon
+    var shortcut: KeyCombo? = nil
     var id: String { record.id }
 }

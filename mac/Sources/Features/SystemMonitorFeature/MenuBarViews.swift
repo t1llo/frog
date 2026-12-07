@@ -68,6 +68,21 @@ struct MonitorPopup: View {
     }
 }
 
+/// Embedded body for Frog's main menu bar `System` tab: live telemetry overview cards with an inline open-page action
+/// on the first card.
+struct SystemMenuTabView: View {
+    let model: SystemMonitorModel
+    let openPage: () -> Void
+    let close: () -> Void
+
+    var body: some View {
+        MonitorOverview(model: model, presenter: .menuTab, openPage: {
+            close()
+            openPage()
+        })
+    }
+}
+
 /// Live once readings come in, and until then the one "Measuring…" for the whole overview.
 struct LiveStatus: View {
     let model: SystemMonitorModel

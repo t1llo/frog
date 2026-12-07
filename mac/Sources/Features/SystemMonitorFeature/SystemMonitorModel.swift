@@ -5,7 +5,7 @@ import Observation
 
 /// The places that show the overview. Each says for itself whether it is on screen, so one closing leaves the
 /// others live.
-enum MonitorPresenter: Hashable { case popup, page }
+enum MonitorPresenter: Hashable { case popup, menuTab, page }
 
 /// What System monitor shows, and the one subscription that feeds it. It samples only while something shows the
 /// readings: the menu bar meter (CPU, GPU and memory) or an overview on screen (everything), at the chosen interval.

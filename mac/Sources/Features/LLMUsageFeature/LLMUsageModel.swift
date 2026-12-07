@@ -44,7 +44,7 @@ struct LLMUsageEnvironment: Sendable {
 }
 
 /// The places that show usage on screen.
-enum UsagePresenter: Hashable, Sendable { case page, popup }
+enum UsagePresenter: Hashable, Sendable { case page, popup, menuTab }
 
 @MainActor
 @Observable

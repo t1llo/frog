@@ -21,9 +21,11 @@ struct UsagePopup: View {
                     FrogIconTile(symbol: LLMUsageFeature.info.symbol, tint: .pink, size: .sidebar)
                     Text(LLMUsageFeature.info.name).font(FrogType.section).lineLimit(1).fixedSize()
                     Spacer(minLength: FrogStyle.space6)
-                    UsageProviderDropdown(model: model)
-                    IconAction("Refresh", symbol: "arrow.clockwise", bordered: true) { model.refresh() }
-                    IconAction("Open LLM usage", symbol: "arrow.up.forward.app", bordered: true, action: openPage)
+                    HStack(spacing: FrogStyle.space6) {
+                        UsageProviderDropdown(model: model, fitToContent: true)
+                        IconAction("Refresh", symbol: "arrow.clockwise", bordered: true) { model.refresh() }
+                        IconAction("Open LLM usage", symbol: "arrow.up.forward.app", bordered: true, action: openPage)
+                    }
                 }
                 .padding(.horizontal, FrogStyle.cardPadding).frame(height: 40)
                 VStack(alignment: .leading, spacing: FrogStyle.panelCardGap) {
@@ -71,13 +73,73 @@ struct UsagePopup: View {
     }
 }
 
+/// Embedded body for Frog's main menu bar `Usage` tab: provider picker, refresh and open-page actions, followed by
+/// the limits and activity cards.
+struct UsageMenuTabView: View {
+    let model: LLMUsageModel
+    let openPage: () -> Void
+    let close: () -> Void
+
+    var body: some View {
+        let provider = model.preferences.provider
+        let accounts = model.shownAccounts()
+        let setup = accounts.first(where: \.needsLiveSetup)
+        let signInAccount = setup == nil ? accounts.first(where: \.needsSignIn) : nil
+        let claudeSignIn = setup == nil && signInAccount == nil && provider == Provider.claude.rawValue && accounts.isEmpty && model.needsClaudeSignIn
+        VStack(alignment: .leading, spacing: FrogStyle.panelCardGap) {
+            HStack(spacing: FrogStyle.space6) {
+                UsageProviderDropdown(model: model, fitToContent: true)
+                    .padding(.leading, -7)
+                Spacer(minLength: FrogStyle.space6)
+                IconAction("Refresh", symbol: "arrow.clockwise", bordered: true) { model.refresh() }
+                IconAction("Open LLM usage", symbol: "arrow.up.forward.app", bordered: true) {
+                    close()
+                    openPage()
+                }
+            }
+            .padding(.horizontal, FrogStyle.cardPadding)
+            .padding(.bottom, FrogStyle.space2)
+            UsagePopupLimits(model: model)
+                .padding(FrogStyle.cardPadding).frame(maxWidth: .infinity, alignment: .leading).frogCardSurface()
+            UsagePopupActivity(model: model)
+                .padding(FrogStyle.cardPadding).frame(maxWidth: .infinity, alignment: .leading).frogCardSurface()
+            if setup != nil || signInAccount != nil || claudeSignIn {
+                VStack(alignment: .leading, spacing: FrogStyle.space2) {
+                    if let account = setup {
+                        UsageActionRow(title: "Set up live readings for \(account.label)…", symbol: "person.crop.circle.badge.plus") {
+                            close()
+                            ClaudeSignIn.confirmLiveSetup(model, account: account)
+                        }.help(account.status ?? "")
+                    } else if let account = signInAccount {
+                        UsageActionRow(title: ClaudeSignIn.accountSignInTitle(account), symbol: "person.crop.circle.badge.checkmark") {
+                            close()
+                            ClaudeSignIn.start(model, account: account.id)
+                        }.disabled(account.checkingSignIn).help(account.warning ?? account.status ?? "")
+                    } else if claudeSignIn {
+                        UsageActionRow(title: model.checkingClaudeSignIn ? "Checking Claude Code’s login…" : "Sign in to Claude Code…",
+                                       symbol: "person.crop.circle.badge.checkmark") {
+                            close()
+                            ClaudeSignIn.start(model)
+                        }.disabled(model.checkingClaudeSignIn).help(model.status(provider: provider))
+                    }
+                }.padding(FrogStyle.listInset).frame(maxWidth: .infinity, alignment: .leading).frogCardSurface()
+            }
+        }
+        .background(UsageWindowVisibility { model.setPresented($0, for: .menuTab) })
+    }
+}
+
 struct UsageProviderDropdown: View {
     let model: LLMUsageModel
     var width: CGFloat = 92
+    var fitToContent = false
     var body: some View {
-        FrogDropdown(selected: model.preferences.provider, sections: [FrogDropdownSection(values: model.providers)],
-                     width: width, compact: true, item: { FrogDropdownItem($0) }) { model.selectProvider($0) }
-            .accessibilityLabel("Provider")
+        let dropdown = FrogDropdown(selected: model.preferences.provider, sections: [FrogDropdownSection(values: model.providers)],
+                                    width: width, compact: true, item: { FrogDropdownItem($0) }) { model.selectProvider($0) }
+        Group {
+            if fitToContent { dropdown.fitToContent() } else { dropdown }
+        }
+        .accessibilityLabel("Provider")
     }
 }
 

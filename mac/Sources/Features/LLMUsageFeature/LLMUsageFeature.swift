@@ -108,6 +108,18 @@ public final class LLMUsageFeature: Feature {
         AnyView(LLMUsageRoot(host: host))
     }
 
+    /// Embedded Usage view for Frog's main menu bar `Usage` tab.
+    public func menuTabContent(openPage: @escaping () -> Void, close: @escaping () -> Void) -> AnyView? {
+        guard let model else { return nil }
+        return AnyView(UsageMenuTabView(model: model, openPage: openPage, close: close))
+    }
+
+    /// Footer reading-age status for Frog's main menu bar `Usage` tab.
+    public func menuTabStatus() -> AnyView? {
+        guard let model else { return nil }
+        return AnyView(UsagePopupStatus(model: model))
+    }
+
     // MARK: Actions
 
     private func actions() -> [Action] {

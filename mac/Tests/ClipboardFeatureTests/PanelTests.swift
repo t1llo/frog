@@ -300,6 +300,42 @@ struct PanelTests {
         model.searchOverride = nil
         await harness.feature.stop()
     }
+
+    @Test func actionsOverlayTracksSelectionAndCommandK() async throws {
+        let harness = try await harness(copying: ["alpha", "beta"])
+        try await open(harness)
+        let model = harness.model
+        let coordinator = ClipboardSearchField.Coordinator(model: model, pointer: PointerGate(), close: {})
+        let keyK = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                                 timestamp: 0, windowNumber: 0, context: nil,
+                                                 characters: "k", charactersIgnoringModifiers: "k",
+                                                 isARepeat: false, keyCode: 40))
+
+        #expect(!model.actionsShown)
+        #expect(model.selectedActions.map(\.title) == ["Paste", "Paste as plain text", "Copy", "Pin", "Delete"])
+        #expect(coordinator.handleKeyEquivalent(keyK, composing: false, hasSelection: false))
+        #expect(model.actionsShown)
+
+        model.moveActionSelection(by: 1)
+        #expect(model.actionSelection == 1)
+        model.moveActionSelection(by: 99)
+        #expect(model.actionSelection == 4)
+        model.moveActionSelection(by: -99)
+        #expect(model.actionSelection == 0)
+
+        // Changing row selection dismisses the actions menu.
+        model.select(index: 1)
+        #expect(!model.actionsShown)
+
+        // Running Pin from the actions menu pins the selected item and closes the overlay.
+        model.toggleActions()
+        #expect(model.actionsShown)
+        model.runAction(3)
+        #expect(!model.actionsShown)
+        try await eventually { model.pinned.count == 1 }
+
+        await harness.feature.stop()
+    }
 }
 
 @MainActor

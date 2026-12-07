@@ -50,14 +50,14 @@ public final class CommandBarFeature: Feature {
         ], owner: Self.info.id)
         registerShortcut()
         model.warm()
-        // Draws the panel once, invisibly, after launch, and reads the icons the opening list shows.
+        // Reads the icons the opening list shows right after warming settles, and prewarms the panel.
         if NSApp?.isRunning == true {
             preloading = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(1))
                 guard let self, !Task.isCancelled, let panel = self.panel, let model = self.model else { return }
-                if !panel.isShown { panel.prewarm() }
                 await model.settled()
+                guard !Task.isCancelled else { return }
                 await icons.preload(model.openingIconKeys)
+                if !panel.isShown { panel.prewarm() }
             }
         }
     }
@@ -92,17 +92,24 @@ public final class CommandBarFeature: Feature {
     // MARK: Showing
 
     /// The shortcut: opens the bar, or closes it when it is open.
-    func toggle() {
+    public func toggle() {
         guard let panel, let model else { return }
         if panel.isShown { panel.hide(); return }
         Perf.measureSync("shortcut to command bar") {
             model.open()
+            let missingIcons = model.openingIconKeys.filter { icons.cached($0) == nil }
+            if !missingIcons.isEmpty {
+                Task { [icons] in await icons.preload(missingIcons) }
+            }
             // Lay out the fresh rows before ordering front, so the first frame already lists them.
             panel.panel.contentView?.layoutSubtreeIfNeeded()
             panel.show()
             field.focus(text: model.query)
         }
     }
+
+    /// Configured global shortcut shown in Frog's main menu bar popover.
+    public var activeShortcut: KeyCombo? { settings.value.shortcut }
 
     var isShown: Bool { panel?.isShown ?? false }
     /// Why the shortcut is not registered, as the page shows it.

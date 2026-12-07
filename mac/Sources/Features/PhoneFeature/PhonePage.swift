@@ -18,7 +18,7 @@ struct PhonePage: View {
         FrogPage {
             FrogPageHeader("Phone", subtitle: "Clipboard and files, shared with Frog Companion on Android") {
                 if phone.pairing == nil, !phone.phones.isEmpty {
-                    Button("Pair a phone", action: pair).buttonStyle(.frog())
+                    FrogAddButton("Pair a phone", action: pair)
                 }
             }
             if let pairing = phone.pairing {
@@ -44,7 +44,7 @@ struct PhonePage: View {
 
     @ViewBuilder private var phonesSection: some View {
         let alone = phone.phones.isEmpty && phone.pairing == nil && phone.recents.isEmpty
-        FrogSection(alone ? nil : "Phones") {
+        FrogSection(alone ? nil : "Paired devices", count: phone.phones.isEmpty ? nil : phone.phones.count) {
             if phone.phones.isEmpty {
                 FrogEmptyState(symbol: PhoneFeature.info.symbol, title: "No phone paired",
                                message: "Install Frog Companion on your Android phone, then pair it.", tint: .green) {
@@ -55,6 +55,9 @@ struct PhonePage: View {
             } else {
                 ForEach(phone.phones) { paired in
                     PhoneRow(paired: paired, connection: phone.connection(for: paired)) { phone.unpair(paired) }
+                }
+                if phone.overall == .offline {
+                    FrogRowNote("Open Frog Companion on the same Wi-Fi or nearby Bluetooth to reconnect.")
                 }
                 if let issue = Self.bluetoothIssue(phone.bluetooth) {
                     FrogRowNote(issue, tone: FrogStyle.warning)
@@ -137,9 +140,9 @@ private struct PhoneRow: View {
 
     var body: some View {
         FrogRow(paired.name, icon: { FrogIconTile(symbol: "iphone", tint: .green, size: .list) }) {
-            HStack(spacing: 8) {
+            HStack(spacing: FrogStyle.space8) {
                 FrogStatusLabel(connection.label, tone: connection == .offline ? .off : .good)
-                IconAction("Unpair", symbol: "xmark", destructive: true, action: unpair)
+                Button("Unpair", action: unpair).buttonStyle(.frog(.destructive))
             }
         }
     }
@@ -151,9 +154,10 @@ private struct PhoneSendSection: View {
     @State private var notice: String?
 
     var body: some View {
-        FrogSection("Send") {
-            let paired = !phone.phones.isEmpty
-            FrogRow("Send copies automatically", caption: paired ? "Text and images. Never passwords or keys." : "Pair a phone first.") {
+        let paired = !phone.phones.isEmpty
+        let offline = paired && phone.overall == .offline
+        FrogSection("Send", footer: offline ? "Sending is available once your phone reconnects." : nil) {
+            FrogRow("Send copies automatically", caption: paired ? "Text and images, never passwords or keys" : "Pair a phone first.") {
                 Toggle("Send copies automatically", isOn: $autoSend)
                     .labelsHidden().toggleStyle(.frogSwitch).disabled(!paired)
             }
@@ -161,10 +165,14 @@ private struct PhoneSendSection: View {
                 FrogRow("Clipboard", caption: "Also files copied in Finder") {
                     Button("Send") {
                         Task { notice = await phone.sendClipboard() }
-                    }.buttonStyle(.frog())
+                    }
+                    .buttonStyle(.frog())
+                    .frogDisabled(offline ? "Connect your phone to send" : nil)
                 }
                 FrogRow("Files", caption: "Up to 200 MB each") {
-                    Button("Choose…", action: chooseFiles).buttonStyle(.frog())
+                    Button("Choose…", action: chooseFiles)
+                        .buttonStyle(.frog())
+                        .frogDisabled(offline ? "Connect your phone to send" : nil)
                 }
             }
             if let notice { FrogRowNote(notice) }
