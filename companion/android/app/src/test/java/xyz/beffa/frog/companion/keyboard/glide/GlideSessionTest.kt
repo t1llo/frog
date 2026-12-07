@@ -66,8 +66,52 @@ class GlideSessionTest {
     @Test fun glideThenPunctuationSwallowsTheSpace() {
         val s = GlideSession()
         s.glided("hello", emptyList(), composing = true)
-        assertFalse(s.beforeTyping(","))
+        assertFalse(s.beforeTyping("-"))
         assertFalse(s.active)
+    }
+
+    @Test fun theSpaceStaysPendingThroughPunctuationUsuallyFollowedByOne() {
+        // "hello" glided, "," tapped, "w" tapped: "hello, w" as on Gboard and LatinIME.
+        val s = GlideSession()
+        s.glided("hello", listOf("hello", "hell"), composing = true)
+        assertFalse(s.beforeTyping(","))
+        assertTrue(s.active)
+        assertNull(s.word)
+        assertFalse(s.composing)
+        assertTrue(s.alternatives.isEmpty())
+        assertEquals("hello,", s.tail)
+        assertTrue(s.beforeTyping("w"))
+        assertFalse(s.active)
+
+        // Several in a row ("?!") keep it too; the tail follows the text.
+        s.glided("what", emptyList(), composing = true)
+        assertFalse(s.beforeTyping("?"))
+        assertFalse(s.beforeTyping("!"))
+        assertEquals("what?!", s.tail)
+        assertTrue(s.beforeTyping("("))
+    }
+
+    @Test fun spaceOrBackspaceAfterThePunctuationDropsThePendingSpace() {
+        val s = GlideSession()
+        s.glided("hello", emptyList(), composing = true)
+        s.beforeTyping(".")
+        assertFalse(s.beforeTyping(""))
+        assertFalse(s.active)
+
+        s.glided("hello", emptyList(), composing = true)
+        s.beforeTyping(".")
+        // Backspace takes the "." as a character, not the word, and ends the session.
+        assertFalse(s.deletesWholeWord(repeat = 0))
+        assertFalse(s.active)
+    }
+
+    @Test fun pickingAfterPunctuationDoesNotReviveTheWord() {
+        val s = GlideSession()
+        s.glided("hello", listOf("hello", "help"), composing = true)
+        s.beforeTyping(",")
+        s.replaced("help")
+        assertNull(s.word)
+        assertEquals("hello,", s.tail)
     }
 
     @Test fun spaceOrEnterJustEndsTheSession() {

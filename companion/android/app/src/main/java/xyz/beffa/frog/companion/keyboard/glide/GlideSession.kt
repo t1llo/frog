@@ -32,6 +32,12 @@ object GlideRules {
         return c.isLetterOrDigit() || c in OPENING
     }
 
+    /**
+     * Whether [text] typed after a glided word keeps its pending space for the word after it:
+     * punctuation usually followed by a space, as in LatinIME ("hello" "," then "w" gives "hello, w").
+     */
+    fun keepsPhantomSpace(text: String): Boolean = text.length == 1 && text[0] in FOLLOWED_BY_SPACE
+
     /** The glided [word] as Shift was when the glide began: "Hello" with Shift, "HELLO" with caps lock. */
     fun applyShift(word: String, shift: ShiftState, locale: Locale): String = when (shift) {
         ShiftState.OFF -> word
@@ -47,15 +53,18 @@ object GlideRules {
 
     private const val CLOSING = ".,!?:;)]}”’»…%&"
     private const val OPENING = "([{“«¿¡&"
+    private const val FOLLOWED_BY_SPACE = ".,!?;:…"
 }
 
 /**
  * What the keyboard remembers about the last glide: the word (still composing, so a pick from the
- * strip can swap it), its alternatives, and the pending "phantom" space after it. The service asks it
- * what to do with the next input and tells it what happened; it never touches the editor itself.
+ * strip can swap it), its alternatives, and the pending "phantom" space after it. Like LatinIME, the
+ * space stays pending through punctuation that is usually followed by a space ("hello" "," "w" gives
+ * "hello, w"). The service asks it what to do with the next input and tells it what happened; it never
+ * touches the editor itself.
  */
 class GlideSession {
-    /** The glided word a phantom space may follow, or null. */
+    /** The glided word right before the cursor, or null (none, or punctuation has followed it). */
     var word: String? = null
         private set
 
@@ -67,34 +76,57 @@ class GlideSession {
     var alternatives: List<String> = emptyList()
         private set
 
-    val active: Boolean get() = word != null
+    /**
+     * What the editor should have right before the cursor for the pending space to still apply: the
+     * glided word, then that word plus the punctuation typed after it. Empty when nothing is pending.
+     */
+    var tail: String = ""
+        private set
+
+    /** True while a glided word, or the space pending after it, waits for the next input. */
+    val active: Boolean get() = tail.isNotEmpty()
 
     /** A glide put [word] in the editor (as composing text when [composing]). */
     fun glided(word: String, alternatives: List<String>, composing: Boolean) {
         this.word = word
         this.alternatives = alternatives
         this.composing = composing
+        tail = word
     }
 
     /** An alternative from the strip replaced the glided word; it is still glided for the space rules. */
     fun replaced(word: String) {
-        if (!active) return
+        if (this.word == null) return
         this.word = word
+        tail = word
     }
 
     /**
-     * Something is about to be typed after the glided word: returns true when the phantom space goes
-     * in first. Either way the session ends; the glided word stays as it is.
+     * [text] is about to be typed after the glided word (empty for Space or Enter). Returns true when
+     * the pending space goes in first. That ends the session, as does anything else except punctuation
+     * usually followed by a space: the glided word is then finished, but the space stays pending for
+     * the next word and [text] joins [tail].
      */
     fun beforeTyping(text: String): Boolean {
-        val pending = active
+        if (!active) return false
+        if (GlideRules.takesPhantomSpace(text)) {
+            clear()
+            return true
+        }
+        if (GlideRules.keepsPhantomSpace(text)) {
+            word = null
+            composing = false
+            alternatives = emptyList()
+            tail += text
+            return false
+        }
         clear()
-        return pending && GlideRules.takesPhantomSpace(text)
+        return false
     }
 
     /** Backspace: true when it should take the whole glided word (the first press right after a glide). */
     fun deletesWholeWord(repeat: Int): Boolean {
-        val whole = active && repeat == 0
+        val whole = word != null && repeat == 0
         clear()
         return whole
     }
@@ -104,5 +136,6 @@ class GlideSession {
         word = null
         composing = false
         alternatives = emptyList()
+        tail = ""
     }
 }

@@ -1437,27 +1437,38 @@ class FrogKeyboardService :
     }
 
     /**
-     * Ends the glided word before [next] is typed (null: Space, Enter), putting the pending space in
-     * first when [next] is a letter or an opening bracket. The glided word itself is kept as glided.
-     * Returns true when it opened a batch edit, which the caller closes after its own edits so the
-     * editor reports one selection change for all of them.
+     * Ends the glided word before [next] is typed (null: Space, Enter, or anything else that just
+     * finishes it), putting the pending space in first when [next] is a letter or an opening bracket;
+     * punctuation such as "," keeps the space pending for the word after it. The glided word itself is
+     * kept as glided. Returns true when it opened a batch edit, which the caller closes after its own
+     * edits so the editor reports one selection change for all of them.
      */
     private fun settleGlide(next: String?): Boolean {
         if (!glideSession.active) return false
-        val word = glideSession.word.orEmpty()
-        val composingGlide = glideSession.composing && composing.isNotEmpty()
+        val word = glideSession.word
+        val tail = glideSession.tail
+        val composingGlide = word != null && glideSession.composing && composing.toString() == word
         val space = glideSession.beforeTyping(next.orEmpty())
-        val ic = currentInputConnection ?: return false
-        val stillThere = composingGlide || (word.isNotEmpty() && ic.getTextBeforeCursor(word.length, 0)?.toString() == word)
-        if (!stillThere) return false
+        val ic = currentInputConnection
+        // The text may have changed under us (a cursor move, the app editing it): then nothing is owed.
+        val stillThere = ic != null && (composingGlide || ic.getTextBeforeCursor(tail.length, 0)?.toString() == tail)
+        if (ic == null || !stillThere) {
+            glideSession.clear()
+            return false
+        }
         ic.beginBatchEdit()
         if (composingGlide) {
             ic.finishComposingText()
             composing.clear()
         }
-        learn(word)
+        if (word != null) learn(word)
         if (space) ic.commitText(" ", 1)
         return true
+    }
+
+    /** Finishes a glided word exactly as glided before something other than typing (emoji panel, a pasted chip). */
+    private fun endGlidedWord() {
+        if (settleGlide(null)) currentInputConnection?.endBatchEdit()
     }
 
     /** The first backspace right after a glide removes the whole glided word (its leading space stays). */
