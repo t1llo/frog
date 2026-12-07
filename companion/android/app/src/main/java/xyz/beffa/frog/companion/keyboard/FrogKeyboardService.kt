@@ -98,6 +98,8 @@ class FrogKeyboardService :
     private var swipeDeleteBeforeText = ""
     private var swipeDeleteSpan = 0
     private var pendingRecomposeAfterDelete = false
+    /** Characters after the cursor while the space bar is a trackpad, read once per drag; -1 = unknown. */
+    private var cursorRoomAfter = -1
     private var correction: Correction? = null
     private var doubleSpaceUndo = false
     private val checks = object : LinkedHashMap<String, TextRules.Check>(64, 0.75f, true) {
@@ -546,7 +548,7 @@ class FrogKeyboardService :
     override fun onDelete(repeat: Int) {
         if (emojiSearchActive) {
             if (emojiQuery.isNotEmpty()) {
-                if (repeat > WORD_DELETE_AFTER) emojiQuery.clear() else emojiQuery.deleteCharAt(emojiQuery.lastIndex)
+                if (repeat > TouchConfig.DELETE_WORDS_AFTER_REPEATS) emojiQuery.clear() else emojiQuery.deleteCharAt(emojiQuery.lastIndex)
                 refreshEmojiSearch()
             }
             return
@@ -590,7 +592,7 @@ class FrogKeyboardService :
             }
         }
         if (composing.isNotEmpty()) {
-            if (repeat > WORD_DELETE_AFTER) {
+            if (repeat > TouchConfig.DELETE_WORDS_AFTER_REPEATS) {
                 composing.clear()
             } else {
                 val end = composing.length
@@ -604,7 +606,7 @@ class FrogKeyboardService :
         }
         if (selEnd > selStart) {
             ic.commitText("", 1)
-        } else if (repeat > WORD_DELETE_AFTER) {
+        } else if (repeat > TouchConfig.DELETE_WORDS_AFTER_REPEATS) {
             val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
             val trimmed = before.trimEnd()
             val word = TextRules.wordBefore(trimmed).ifEmpty { trimmed.takeLast(1) }
@@ -619,6 +621,9 @@ class FrogKeyboardService :
         updateAutoShift()
         refreshStrip()
     }
+
+    override fun canDeleteBeforeCursor(): Boolean =
+        if (emojiSearchActive) emojiQuery.isNotEmpty() else composing.isNotEmpty() || selEnd > selStart || selStart > 0
 
     /** Gboard-style non-destructive swipe-delete: highlights N words while dragging left/right. */
     override fun onDeleteSwipeUpdate(wordCount: Int) {
@@ -725,26 +730,10 @@ class FrogKeyboardService :
         refreshStrip()
     }
 
-    override fun onShiftTap() {
-        keys?.let { it.shift = if (it.shift == ShiftState.OFF) ShiftState.ON else ShiftState.OFF }
-    }
-
-    override fun onShiftDoubleTap() {
-        shiftHeld = false
-        keys?.shift = ShiftState.LOCKED
-    }
-
-    override fun onShiftHoldStart() {
-        val k = keys ?: return
-        shiftHeld = true
-        k.shift = if (k.shift == ShiftState.OFF) ShiftState.ON else ShiftState.OFF
-    }
-
-    override fun onShiftHoldEnd(typedWhileHeld: Boolean) {
-        shiftHeld = false
-        if (typedWhileHeld && keys?.shift == ShiftState.ON) {
-            keys?.shift = ShiftState.OFF
-        }
+    override fun onShift(state: ShiftState, held: Boolean) {
+        // KeyTouchMachine decides tap, double-tap lock and chord; while held, typed letters keep Shift on.
+        shiftHeld = held
+        keys?.shift = state
     }
 
     override fun onSymbolChordEnd() {
@@ -806,6 +795,15 @@ class FrogKeyboardService :
         checks.clear()
     }
 
+    override fun onCursorDragStart() {
+        // One read per trackpad drag instead of one per step: how far the cursor may still go right.
+        cursorRoomAfter = currentInputConnection?.getTextAfterCursor(CURSOR_LOOKAHEAD, 0)?.length ?: -1
+    }
+
+    override fun onCursorDragEnd() {
+        cursorRoomAfter = -1
+    }
+
     override fun onCursor(delta: Int) {
         val ic = currentInputConnection ?: return
         if (composing.isNotEmpty()) {
@@ -818,17 +816,18 @@ class FrogKeyboardService :
         doubleSpaceUndo = false
         autoSpace = false
         if (selStart >= 0 && selEnd >= 0) {
-            val clamped = if (delta > 0) {
-                val avail = ic.getTextAfterCursor(delta, 0)?.length ?: 0
-                minOf(delta, avail)
-            } else {
-                maxOf(delta, -selEnd)
+            val roomAfter = when {
+                delta <= 0 -> 0
+                cursorRoomAfter >= 0 -> cursorRoomAfter
+                else -> ic.getTextAfterCursor(delta, 0)?.length ?: 0
             }
+            val clamped = TouchRules.clampCursorStep(delta, roomBefore = selEnd, roomAfter = roomAfter)
             if (clamped == 0) return
             val target = (selEnd + clamped).coerceAtLeast(0)
             if (ic.setSelection(target, target)) {
                 selStart = target
                 selEnd = target
+                if (cursorRoomAfter >= 0) cursorRoomAfter -= clamped
                 return
             }
         }
@@ -1314,7 +1313,7 @@ class FrogKeyboardService :
 
     private companion object {
         const val DOUBLE_SPACE_MS = 1_200L
-        const val WORD_DELETE_AFTER = 14
         const val CHIP_MS = 3 * 60_000L
+        const val CURSOR_LOOKAHEAD = 2_000
     }
 }
