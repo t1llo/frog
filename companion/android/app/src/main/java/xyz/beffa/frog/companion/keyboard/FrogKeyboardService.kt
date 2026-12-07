@@ -1016,6 +1016,7 @@ class FrogKeyboardService :
 
     override fun onChip() {
         val r = recent ?: return
+        endGlidedWord()
         if (composing.isNotEmpty()) finishWord(autocorrect = false, separator = "")
         currentInputConnection?.commitText(r.text, 1)
         recent = null
@@ -1246,6 +1247,7 @@ class FrogKeyboardService :
         val k = keys ?: return
         val e = emoji ?: return
         hideSubPanels()
+        endGlidedWord()
         if (composing.isNotEmpty()) finishWord(autocorrect = true, separator = "")
         val stripH = stripBoxRef?.height?.takeIf { it > 0 } ?: theme.stripHeight.toInt()
         stripBoxRef?.visibility = View.GONE
@@ -1496,6 +1498,8 @@ class FrogKeyboardService :
 
     /** A strip pick right after a glide swaps the glided word in place and keeps the pending space. */
     private fun pickGlideAlternative(word: String): Boolean {
+        // The strip shows live guesses during a glide; a tap on one with another finger means nothing yet.
+        if (glideLive.isNotEmpty() || keys?.glide?.isGliding == true) return true
         if (!glideSession.active || !glideSession.composing || composing.isEmpty()) return false
         val ic = currentInputConnection ?: return false
         composing.clear().append(word)
