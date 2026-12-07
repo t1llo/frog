@@ -253,7 +253,8 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
     private fun jumpToTab(tab: Int) {
         val si = sections.indexOfFirst { it.tab == tab }
         jumpTo(if (si >= 0) grid.topOf(si) else 0)
-        header.selectTab(tab, follow = true)
+        // Recently used with nothing in it lands on the first section, so highlight that one.
+        header.selectTab(if (si >= 0) tab else sections.firstOrNull()?.tab ?: tab, follow = true)
     }
 
     /** Jumps without animation (Gboard does not animate tab jumps) and stops any fling in progress. */
