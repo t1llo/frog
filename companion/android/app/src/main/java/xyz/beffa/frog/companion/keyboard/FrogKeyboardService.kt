@@ -546,7 +546,13 @@ class FrogKeyboardService :
     override fun onDelete(repeat: Int) {
         if (emojiSearchActive) {
             if (emojiQuery.isNotEmpty()) {
-                if (repeat > WORD_DELETE_AFTER) emojiQuery.clear() else emojiQuery.deleteCharAt(emojiQuery.lastIndex)
+                val cut = if (repeat > WORD_DELETE_AFTER) {
+                    val trimmed = emojiQuery.trimEnd()
+                    emojiQuery.length - trimmed.length + (TextRules.wordBefore(trimmed).length.takeIf { it > 0 } ?: Graphemes.lastLength(trimmed))
+                } else {
+                    Graphemes.lastLength(emojiQuery)
+                }
+                emojiQuery.setLength((emojiQuery.length - cut).coerceAtLeast(0))
                 refreshEmojiSearch()
             }
             return
@@ -593,9 +599,7 @@ class FrogKeyboardService :
             if (repeat > WORD_DELETE_AFTER) {
                 composing.clear()
             } else {
-                val end = composing.length
-                val cut = Character.offsetByCodePoints(composing, end, -1)
-                composing.delete(cut, end)
+                composing.setLength(composing.length - Graphemes.lastLength(composing))
             }
             ic.setComposingText(composing, 1)
             if (composing.isEmpty()) updateAutoShift() else askSpeller()
@@ -607,12 +611,15 @@ class FrogKeyboardService :
         } else if (repeat > WORD_DELETE_AFTER) {
             val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
             val trimmed = before.trimEnd()
-            val word = TextRules.wordBefore(trimmed).ifEmpty { trimmed.takeLast(1) }
-            val count = (before.length - trimmed.length) + word.length
+            val wordLength = TextRules.wordBefore(trimmed).length.takeIf { it > 0 } ?: Graphemes.lastLength(trimmed)
+            val count = (before.length - trimmed.length) + wordLength
             if (count > 0) ic.deleteSurroundingText(count, 0) else ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
         } else {
-            // Synchronous code-point deletion keeps cursor/selection in sync (avoids async KEYCODE_DEL race).
-            if (!ic.deleteSurroundingTextInCodePoints(1, 0)) {
+            // One whole emoji (👍🏽, 🇨🇭, 👨‍👩‍👧‍👦) or one character, deleted synchronously so the cursor and
+            // selection stay in sync (no async KEYCODE_DEL race).
+            val before = ic.getTextBeforeCursor(GRAPHEME_LOOKBACK, 0)
+            val count = if (before != null) Graphemes.lastLength(before) else 0
+            if (before == null || count == 0 || !ic.deleteSurroundingText(count, 0)) {
                 sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
             }
         }
@@ -1315,6 +1322,8 @@ class FrogKeyboardService :
     private companion object {
         const val DOUBLE_SPACE_MS = 1_200L
         const val WORD_DELETE_AFTER = 14
+        /** Enough text before the cursor to hold the longest emoji sequence (a 16-unit tag flag). */
+        const val GRAPHEME_LOOKBACK = 64
         const val CHIP_MS = 3 * 60_000L
     }
 }
