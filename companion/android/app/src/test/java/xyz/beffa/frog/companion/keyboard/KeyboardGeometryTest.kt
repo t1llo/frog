@@ -34,6 +34,9 @@ class KeyboardGeometryTest {
     @Test
     fun stripMatchesGboard() {
         assertEquals(156f, ref.stripHeight, 0.5f)
+        // Gboard's strip icons and suggestions are centred 65.5 px below the keyboard top, not at 78.
+        assertEquals(65.5f, ref.stripRowCenter, 0.5f)
+        assertEquals(65.5f, KeyboardMetrics(density = 2.625f, widthDp = 411f, heightDp = 914f).stripRowCenter, 1f)
     }
 
     @Test

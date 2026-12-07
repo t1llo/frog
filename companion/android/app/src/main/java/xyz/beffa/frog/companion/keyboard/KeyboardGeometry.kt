@@ -34,6 +34,8 @@ object KeyboardGeometry {
     const val MAX_WIDTH_DP = 440f
 
     const val STRIP_DP = 52f
+    /** Centre of the strip's icon/suggestion row below the strip top (65.5 of 156 px at 1080 px). */
+    const val STRIP_ROW_CENTER_DP = 65.5f / 3f
 
     // Letter, symbol and in-keyboard numpad rows.
     const val KEY_FACE_DP = 121.3333f / 3f
@@ -176,6 +178,7 @@ class KeyboardMetrics(
     private fun px(dp: Float, s: Float) = dp * density * s
 
     val stripHeight: Float = px(KeyboardGeometry.STRIP_DP, stripScale)
+    val stripRowCenter: Float = px(KeyboardGeometry.STRIP_ROW_CENTER_DP, stripScale)
     val sidePad: Float = px(KeyboardGeometry.SIDE_PAD_DP, scale)
     val halfGap: Float = px(KeyboardGeometry.HALF_GAP_DP, scale)
     val halfGapDense: Float = px(KeyboardGeometry.HALF_GAP_DENSE_DP, scale)

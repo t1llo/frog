@@ -141,6 +141,8 @@ class KeyboardTheme(
     )
     val rowHeight = metrics.keyRows.pitch
     val stripHeight = metrics.stripHeight
+    /** Vertical centre of the strip's icons, suggestions and chips, from the strip top. */
+    val stripRowCenter = metrics.stripRowCenter
     val extraBottomPx = dp(bottomLift.extraBottomDp).toInt()
     val radius = metrics.radius
 
