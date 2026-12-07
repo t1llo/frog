@@ -95,6 +95,26 @@ class EmojiCatalogTest {
         assertEquals("🙋🏽‍♀️", back.displayForm(raising, "🙋‍♀️", SkinTone.NONE))
     }
 
+    @Test fun plainTapsDoNotPinAndTheDefaultToneStillApplies() {
+        val thumbs = catalog.cellOf("👍")!!
+        val wave = catalog.cellOf("👋")!!
+        val choices = EmojiVariantChoices()
+        // Tapping what the grid shows (yellow, no default tone yet) does not become a choice...
+        assertFalse(choices.recordCommit(thumbs, choices.display(thumbs, SkinTone.NONE), fromPopup = false))
+        assertFalse(choices.recordCommit(wave, "👋", fromPopup = false))
+        // ...so a default tone set afterwards still reaches those emoji.
+        assertEquals("👍🏽", choices.display(thumbs, 3))
+        assertEquals("👋🏽", choices.display(wave, 3))
+        assertEquals("", EmojiVariantChoices.decode(choices.encode()).encode())
+        // A pick from the popup sticks over the default tone, yellow included.
+        assertTrue(choices.recordCommit(wave, "👋", fromPopup = true))
+        assertEquals("👋", choices.display(wave, 3))
+        assertTrue(choices.recordCommit(thumbs, "👍🏿", fromPopup = true))
+        assertEquals("👍🏿", choices.display(thumbs, 1))
+        // A popup pick that is not one of the cell's variants is ignored.
+        assertFalse(choices.recordCommit(thumbs, "😀", fromPopup = true))
+    }
+
     @Test fun filterDropsUndrawableEmoji() {
         val filtered = catalog.filter { it != "🫩" && it != "👍🏿" }
         assertNull(filtered.cellOf("🫩"))

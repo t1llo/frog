@@ -271,13 +271,16 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         rebuild()
     }
 
-    private fun commit(text: String, cell: EmojiCatalog.Cell?) {
+    /**
+     * Inserts [text]. Only a pick from the variant popup ([fromPopup]) becomes the emoji's sticky
+     * choice: a plain tap inserts what the grid shows, which must keep following the default tone.
+     */
+    private fun commit(text: String, cell: EmojiCatalog.Cell?, fromPopup: Boolean = false) {
         if (mode == Mode.EMOTICON) {
             prefs.recentEmoticons = (listOf(text) + prefs.recentEmoticons.filter { it != text }).take(EMOTICON_RECENTS)
         } else {
             prefs.recordEmoji(text)
-            if (cell != null && cell.hasVariants && text in cell.variants) {
-                choices.choose(cell, text)
+            if (cell != null && choices.recordCommit(cell, text, fromPopup)) {
                 prefs.saveEmojiChoices(choices)
                 updateCellDisplay(cell, text)
             }
@@ -799,7 +802,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
             dismiss()
             if (c != null && v != null) {
                 listener.onKeyFeedback()
-                commit(v, c)
+                commit(v, c, fromPopup = true)
             }
         }
 

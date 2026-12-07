@@ -252,6 +252,17 @@ class EmojiVariantChoices(private val chosen: MutableMap<String, String> = HashM
         chosen[cell.emoji] = variant
     }
 
+    /**
+     * Records that [variant] of [cell] was inserted; returns whether it became the sticky choice.
+     * Only a pick from the variant popup ([fromPopup]) sticks. A plain tap inserts what the grid
+     * already shows, and pinning that would stop the emoji following a later default tone change.
+     */
+    fun recordCommit(cell: EmojiCatalog.Cell, variant: String, fromPopup: Boolean): Boolean {
+        if (!fromPopup || !cell.hasVariants || variant !in cell.variants) return false
+        chosen[cell.emoji] = variant
+        return true
+    }
+
     /** What the grid shows for [cell]: the sticky choice, else the default tone, else the plain emoji. */
     fun display(cell: EmojiCatalog.Cell, defaultTone: Int): String {
         if (!cell.hasVariants) return cell.emoji
