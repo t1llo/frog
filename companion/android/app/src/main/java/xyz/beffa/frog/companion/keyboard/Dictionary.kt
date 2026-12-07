@@ -1,6 +1,7 @@
 package xyz.beffa.frog.companion.keyboard
 
 import android.content.Context
+import xyz.beffa.frog.companion.keyboard.glide.GlideLexicon
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.min
@@ -221,6 +222,17 @@ class WordPredictor(
             if (out.size >= 3) break
         }
         return out.take(3)
+    }
+
+    /**
+     * The loaded words of [lang] for glide typing, with a frequency from each word's rank, or null when
+     * that language isn't loaded. Glide reads the dictionary only through this adapter, so a new
+     * dictionary format needs only a new body here. Safe from any thread: it reads immutable entries.
+     */
+    fun glideLexicon(lang: String): GlideLexicon? {
+        val dict = dicts[lang] ?: return null
+        if (dict.entries.isEmpty()) return null
+        return GlideLexicon { action -> for (e in dict.entries) action(e.word, GlideLexicon.frequencyForRank(e.rank)) }
     }
 
     private fun applyCase(suggestion: String, typed: String, locale: Locale): String = when {

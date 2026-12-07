@@ -10,15 +10,34 @@ import xyz.beffa.frog.companion.keyboard.glide.GlideTestKit.trace
 
 class GestureDecoderTest {
     private val kb = keyboard()
-    private val english = GlideTestKit.englishWithExtras()
-    private val index = GlideIndex.build(kb.chars.concatToString(), listOf(RankedWordList(english)))
+    private val english = GlideTestKit.shippedEnglishWords()
+    private val index = GlideIndex.build(kb.chars.concatToString(), listOf(GlideTestKit.shippedEnglish()))
     private val decoder = GestureDecoder(index)
 
     private val common = listOf(
-        "hello", "the", "keyboard", "world", "typing", "gesture", "quick", "brown", "fox", "jumps", "over",
+        "hello", "the", "keyboard", "world", "typing", "gesture", "quick", "brown", "jumps", "over", "is", "are",
         "lazy", "dog", "good", "morning", "thanks", "you", "how", "what", "time", "today", "tomorrow", "phone",
         "message", "call", "later", "love", "friend", "people", "was", "and", "that", "with", "have", "this",
     )
+
+    @Test fun theShippedLexiconHasEveryTestWord() {
+        // The decoder tests run on the words the app really glides (en.txt plus CoreWords), nothing added.
+        val shipped = english.toHashSet()
+        val missing = common.filter { it !in shipped }
+        assertTrue("missing from the shipped glide words: $missing", missing.isEmpty())
+        for (w in listOf("is", "was", "are", "were", "has", "had", "been", "did", "does", "said")) assertTrue(w, w in shipped)
+    }
+
+    @Test fun thePredictorAdapterKeepsTheDictionaryOrder() {
+        val words = GlideTestKit.englishWords()
+        val got = ArrayList<Pair<String, Int>>()
+        xyz.beffa.frog.companion.keyboard.WordPredictor(mapOf("en" to xyz.beffa.frog.companion.keyboard.WordPredictor.LanguageDict(words)))
+            .glideLexicon("en")!!
+            .forEachWord { w, f -> got.add(w to f) }
+        assertEquals(words, got.map { it.first })
+        assertEquals(255, got.first().second)
+        assertTrue(got.zipWithNext().all { (a, b) -> a.second >= b.second })
+    }
 
     @Test fun cleanTracesOfCommonWordsDecodeFirst() {
         for (w in common) {

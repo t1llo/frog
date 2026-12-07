@@ -1,23 +1,23 @@
 package xyz.beffa.frog.companion.keyboard
 
-import android.content.Context
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
+import xyz.beffa.frog.companion.keyboard.glide.CoreWords
 import xyz.beffa.frog.companion.keyboard.glide.GestureDecoder
 import xyz.beffa.frog.companion.keyboard.glide.GlideIndex
 import xyz.beffa.frog.companion.keyboard.glide.GlideLexicon
 import xyz.beffa.frog.companion.keyboard.glide.LearnedLexicon
-import xyz.beffa.frog.companion.keyboard.glide.RankedWordList
 
 /**
- * The keyboard service's side of glide typing: loads the word lists and builds the [GlideIndex] on a
- * background thread, decodes a finished glide on the main thread (a few milliseconds, so the word is
- * there the moment the finger lifts and always before the next key), and decodes glides in progress on
- * the background thread for the live strip, dropping results a newer request has overtaken.
+ * The keyboard service's side of glide typing: builds the [GlideIndex] from the dictionary's words on a
+ * background thread, decodes a finished glide on the main thread (well under a millisecond, so the word
+ * is there the moment the finger lifts and always before the next key), and decodes glides in progress
+ * on the background thread for the live strip, dropping results a newer request has overtaken.
  */
-class GlideEngine(private val context: Context) {
+class GlideEngine {
     private class Indexes(val baseKey: String, val base: GlideIndex, val learned: GlideIndex?) {
         val all: List<GlideIndex> = listOfNotNull(base, learned)
     }
@@ -42,10 +42,18 @@ class GlideEngine(private val context: Context) {
 
     /**
      * Readies decoding for a layout whose letter keys type [keyChars], in [languages] (primary first),
-     * plus the person's own [learned] words. Work happens in the background; [onReady] runs on the
-     * main thread when the new index is in place.
+     * whose words [lexiconFor] gives (it is called on the background thread, so it must only read
+     * loaded, immutable data), plus the person's own [learned] words. [onReady] runs on the main
+     * thread once the new index is in place, or once glide has been found to have no words for these
+     * languages (then [ready] is false).
      */
-    fun prepare(keyChars: String, languages: List<String>, learned: List<Pair<String, Int>>, onReady: () -> Unit) {
+    fun prepare(
+        keyChars: String,
+        languages: List<String>,
+        lexiconFor: (String) -> GlideLexicon?,
+        learned: List<Pair<String, Int>>,
+        onReady: () -> Unit,
+    ) {
         val baseKey = keyChars + "|" + languages.joinToString(",")
         worker.post {
             // Tasks run in order, so a repeated request finds the index the previous one built.
@@ -53,12 +61,18 @@ class GlideEngine(private val context: Context) {
             val base = if (current != null && current.baseKey == baseKey) {
                 current.base
             } else {
-                val sources = languages.mapNotNull { lang -> loadLanguage(context, lang) }
-                if (sources.isEmpty()) return@post
-                GlideIndex.build(keyChars, sources)
+                val sources = languages.mapNotNull { lang -> CoreWords.withCoreWords(lang, lexiconFor(lang)) }
+                sources.takeIf { it.isNotEmpty() }?.let { GlideIndex.build(keyChars, it) }
             }
-            val learnedIndex = if (learned.isEmpty()) null else GlideIndex.build(keyChars, listOf(LearnedLexicon(learned, minCount = LEARNED_MIN_COUNT)))
-            indexes = Indexes(baseKey, base, learnedIndex?.takeIf { it.wordCount > 0 })
+            if (base == null || base.wordCount == 0) {
+                // A dictionary this layout can't spell (or a format the adapter no longer reads): glide
+                // stays off rather than swallowing strokes it can never turn into words.
+                Log.w(TAG, "no glide words for $languages on keys '$keyChars'; glide typing is off")
+                indexes = null
+            } else {
+                val learnedIndex = if (learned.isEmpty()) null else GlideIndex.build(keyChars, listOf(LearnedLexicon(learned, minCount = LEARNED_MIN_COUNT)))
+                indexes = Indexes(baseKey, base, learnedIndex?.takeIf { it.wordCount > 0 })
+            }
             main.post { onReady() }
         }
     }
@@ -101,23 +115,10 @@ class GlideEngine(private val context: Context) {
         thread.quitSafely()
     }
 
-    companion object {
-        private val LIVE = Any()
+    private companion object {
+        const val TAG = "FrogGlide"
+        val LIVE = Any()
         /** Typed this often before a word the dictionary lacks glides too. */
-        private const val LEARNED_MIN_COUNT = 3
-
-        /**
-         * Where glide typing gets a language's words: today the ranked lists [WordPredictor] reads
-         * (`assets/dict/<lang>.txt`, most common first). When the dictionary format changes, this is the
-         * one function to swap for an adapter of the new loader.
-         */
-        fun loadLanguage(context: Context, lang: String): GlideLexicon? {
-            val words = runCatching {
-                context.assets.open("dict/$lang.txt").bufferedReader().useLines { lines ->
-                    lines.map { it.trim() }.filter { it.isNotEmpty() }.toList()
-                }
-            }.getOrNull()
-            return if (words.isNullOrEmpty()) null else RankedWordList(words)
-        }
+        const val LEARNED_MIN_COUNT = 3
     }
 }

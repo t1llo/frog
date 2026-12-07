@@ -134,10 +134,11 @@ class FrogKeyboardService :
         audioManager = getSystemService(AudioManager::class.java)
         sync = ClipSync(this) { copy -> onLocalCopy(copy) }
         sync.start()
-        glideEngine = GlideEngine(this)
+        glideEngine = GlideEngine()
 
         scope.launch {
             predictor = withContext(Dispatchers.IO) { WordPredictor.loadFromAssets(this@FrogKeyboardService) }
+            updateGlide()
             refreshStrip()
         }
 
@@ -1327,10 +1328,16 @@ class FrogKeyboardService :
             k.glide.enabled = false
             return
         }
+        // The words come from the loaded dictionary, so glide waits for it (updateGlide runs again then).
+        val pred = predictor
+        if (pred == null) {
+            k.glide.enabled = false
+            return
+        }
         k.glide.enabled = engine.ready
         val letters = keyLayout.row1 + keyLayout.row2 + keyLayout.row3
-        engine.prepare(letters, suggestionLanguages.map { it.id }, learned.frequent(minCount = 3)) {
-            keys?.glide?.enabled = glideAllowed()
+        engine.prepare(letters, suggestionLanguages.map { it.id }, pred::glideLexicon, learned.frequent(minCount = 3)) {
+            keys?.glide?.enabled = glideAllowed() && glideEngine?.ready == true
         }
     }
 

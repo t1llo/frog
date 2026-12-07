@@ -24,8 +24,8 @@ fun interface GlideLexicon {
 }
 
 /**
- * Adapter for a word list sorted most common first (the format of `assets/dict/<lang>.txt` that
- * [xyz.beffa.frog.companion.keyboard.WordPredictor] reads): the frequency comes from the rank.
+ * A plain word list sorted most common first: the frequency comes from the rank. (The app's own
+ * dictionary plugs in through [xyz.beffa.frog.companion.keyboard.WordPredictor.glideLexicon].)
  */
 class RankedWordList(private val words: List<String>) : GlideLexicon {
     override fun forEachWord(action: (word: String, frequency: Int) -> Unit) {

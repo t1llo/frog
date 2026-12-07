@@ -4,6 +4,7 @@ import xyz.beffa.frog.companion.keyboard.FieldKind
 import xyz.beffa.frog.companion.keyboard.KeyLayout
 import xyz.beffa.frog.companion.keyboard.KeyType
 import xyz.beffa.frog.companion.keyboard.Layouts
+import xyz.beffa.frog.companion.keyboard.WordPredictor
 import java.io.File
 import java.util.Random
 import kotlin.math.hypot
@@ -38,20 +39,20 @@ object GlideTestKit {
         return f.readLines().map { it.trim() }.filter { it.isNotEmpty() }
     }
 
-    /** Common words the shipped list lacks; slotted in at plausible ranks for the tests. */
-    val extraWords = listOf(
-        "is" to 8, "was" to 12, "are" to 20, "were" to 40, "has" to 45, "had" to 30, "been" to 60, "am" to 120,
-        "did" to 90, "does" to 140, "typing" to 900, "gesture" to 2500, "fox" to 3000, "jumps" to 4000, "glide" to 6000,
-        "swipe" to 5000, "trace" to 3500,
-    )
+    /**
+     * English exactly as the app indexes it: en.txt loaded the way [WordPredictor.loadFromAssets] loads
+     * it, read through [WordPredictor.glideLexicon], plus [CoreWords].
+     */
+    fun shippedEnglish(): GlideLexicon {
+        val predictor = WordPredictor(mapOf("en" to WordPredictor.LanguageDict(englishWords())))
+        return CoreWords.withCoreWords("en", predictor.glideLexicon("en"))!!
+    }
 
-    /** en.txt with [extraWords] spliced in at their ranks. */
-    fun englishWithExtras(): List<String> {
-        val list = englishWords().toMutableList()
-        for ((w, rank) in extraWords.sortedBy { it.second }) {
-            if (w !in list) list.add(rank.coerceAtMost(list.size), w)
-        }
-        return list
+    /** The words of [shippedEnglish], most common first (a word listed twice keeps its best frequency). */
+    fun shippedEnglishWords(): List<String> {
+        val best = LinkedHashMap<String, Int>()
+        shippedEnglish().forEachWord { w, f -> if (f > (best[w] ?: -1)) best[w] = f }
+        return best.entries.sortedByDescending { it.value }.map { it.key }
     }
 
     /**
