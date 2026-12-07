@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Paint
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import java.io.File
 import java.util.concurrent.Executors
@@ -29,6 +30,11 @@ object EmojiData {
     @Volatile private var search: EmojiSearch? = null
     @Volatile private var searchKey: String = ""
 
+    // Main thread only: what is queued on [worker], and when a load last failed for a key.
+    private val pending = HashMap<String, MutableList<() -> Unit>>()
+    private val failedAt = HashMap<String, Long>()
+    private const val RETRY_AFTER_MS = 30_000L
+
     /** The catalog when it has finished loading, else null (call [prepare]). */
     fun catalogOrNull(): EmojiCatalog? = catalog
 
@@ -40,6 +46,10 @@ object EmojiData {
      * Loads the catalog, and the search index for [searchLanguages] when given, in the background if
      * they are not loaded yet. [onReady] runs on the main thread once they are available (right away
      * if they already are). The index is only built when search is first used, to keep memory low.
+     *
+     * Call it on the main thread. A request already queued is not queued again (its [onReady] joins
+     * the queued one). When loading fails, [onReady] is not run and the same request is not retried
+     * for [RETRY_AFTER_MS], so a caller that asks again from [onReady] or per keystroke cannot spin.
      */
     fun prepare(context: Context, searchLanguages: List<SuggestionLanguage>? = null, onReady: (() -> Unit)? = null) {
         val app = context.applicationContext
@@ -48,15 +58,39 @@ object EmojiData {
             onReady?.invoke()
             return
         }
+        val job = key ?: ""
+        val queued = pending[job]
+        if (queued != null) {
+            if (onReady != null) queued.add(onReady)
+            return
+        }
+        val failed = failedAt[job]
+        if (failed != null && SystemClock.elapsedRealtime() - failed < RETRY_AFTER_MS) return
+        val callbacks = ArrayList<() -> Unit>(1)
+        if (onReady != null) callbacks.add(onReady)
+        pending[job] = callbacks
         worker.execute {
-            runCatching {
+            val ok = try {
                 val cat = catalog ?: loadCatalog(app).also { catalog = it }
                 if (key != null && (searchKey != key || search == null)) {
                     search = buildSearch(app, cat, searchLanguages)
                     searchKey = key
                 }
-            }.onFailure { Log.w(TAG, "emoji data failed to load", it) }
-            if (onReady != null) main.post(onReady)
+                true
+            } catch (t: Throwable) {
+                // Includes OutOfMemoryError on a low-memory phone: give up quietly and retry later.
+                Log.w(TAG, "emoji data failed to load", t)
+                false
+            }
+            main.post {
+                val done = pending.remove(job).orEmpty()
+                if (ok) {
+                    failedAt.remove(job)
+                    done.forEach { it() }
+                } else {
+                    failedAt[job] = SystemClock.elapsedRealtime()
+                }
+            }
         }
     }
 
