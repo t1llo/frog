@@ -22,6 +22,9 @@ import android.widget.TextView
  *   suggestion languages (e.g. English, or English + Deutsch), plus Switch keyboard.
  * - [Mode.APPEARANCE]: live-switch keyboard theme (Dynamic, Frog, Clean, AMOLED, Sage), height
  *   (Compact / Normal / Tall), bottom spacing (Low / Normal / Raised), and number row / autocorrect.
+ * - [Mode.MAC]: Frog's Mac page behind the bar's Mac button: link status, send the clipboard now,
+ *   the automatic-send switch and a way into the app.
+ * Like Gboard's panels there is no bottom bar; the header's back circle returns to the keys.
  */
 @SuppressLint("ViewConstructor")
 class QuickPanel(
@@ -30,7 +33,7 @@ class QuickPanel(
     private val listener: Listener,
 ) : FrameLayout(context) {
 
-    enum class Mode { LANGUAGE, APPEARANCE }
+    enum class Mode { LANGUAGE, APPEARANCE, MAC }
 
     interface Listener {
         fun onPickKeyLayout(layout: KeyLayout)
@@ -43,7 +46,22 @@ class QuickPanel(
         fun onToggleAutoCapitalize()
         fun onSwitchSystemKeyboard()
         fun onCloseQuickPanel()
+        /** Mac page: send what is on the phone's clipboard now. */
+        fun onSendClipboardToMac() {}
+        /** Mac page: the "Send copies to Mac" switch. */
+        fun onToggleSendCopies() {}
+        /** Mac page: open the Frog app (pairing, history, settings). */
+        fun onOpenFrog() {}
     }
+
+    /** What the Mac page shows. */
+    data class MacState(
+        val paired: Boolean,
+        val name: String?,
+        val status: String,
+        val connected: Boolean,
+        val sendCopies: Boolean,
+    )
 
     var fixedHeight = 0
         set(value) { if (field != value) { field = value; requestLayout() } }
@@ -60,27 +78,10 @@ class QuickPanel(
         overScrollMode = OVER_SCROLL_NEVER
         addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
-    private val footer = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setBackgroundColor(theme.background)
-        val ph = theme.dp(10f).toInt()
-        val pv = theme.dp(6f).toInt()
-        setPadding(ph, pv, ph, pv)
-    }
-
-    private val abcBtn = pillButton("ABC", active = false) { listener.onCloseQuickPanel() }
-    private val switchImeBtn = pillButton("Switch keyboard", active = false) { listener.onSwitchSystemKeyboard() }
-
     init {
+        // Gboard's panels have no bottom bar: the back circle in the header returns to the keys.
         setBackgroundColor(theme.background)
-        val barH = theme.dp(46f).toInt()
-        footer.addView(abcBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, theme.dp(34f).toInt()))
-        footer.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
-        footer.addView(switchImeBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, theme.dp(34f).toInt()))
-
-        addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply { bottomMargin = barH })
-        addView(footer, LayoutParams(LayoutParams.MATCH_PARENT, barH, Gravity.BOTTOM))
+        addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -93,7 +94,6 @@ class QuickPanel(
 
     fun showLanguage(currentLayout: KeyLayout, activeLanguages: List<SuggestionLanguage>) {
         mode = Mode.LANGUAGE
-        switchImeBtn.visibility = VISIBLE
         content.removeAllViews()
 
         content.addView(sectionTitle("Key layout", "Independent of suggestion languages", topDp = 0f))
@@ -119,6 +119,63 @@ class QuickPanel(
                 },
             ),
         )
+
+        content.addView(sectionTitle("Other keyboards", null, topDp = 10f))
+        content.addView(chipFlow(listOf(chip("Switch keyboard", selected = false) { listener.onSwitchSystemKeyboard() })))
+    }
+
+    /** Frog's Mac page: link status, send the clipboard now, the automatic-send switch, open Frog. */
+    fun showMac(state: MacState) {
+        mode = Mode.MAC
+        content.removeAllViews()
+        content.addView(LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(theme.dp(4f).toInt(), theme.dp(6f).toInt(), theme.dp(4f).toInt(), theme.dp(12f).toInt())
+            addView(object : View(context) {
+                private val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+                override fun onDraw(canvas: android.graphics.Canvas) {
+                    p.color = if (state.connected) androidx.core.graphics.ColorUtils.blendARGB(theme.key, theme.good, 0.2f) else theme.key
+                    canvas.drawCircle(width / 2f, height / 2f, width / 2f, p)
+                    ToolbarIcons.draw(canvas, ToolbarIcons.Kind.MAC, width / 2f, height / 2f, theme.dp(24f), if (state.connected) theme.good else theme.ink, p)
+                }
+            }, LinearLayout.LayoutParams(theme.dp(44f).toInt(), theme.dp(44f).toInt()).apply { marginEnd = theme.dp(12f).toInt() })
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(TextView(context).apply {
+                    text = if (state.paired) state.name ?: "Your Mac" else "No Mac paired"
+                    setTextColor(theme.ink)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                    typeface = theme.keyMediumFace
+                    maxLines = 1
+                })
+                addView(TextView(context).apply {
+                    text = state.status
+                    setTextColor(if (state.connected) theme.good else theme.muted)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    maxLines = 2
+                })
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        })
+        if (state.paired) {
+            content.addView(
+                chipFlow(
+                    listOf(
+                        chip("Send clipboard to Mac", selected = false) { listener.onSendClipboardToMac() },
+                        chip("Send copies automatically", selected = state.sendCopies) { listener.onToggleSendCopies() },
+                        chip("Open Frog", selected = false) { listener.onOpenFrog() },
+                    ),
+                ),
+            )
+        } else {
+            content.addView(TextView(context).apply {
+                text = "Pair your Mac in the Frog app: what you copy here then lands on the Mac, and the Mac's copies wait in this bar."
+                setTextColor(theme.muted)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setPadding(theme.dp(4f).toInt(), 0, theme.dp(4f).toInt(), theme.dp(10f).toInt())
+            })
+            content.addView(chipFlow(listOf(chip("Pair a Mac", selected = true) { listener.onOpenFrog() })))
+        }
     }
 
     fun showAppearance(
@@ -130,7 +187,6 @@ class QuickPanel(
         autoCapitalize: Boolean,
     ) {
         mode = Mode.APPEARANCE
-        switchImeBtn.visibility = GONE
         content.removeAllViews()
 
         content.addView(sectionTitle("Theme", null, topDp = 0f))
@@ -250,26 +306,6 @@ class QuickPanel(
         val flow = FlowLayout(context, hGap = theme.dp(7f).toInt(), vGap = theme.dp(7f).toInt())
         views.forEach { flow.addView(it) }
         return flow
-    }
-
-    private fun pillButton(label: String, active: Boolean, onClick: () -> Unit): TextView = TextView(context).apply {
-        text = label
-        gravity = Gravity.CENTER
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        setTextColor(if (active) theme.onAccent else theme.onSpecialKey)
-        val ph = theme.dp(14f).toInt()
-        setPadding(ph, 0, ph, 0)
-        val shape = GradientDrawable().apply {
-            cornerRadius = theme.dp(17f)
-            setColor(if (active) theme.accent else theme.specialKey)
-        }
-        background = RippleDrawable(ColorStateList.valueOf(theme.pressedKey), shape, null)
-        isClickable = true
-        setOnClickListener {
-            if (theme.vibrateEnabled) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-            onClick()
-        }
     }
 
     /** Lightweight wrapping row layout so chips wrap cleanly at any phone width. */

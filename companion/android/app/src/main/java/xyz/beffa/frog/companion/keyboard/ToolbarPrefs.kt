@@ -1,0 +1,44 @@
+package xyz.beffa.frog.companion.keyboard
+
+import android.content.Context
+
+/**
+ * Switches owned by the top bar and its panels, in the same "keyboard" preferences file as
+ * [KeyboardPrefs]: the customised bar, one-handed mode, the Resize scale and the clipboard toggle.
+ */
+class ToolbarPrefs(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences("keyboard", Context.MODE_PRIVATE)
+
+    var toolbar: ToolbarConfig
+        get() = ToolbarConfig.decode(prefs.getString("toolbar_tools", null))
+        set(v) = prefs.edit().putString("toolbar_tools", v.encode()).apply()
+
+    var oneHanded: OneHandedSide
+        get() = OneHandedSide.byId(prefs.getString("one_handed", null))
+        set(v) = prefs.edit().putString("one_handed", v.id).apply()
+
+    /** The side one-handed mode last used, so turning it back on returns there (Gboard does). */
+    var oneHandedLastSide: OneHandedSide
+        get() = OneHandedSide.byId(prefs.getString("one_handed_last", null)).takeIf { it != OneHandedSide.OFF } ?: OneHandedSide.RIGHT
+        set(v) { if (v != OneHandedSide.OFF) prefs.edit().putString("one_handed_last", v.id).apply() }
+
+    /** Resize mode's key-row height factor, [KeyboardResize.MIN_SCALE]..[KeyboardResize.MAX_SCALE]. */
+    var heightScale: Float
+        get() = KeyboardResize.clamp(prefs.getFloat("height_scale", KeyboardResize.DEFAULT_SCALE))
+        set(v) = prefs.edit().putFloat("height_scale", KeyboardResize.clamp(v)).apply()
+
+    /** Gboard's clipboard on/off switch: when off, phone copies are not kept in the keyboard. */
+    var clipboardHistory: Boolean
+        get() = prefs.getBoolean("clipboard_history", true)
+        set(v) = prefs.edit().putBoolean("clipboard_history", v).apply()
+
+    /** Time of the last "Clear" in the clipboard panel; older unpinned clips stay hidden. */
+    var clipsClearedAt: Long
+        get() = prefs.getLong("clips_cleared_at", Long.MIN_VALUE)
+        set(v) = prefs.edit().putLong("clips_cleared_at", v).apply()
+
+    /** The clipboard panel's welcome tip was dismissed. */
+    var clipTipDismissed: Boolean
+        get() = prefs.getBoolean("clip_tip_dismissed", false)
+        set(v) = prefs.edit().putBoolean("clip_tip_dismissed", v).apply()
+}

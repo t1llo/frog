@@ -36,12 +36,26 @@ enum class KeyboardHeight(val id: String, val label: String, val rowDp: Float) {
 }
 
 enum class KeyboardLift(val id: String, val label: String, val extraBottomDp: Float) {
-    LOW("low", "Low", 0f),
+    // Low sits 4 dp closer to the navigation bar, still on top of the OEM 48 dp floor
+    // ([bottomPaddingPx]); the 4 dp only reach into the space row's padding below its key face.
+    LOW("low", "Low", -4f),
     NORMAL("normal", "Normal", 0f),
     RAISED("raised", "Raised", 16f);
 
     companion object {
         fun byId(id: String?): KeyboardLift = entries.firstOrNull { it.id == id } ?: NORMAL
+
+        /**
+         * The keyboard's bottom padding. OEM ROMs (e.g. OxygenOS/ColorOS on the OnePlus CPH2791) draw
+         * the IME collapse chevron and keyboard switcher in a ~48 dp bar while the navigationBars
+         * inset reports only 16 dp, so whenever there is a navigation inset at all it is at least
+         * [oemFloorPx]. Every lift, Low included, is applied on top of that floor: dropping it would
+         * put the space row under the system bar on those phones.
+         */
+        fun bottomPaddingPx(systemNavPx: Int, oemFloorPx: Int, extraPx: Int): Int {
+            val floor = if (systemNavPx > 0) oemFloorPx else 0
+            return (maxOf(systemNavPx, floor) + extraPx).coerceAtLeast(0)
+        }
     }
 }
 
@@ -54,6 +68,8 @@ class KeyboardTheme(
     val style: KeyboardThemeStyle = KeyboardThemeStyle.DYNAMIC,
     val heightPreset: KeyboardHeight = KeyboardHeight.NORMAL,
     val bottomLift: KeyboardLift = KeyboardLift.NORMAL,
+    /** Resize mode's factor on the key rows' height ([KeyboardResize]). */
+    val heightScale: Float = 1f,
 ) {
     val dark = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
     val density = context.resources.displayMetrics.density
@@ -132,12 +148,12 @@ class KeyboardTheme(
     /** Width scale against a 411 dp phone, used by the strip and panels for their own spacing. */
     val widthScale = (context.resources.configuration.screenWidthDp.coerceIn(320, 440) / 411f)
 
-    /** Gboard's key-area geometry for this window (see [KeyboardGeometry]). */
+    /** Gboard's key-area geometry for this window (see [KeyboardGeometry]); resize mode scales the key rows. */
     val metrics = KeyboardMetrics(
         density = density,
         widthDp = context.resources.configuration.screenWidthDp.toFloat(),
         heightDp = context.resources.configuration.screenHeightDp.toFloat(),
-        heightFactor = KeyboardGeometry.presetFactor(heightPreset),
+        heightFactor = KeyboardGeometry.presetFactor(heightPreset) * KeyboardResize.clamp(heightScale),
     )
     val rowHeight = metrics.keyRows.pitch
     val stripHeight = metrics.stripHeight

@@ -22,7 +22,7 @@ import kotlin.math.min
 enum class ShiftState { OFF, ON, LOCKED }
 
 /** What the Enter key shows; the service picks it from the editor's action. */
-enum class EnterLook { NEWLINE, SEARCH, SEND, NEXT, DONE, GO }
+enum class EnterLook { NEWLINE, SEARCH, SEND, NEXT, PREVIOUS, DONE, GO }
 
 /** Sound & haptic category per key, matching Gboard's differentiated feedback. */
 enum class KeyFeedback { STANDARD, DELETE, SPACE, ENTER }
@@ -359,10 +359,17 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                     EnterLook.NEWLINE -> KeyGlyphs.Glyph.ENTER
                     EnterLook.SEARCH -> KeyGlyphs.Glyph.SEARCH
                     EnterLook.SEND -> KeyGlyphs.Glyph.SEND
-                    EnterLook.NEXT, EnterLook.GO -> KeyGlyphs.Glyph.NEXT
+                    EnterLook.NEXT, EnterLook.GO, EnterLook.PREVIOUS -> KeyGlyphs.Glyph.NEXT
                     EnterLook.DONE -> KeyGlyphs.Glyph.DONE
                 }
+                // Previous is the Next arrow pointing back.
+                val mirror = enterLook == EnterLook.PREVIOUS
+                if (mirror) {
+                    canvas.save()
+                    canvas.scale(-1f, 1f, cx, cy)
+                }
                 KeyGlyphs.draw(canvas, glyph, cx, cy, unit, withAlpha(theme.onEnterKey, glyphAlpha), iconPaint)
+                if (mirror) canvas.restore()
             }
             KeyType.SPACE -> when {
                 layout.padStyle -> KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.SPACE, cx, cy, unit, onSpecial, iconPaint)
