@@ -4,6 +4,7 @@ import SwiftUI
 /// How Frog looks: colour scheme, window surface, theme, accent, and how much glass and glow its windows and panels
 /// have. Every change applies at once and is saved.
 struct AppearancePage: View {
+    @Environment(\.colorScheme) private var activeColorScheme
     private var appearance: FrogAppearance { FrogAppearance.shared }
     private var settings: Appearance { appearance.settings }
 
@@ -88,9 +89,10 @@ struct AppearancePage: View {
             }
             Spacer().frame(width: FrogStyle.space12)
             AppearanceTileGroup("Window surface") {
+                let surfaceScheme: Appearance.Mode = activeColorScheme == .dark ? .dark : .light
                 ForEach(WindowSurface.allCases, id: \.self) { kind in
                     AppearanceSketchTile(title: kind.title, selected: surface == kind) {
-                        WindowSketch(scheme: settings.mode, glass: kind == .glass, shapesBehind: true)
+                        WindowSketch(scheme: surfaceScheme, glass: kind == .glass, shapesBehind: true)
                     } choose: {
                         guard surface != kind else { return }
                         appearance.update { value in
@@ -213,15 +215,31 @@ private struct WindowSketch: View {
     }
 
     private var backdropBand: some View {
-        Capsule(style: .continuous)
-            .fill(LinearGradient(colors: [Color(white: 0.54), Color(white: 0.36)], startPoint: .leading, endPoint: .trailing))
-            .frame(width: 120, height: 20)
-            .rotationEffect(.degrees(-28))
+        ZStack {
+            Circle()
+                .fill(LinearGradient(colors: [FrogStyle.accent.opacity(0.90), FrogTint.indigo.color.opacity(0.75)],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+                .frame(width: 44, height: 44)
+                .offset(x: -18, y: -12)
+            Circle()
+                .fill(LinearGradient(colors: [FrogTint.teal.color.opacity(0.80), FrogStyle.accent.opacity(0.65)],
+                                     startPoint: .top, endPoint: .bottom))
+                .frame(width: 40, height: 40)
+                .offset(x: 20, y: 14)
+            Capsule(style: .continuous)
+                .fill(LinearGradient(colors: [FrogTint.indigo.color.opacity(0.85), FrogStyle.accent.opacity(0.90), FrogTint.teal.color.opacity(0.75)],
+                                     startPoint: .leading, endPoint: .trailing))
+                .frame(width: 112, height: 18)
+                .rotationEffect(.degrees(-26))
+        }
     }
 
     private func window(dark: Bool) -> some View {
         let base = dark ? Color(white: 0.12) : Color(white: 0.98)
         let pane = dark ? Color.white.opacity(0.15) : Color.black.opacity(0.09)
+        let stroke = glass
+            ? (dark ? Color.white.opacity(0.32) : Color.white.opacity(0.82))
+            : Color.black.opacity(0.24)
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 2) {
                 ForEach([Color.red, .yellow, .green], id: \.self) {
@@ -236,9 +254,9 @@ private struct WindowSketch: View {
         }
         .padding(5)
         .frame(width: 50, height: 38)
-        .background(base.opacity(glass ? 0.45 : 1), in: RoundedRectangle(cornerRadius: FrogStyle.smallRadius + 2, style: .continuous))
+        .background(base.opacity(glass ? 0.50 : 1), in: RoundedRectangle(cornerRadius: FrogStyle.smallRadius + 2, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: FrogStyle.smallRadius + 2, style: .continuous)
-            .strokeBorder(.black.opacity(0.24), lineWidth: 0.5))
+            .strokeBorder(stroke, lineWidth: glass ? 0.75 : 0.5))
     }
 }
 

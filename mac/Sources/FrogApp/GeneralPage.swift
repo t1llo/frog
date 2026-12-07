@@ -14,25 +14,24 @@ struct GeneralPage: View {
         let updates = UpdateService.shared
         FrogPage {
             FrogPageHeader("General", subtitle: "Frog and its features")
-            FrogSection("About") {
-                HStack(spacing: FrogStyle.space12) {
-                    FrogMark(size: 40)
-                    VStack(alignment: .leading, spacing: FrogStyle.space2) {
-                        Text("Frog").font(FrogType.title).foregroundStyle(FrogStyle.ink).lineLimit(1)
-                        Text(Self.versionDisplay).font(FrogType.small).foregroundStyle(FrogStyle.muted).lineLimit(1)
-                    }
-                    Spacer(minLength: FrogStyle.space8)
-                    if let version = updates.readyVersion {
-                        HStack(spacing: FrogStyle.space8) {
-                            FrogStatusLabel("Version \(version) ready", tone: .warning)
-                            Button("Install…") { updates.check() }.buttonStyle(.frog(.primary))
-                        }
-                    } else {
-                        FrogStatusLabel("Up to date", tone: .good)
-                    }
+            HStack(spacing: FrogStyle.space12) {
+                FrogMark(size: 40)
+                VStack(alignment: .leading, spacing: FrogStyle.space2) {
+                    Text("Frog").font(FrogType.title).foregroundStyle(FrogStyle.ink).lineLimit(1)
+                    Text(Self.versionDisplay).font(FrogType.small).foregroundStyle(FrogStyle.muted).lineLimit(1)
                 }
-                .padding(.vertical, FrogStyle.space10)
+                Spacer(minLength: FrogStyle.space8)
+                if let version = updates.readyVersion {
+                    HStack(spacing: FrogStyle.space8) {
+                        FrogStatusLabel("Version \(version) ready", tone: .warning)
+                        Button("Install…") { updates.check() }.buttonStyle(.frog(.primary))
+                    }
+                } else {
+                    FrogStatusLabel("Up to date", tone: .good)
+                }
             }
+            .padding(.horizontal, FrogStyle.rowInset)
+            .padding(.vertical, FrogStyle.space4)
             FrogSection("Startup & files", footer: login.problem) {
                 FrogRow("Open at login", caption: "Frog starts in the menu bar when you log in.") {
                     Toggle("Open at login", isOn: Binding(get: { login.enabled }, set: { login.set($0) }))
@@ -43,30 +42,31 @@ struct GeneralPage: View {
                     }
                 }
             }
-            FrogSection("Updates") {
+            FrogSection("Updates", footer: updates.isStarted ? nil : "Automatic updates are available in the signed Frog app.") {
                 if let version = updates.readyVersion {
                     FrogRow("Version \(version) is ready", caption: "Frog installs it when it quits.") {
-                        Button("Install and Relaunch…") { updates.check() }
+                        Button("Install and relaunch…") { updates.check() }
                             .buttonStyle(.frog(.primary))
                     }
                 }
-                FrogRow("Check automatically", caption: updates.isStarted ? "Check for new Frog releases in the background." : "Available in the signed Frog app.") {
+                FrogRow("Check automatically", caption: "Check for new releases in the background") {
                     Toggle("Check automatically", isOn: Binding(
                         get: { updates.automaticChecks },
                         set: { updates.setAutomaticChecks($0) }
                     ))
-                    .disabled(!updates.isStarted)
+                    .frogDisabled(updates.isStarted ? nil : "Available in the signed Frog app")
                 }
-                FrogRow("Download updates automatically", caption: !updates.isStarted ? "Available in the signed Frog app." : !updates.automaticChecks ? "Enable automatic checks first." : "Prepare updates in the background and install on quit.") {
+                FrogRow("Download updates automatically", caption: updates.isStarted && !updates.automaticChecks ? "Turn on automatic checks first." : "Prepare updates in the background and install on quit") {
                     Toggle("Download updates automatically", isOn: Binding(
                         get: { updates.automaticDownloads },
                         set: { updates.setAutomaticDownloads($0) }
                     ))
-                    .disabled(!updates.isStarted || !updates.automaticChecks)
+                    .frogDisabled(!updates.isStarted ? "Available in the signed Frog app" : !updates.automaticChecks ? "Turn on automatic checks first" : nil)
                 }
-                FrogRow("Software updates", caption: updates.isStarted ? "Current version: \(Self.version)" : "Automatic updates run in the signed Frog app.") {
-                    Button("Check for Updates") { updates.check() }
-                        .frogDisabledShowingReason(updates.canCheck ? nil : (updates.isStarted ? "Checking…" : "Signed app only"))
+                FrogRow("Software updates", caption: updates.isStarted ? "Current version: \(Self.version)" : nil) {
+                    Button("Check for updates") { updates.check() }
+                        .frogDisabledShowingReason(updates.isStarted && !updates.canCheck ? "Checking…" : nil)
+                        .frogDisabled(!updates.isStarted ? "Available in the signed Frog app" : nil)
                 }
             }
             FrogSection("Features", count: model.features.count) {

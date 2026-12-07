@@ -24,6 +24,21 @@ struct ClipboardListItem: Identifiable, Hashable, Sendable {
     @concurrent static func items(_ rows: [ClipboardRow]) async -> [ClipboardListItem] { rows.map(ClipboardListItem.init) }
 }
 
+/// One of the selected clipboard item's actions, listed over the footer by ⌘K.
+struct ClipboardRowAction: Equatable, Sendable {
+    enum Kind: Equatable, Sendable {
+        case paste
+        case pastePlainText
+        case copy
+        case togglePin
+        case delete
+    }
+
+    let title: String
+    let keys: String
+    let kind: Kind
+}
+
 /// Clipboard history in memory for the panel and the page: the pinned and latest rows (kept current by the store's
 /// observation, so the panel opens on rows already there), the panel's search and selection, and what its keys do.
 /// Rows never carry payloads; the selected item's full text and thumbnail load on their own, off the main actor.
@@ -60,8 +75,11 @@ final class ClipboardModel {
     /// Rises each time the panel opens, which puts the cursor in the search.
     private(set) var focusRequest = 0
     /// When the panel last opened; rows count their times from then.
-    private(set) var openedAt = Date()
+    private(set) var openedAt: Date
     private(set) var isOpen = false
+    /// The selected row's actions, listed over the footer by ⌘K.
+    private(set) var actionsShown = false
+    private(set) var actionSelection = 0
     /// The full entry of the selected row, once loaded.
     private(set) var details: [Int64: ClipboardEntry] = [:]
     private(set) var thumbnails: [Int64: NSImage] = [:]
@@ -78,6 +96,7 @@ final class ClipboardModel {
 
     @ObservationIgnored private(set) var store: ClipboardStore?
     @ObservationIgnored let pasteboard: any PasteboardService
+    @ObservationIgnored let now: @Sendable () -> Date
     @ObservationIgnored private(set) var target: PasteTarget?
     @ObservationIgnored private var observations: [Task<Void, Never>] = []
     @ObservationIgnored private var search: Task<Void, Never>?
@@ -94,8 +113,10 @@ final class ClipboardModel {
     @ObservationIgnored var searchOverride: (@Sendable (String, Int) async throws -> [ClipboardRow])?
     @ObservationIgnored private let log = Log(category: "clipboard")
 
-    init(pasteboard: any PasteboardService) {
+    init(pasteboard: any PasteboardService, now: @escaping @Sendable () -> Date = Date.init) {
         self.pasteboard = pasteboard
+        self.now = now
+        self.openedAt = now()
     }
 
     // MARK: Store
@@ -146,6 +167,8 @@ final class ClipboardModel {
         details = [:]; thumbnails = [:]; detailOrder = []
         isLoaded = false
         isOpen = false
+        actionsShown = false
+        actionSelection = 0
         query = ""
         refresh()
     }
@@ -174,9 +197,11 @@ final class ClipboardModel {
         target = await pasteboard.captureTarget()
         query = ""
         searchResults = nil
+        actionsShown = false
+        actionSelection = 0
         refresh()
         select(index: 0)
-        openedAt = Date()
+        openedAt = now()
         focusRequest &+= 1
     }
 
@@ -187,6 +212,8 @@ final class ClipboardModel {
 
     func panelDidHide() {
         isOpen = false
+        actionsShown = false
+        actionSelection = 0
         query = ""
         target = nil
     }
@@ -194,6 +221,8 @@ final class ClipboardModel {
     // MARK: Search
 
     private func queryChanged() {
+        actionsShown = false
+        actionSelection = 0
         if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             search?.cancel(); search = nil
             searchResults = nil
@@ -273,7 +302,11 @@ final class ClipboardModel {
         selectionFromPointer = byPointer
         let changed = selectedIndex != index
         selectedIndex = visible.isEmpty ? 0 : index
-        if changed { loadDetail() }
+        if changed {
+            actionsShown = false
+            actionSelection = 0
+            loadDetail()
+        }
     }
 
     func select(id: Int64, byPointer: Bool = false) {
@@ -316,6 +349,59 @@ final class ClipboardModel {
     }
 
     // MARK: Acting on items
+
+    var selectedActions: [ClipboardRowAction] {
+        guard let selected else { return [] }
+        return [
+            ClipboardRowAction(title: "Paste", keys: "↩", kind: .paste),
+            ClipboardRowAction(title: "Paste as plain text", keys: "⇧↩", kind: .pastePlainText),
+            ClipboardRowAction(title: "Copy", keys: "⌘C", kind: .copy),
+            ClipboardRowAction(title: selected.row.pinned ? "Unpin" : "Pin", keys: "⌘P", kind: .togglePin),
+            ClipboardRowAction(title: "Delete", keys: "⌘⌫", kind: .delete),
+        ]
+    }
+
+    func toggleActions() {
+        guard actionsShown || !selectedActions.isEmpty else { return }
+        actionSelection = 0
+        actionsShown.toggle()
+    }
+
+    func dismissActions() {
+        actionsShown = false
+        actionSelection = 0
+    }
+
+    func moveActionSelection(by offset: Int) {
+        let count = selectedActions.count
+        guard count > 0 else { return }
+        actionSelection = min(count - 1, max(0, actionSelection + offset))
+    }
+
+    func runAction(_ index: Int) {
+        let actions = selectedActions
+        actionsShown = false
+        actionSelection = 0
+        guard actions.indices.contains(index) else { return }
+        runAction(actions[index])
+    }
+
+    func runAction(_ action: ClipboardRowAction) {
+        actionsShown = false
+        actionSelection = 0
+        switch action.kind {
+        case .paste:
+            chooseSelected(.original)
+        case .pastePlainText:
+            chooseSelected(.plainText)
+        case .copy:
+            copySelected()
+        case .togglePin:
+            togglePinSelected()
+        case .delete:
+            deleteSelected()
+        }
+    }
 
     /// Return: pastes the selected row into the app captured when the panel opened.
     func chooseSelected(_ mode: PasteMode = .original) {

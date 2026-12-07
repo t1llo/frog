@@ -61,7 +61,7 @@ struct SettingsRootView: View {
                 }
             }
             Spacer(minLength: 0)
-            HStack(spacing: FrogStyle.space8) {
+            HStack(spacing: FrogStyle.space12) {
                 if let actions { actions }
                 if case .feature(let id) = route, let info = model.info(id) {
                     FeatureSwitch(model: model, info: info)
@@ -141,7 +141,7 @@ struct FeaturePage: View {
         } else if let info = model.info(id) {
             FrogEmptyState(symbol: info.symbol, title: "\(info.name) is off",
                            message: "Turn it on to use it and change its settings.", tint: FeatureTints.tint(for: id)) {
-                Button("Turn On") { model.setEnabled(true, id) }.buttonStyle(.frog(.primary))
+                Button("Turn on") { model.setEnabled(true, id) }.buttonStyle(.frog(.primary))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -157,19 +157,31 @@ struct FeaturePage: View {
 /// compact identity row, scrolling feature groups, and the pinned Frog section (General, Appearance, Models) at the
 /// bottom so core destinations never scroll away.
 struct SettingsSidebar: View {
+    private struct ScrollEdges: Equatable {
+        let canScrollUp: Bool
+        let canScrollDown: Bool
+    }
+
     @Bindable var model: SettingsModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var scrollPosition: ScrollPosition
+    @State private var canScrollUp: Bool
+    @State private var canScrollDown: Bool
 
     init(model: SettingsModel) {
         self.model = model
         let flat = model.groups(matching: "").flatMap(\.features)
-        let isLower: Bool = {
-            guard case .feature(let id) = model.route,
-                  let index = flat.firstIndex(where: { $0.id == id }) else { return false }
-            return index >= flat.count / 2
-        }()
+        let isLower = Self.isBelowDefaultFold(route: model.route, features: flat)
         _scrollPosition = State(initialValue: isLower ? ScrollPosition(edge: .bottom) : ScrollPosition(edge: .top))
+        _canScrollUp = State(initialValue: isLower)
+        _canScrollDown = State(initialValue: !isLower)
+    }
+
+    private static func isBelowDefaultFold(route: SettingsRoute, features: [FeatureInfo]) -> Bool {
+        guard features.count > 3,
+              case .feature(let id) = route,
+              let index = features.firstIndex(where: { $0.id == id }) else { return false }
+        return index >= features.count - 3
     }
 
     private var topStripHeight: CGFloat {
@@ -210,14 +222,9 @@ struct SettingsSidebar: View {
                 model.navigate(to: .general)
             }
             .padding(.horizontal, FrogStyle.sidebarRowInset)
-            .padding(.bottom, FrogStyle.space2)
 
             let flatFeatures = groups.flatMap(\.features)
-            let isLowerRoute: Bool = {
-                guard case .feature(let id) = model.route,
-                      let index = flatFeatures.firstIndex(where: { $0.id == id }) else { return false }
-                return index >= flatFeatures.count / 2
-            }()
+            let isLowerRoute = Self.isBelowDefaultFold(route: model.route, features: flatFeatures)
 
             ScrollViewReader { proxy in
                 ScrollView {
@@ -226,8 +233,7 @@ struct SettingsSidebar: View {
                             Text(item.group.title).font(FrogType.label.weight(.semibold)).foregroundStyle(FrogStyle.muted).lineLimit(1)
                                 .padding(.horizontal, FrogStyle.space6)
                                 .frame(maxWidth: .infinity, minHeight: FrogStyle.sidebarHeaderHeight, alignment: .bottomLeading)
-                                .padding(.top, groupIndex == 0 ? 0 : FrogStyle.sidebarGroupGap - FrogStyle.space2)
-                                .padding(.bottom, FrogStyle.space2)
+                                .padding(.top, groupIndex == 0 ? 0 : FrogStyle.space6)
                                 .accessibilityAddTraits(.isHeader)
                             ForEach(item.features, id: \.id) { info in
                                 let route = SettingsRoute.feature(info.id)
@@ -251,17 +257,40 @@ struct SettingsSidebar: View {
                 .scrollPosition($scrollPosition)
                 .defaultScrollAnchor(isLowerRoute ? .bottom : .top)
                 .scrollIndicators(.never)
-                .topScrollFade(height: FrogStyle.space4)
-                .bottomScrollFade(height: 32)
+                .contentMargins(.bottom, 10, for: .scrollContent)
+                .onScrollGeometryChange(for: ScrollEdges?.self) { geo in
+                    guard geo.contentSize.height > 0, geo.containerSize.height > 0 else { return nil }
+                    return ScrollEdges(
+                        canScrollUp: geo.contentOffset.y + geo.contentInsets.top > 2,
+                        canScrollDown: geo.contentOffset.y + geo.containerSize.height < geo.contentSize.height - 2
+                    )
+                } action: { _, edges in
+                    guard let edges else { return }
+                    canScrollUp = edges.canScrollUp
+                    canScrollDown = edges.canScrollDown
+                }
+                .mask {
+                    VStack(spacing: 0) {
+                        if canScrollUp {
+                            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                                .frame(height: 22)
+                        }
+                        Rectangle()
+                        if canScrollDown {
+                            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                                .frame(height: 28)
+                        }
+                    }
+                }
                 .onAppear {
                     if case .feature = model.route {
-                        proxy.scrollTo(model.route, anchor: .center)
+                        proxy.scrollTo(model.route)
                     }
                 }
                 .onChange(of: model.route) { _, newRoute in
                     if case .feature = newRoute {
                         withAnimation(reduceMotion ? nil : FrogMotion.slide) {
-                            proxy.scrollTo(newRoute, anchor: .center)
+                            proxy.scrollTo(newRoute)
                         }
                     }
                 }
@@ -277,8 +306,7 @@ struct SettingsSidebar: View {
                     }
                 }
                 .padding(.horizontal, FrogStyle.sidebarRowInset)
-                .padding(.top, FrogStyle.space2)
-                .padding(.bottom, FrogStyle.space8)
+                .padding(.bottom, FrogStyle.space6)
             }
         }
         .background(FrogStyle.sidebar, in: RoundedRectangle(cornerRadius: FrogStyle.sidebarRadius, style: .continuous))
@@ -321,18 +349,21 @@ private struct SidebarIdentityRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: FrogStyle.space10) {
-                FrogMark(size: 28)
+                FrogMark(size: 26)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Frog").font(FrogType.rowMedium).foregroundStyle(FrogStyle.ink).lineLimit(1)
-                    Text(readyVersion != nil ? "Update ready" : "Ready")
-                        .font(FrogType.caption)
-                        .foregroundStyle(readyVersion != nil ? FrogStyle.warning : FrogStyle.muted)
-                        .lineLimit(1)
+                    HStack(spacing: FrogStyle.space4) {
+                        FrogStatusDot(tone: readyVersion != nil ? .warning : .good, size: 6)
+                        Text(readyVersion != nil ? "Update ready" : "Ready")
+                            .font(FrogType.caption)
+                            .foregroundStyle(readyVersion != nil ? FrogStyle.warning : FrogStyle.muted)
+                            .lineLimit(1)
+                    }
                 }
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, FrogStyle.space6)
-            .padding(.vertical, FrogStyle.space2)
+            .padding(.vertical, 1)
             .frogRowHighlight(hovering: hovering)
             .contentShape(RoundedRectangle(cornerRadius: FrogStyle.controlRadius, style: .continuous))
         }
@@ -352,7 +383,6 @@ private struct SidebarGroup<Rows: View>: View {
             Text(title).font(FrogType.label.weight(.semibold)).foregroundStyle(FrogStyle.muted).lineLimit(1)
                 .padding(.horizontal, FrogStyle.space6)
                 .frame(maxWidth: .infinity, minHeight: FrogStyle.sidebarHeaderHeight, alignment: .bottomLeading)
-                .padding(.bottom, FrogStyle.space2)
                 .accessibilityAddTraits(.isHeader)
             rows
         }

@@ -106,7 +106,7 @@ public struct FrogColors: Sendable {
         selection = ink(0.09, 0.1)
         sidebar = ink(0.038, 0.045)
         skeleton = ink(0.12, 0.14)
-        switchTrack = ink(0.14, 0.22)
+        switchTrack = ink(0.18, 0.22)
         switchOnInactive = ink(0.38, 0.42)
         footerBand = .frog(light: light.ink, dark: .black, lightAlpha: 0.055, darkAlpha: 0.22)
         glassSheen = .frog(light: .white, dark: .white, lightAlpha: 0.18, darkAlpha: 0.05)

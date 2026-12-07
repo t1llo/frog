@@ -92,7 +92,8 @@ struct CommandBarView: View {
 
     private var footer: some View {
         PanelFooter(symbol: "magnifyingglass", name: "Command bar", detail: resultCountDetail,
-                    primaryTitle: model.primaryTitle, showsActions: !model.selectedActions.isEmpty, closeTitle: "Close")
+                    primaryTitle: model.primaryTitle, showsActions: !model.selectedActions.isEmpty, closeTitle: "Close",
+                    onActions: { model.toggleActions() })
     }
 
     private var resultCountDetail: String? {
@@ -154,8 +155,13 @@ private struct CommandResultRow: View, Equatable {
                     }
                 }
                 Spacer(minLength: FrogStyle.space10)
-                // Every row says what it is, so a page, a command and an app never look alike.
-                Text(result.kind.label).font(FrogType.small).foregroundStyle(FrogStyle.muted).lineLimit(1).fixedSize()
+                HStack(spacing: FrogStyle.space8) {
+                    if let shortcut = result.shortcut {
+                        KeyCaps(shortcut, compact: true)
+                    }
+                    // Every row says what it is, so a page, a command and an app never look alike.
+                    Text(result.kind.label).font(FrogType.small).foregroundStyle(FrogStyle.muted).lineLimit(1).fixedSize()
+                }
             }
             .padding(.horizontal, FrogStyle.rowPadding).frame(height: CommandBarView.rowHeight)
             .contentShape(Rectangle())

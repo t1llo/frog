@@ -91,7 +91,11 @@ struct OverviewContent: View {
                     .help("The busiest GPU, when its driver reports it.")
             }
             HStack(spacing: 0) {
-                if wide { ChartScaleGutter(height: 150) }
+                if wide {
+                    ChartScaleGutter(height: 150)
+                } else {
+                    CompactChartScaleGutter(height: 54)
+                }
                 if history.count < 2 {
                     // The graph's place is held, so the card does not grow when the first readings arrive.
                     ChartPlaceholder(height: wide ? 150 : 54) {
@@ -106,7 +110,7 @@ struct OverviewContent: View {
             // On the page the scale's 100% label stands clear of the meters above it.
             .padding(.top, wide ? FrogStyle.space16 : 0)
             GraphAxis(leading: MonitorFormat.ago(HistoryGraph.span), trailing: "Now")
-                .padding(.leading, wide ? MonitorChart.scaleGutter : 0)
+                .padding(.leading, wide ? MonitorChart.scaleGutter : MonitorChart.compactScaleGutter)
         }
     }
 
@@ -148,16 +152,17 @@ struct OverviewContent: View {
                   ?? "Memory in use as Activity Monitor counts it: app memory, wired and compressed.")
     }
 
-    /// Free space on the startup disk, as Finder counts it: what is free, what share of the disk is used (matching
-    /// Memory's used-space bar directly above), and how free space changed since yesterday once available.
+    /// Space used on the startup disk, aligned with its used-space meter (matching Memory directly above), plus free
+    /// space and how free space changed since yesterday once available.
     private var storage: some View {
         let storage = snapshot.storage
         return VStack(alignment: .leading, spacing: 6) {
             CardTitle("Storage", symbol: "internaldrive")
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 if let storage {
-                    Text(MonitorFormat.diskBytes(storage.available)).font(GraphStyle.figure).monospacedDigit()
-                    Text("free · \(Int((storage.usedFraction * 100).rounded()))% used of \(MonitorFormat.diskBytes(storage.total))")
+                    let used = max(0, storage.total - storage.available)
+                    Text(MonitorFormat.diskBytes(used)).font(GraphStyle.figure).monospacedDigit()
+                    Text("of \(MonitorFormat.diskBytes(storage.total)) · \(MonitorFormat.diskBytes(storage.available)) free")
                         .font(FrogType.small).foregroundStyle(FrogStyle.muted).monospacedDigit().lineLimit(1)
                 } else {
                     SkeletonText(font: GraphStyle.figure, width: 64, height: 12)

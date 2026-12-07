@@ -12,7 +12,7 @@ enum ClipboardPanelLayout {
     static let rowHeight: CGFloat = 40
     static let inset: CGFloat = FrogStyle.panelInset
     /// The list column, its leading inset included.
-    static let listWidth: CGFloat = 272
+    static let listWidth: CGFloat = 300
     static let searchLineHeight: CGFloat = 40
     static let footerHeight: CGFloat = 32
     static let headerHeight: CGFloat = FrogStyle.panelInset + searchLineHeight + FrogStyle.space4
@@ -58,6 +58,11 @@ struct ClipboardPanelView: View {
         VStack(spacing: 0) {
             searchLine
             content
+                .overlay(alignment: .bottomTrailing) {
+                    if model.actionsShown {
+                        ClipboardActionsList(model: model).padding(FrogStyle.panelInset)
+                    }
+                }
             footer
         }
         .frame(width: ClipboardPanelLayout.width, height: ClipboardPanelLayout.height)
@@ -102,7 +107,7 @@ struct ClipboardPanelView: View {
                 list
                 if let selected = model.selected {
                     ClipboardPreviewCard(item: selected, entry: model.details[selected.id],
-                                         thumbnail: model.thumbnails[selected.id], shownAt: model.openedAt)
+                                         thumbnail: model.thumbnails[selected.id], shownAt: model.openedAt, now: model.now)
                 }
             }
             .padding(.horizontal, ClipboardPanelLayout.inset)
@@ -128,7 +133,7 @@ struct ClipboardPanelView: View {
                         if pinned > 0, index == 0 { groupCaption("Pinned") }
                         if pinned > 0, index == pinned { groupCaption(searching ? "Other matches" : "Recent") }
                         ClipboardRowView(item: item, number: index < 9 ? index + 1 : nil, selected: index == model.selectedIndex,
-                                         shownAt: model.openedAt, icons: icons)
+                                         shownAt: model.openedAt, now: model.now, icons: icons)
                             .id(item.id)
                             .onContinuousHover { phase in
                                 if case .active = phase, pointer.moved() { model.select(id: item.id, byPointer: true) }
@@ -192,9 +197,38 @@ struct ClipboardPanelView: View {
         } actions: {
             FrogFooterHint("Paste", keys: "↩")
             FrogFooterHint("Plain text", keys: "⇧↩")
-            FrogFooterHint(model.selected?.row.pinned == true ? "Unpin" : "Pin", keys: "⌘P")
+            FrogFooterHint("Actions", keys: "⌘K") { model.toggleActions() }
             FrogFooterHint("Close", keys: "esc", action: close)
         }
+    }
+}
+
+/// The selected clipboard item's actions over the footer's corner, opened and closed with ⌘K: arrows move, Return runs.
+private struct ClipboardActionsList: View {
+    let model: ClipboardModel
+
+    var body: some View {
+        let actions = model.selectedActions
+        VStack(alignment: .leading, spacing: FrogStyle.space2) {
+            SectionCaption("Actions").padding(.horizontal, FrogStyle.rowPadding)
+                .frame(height: FrogStyle.compactHeight, alignment: .leading)
+            ForEach(Array(actions.enumerated()), id: \.offset) { index, action in
+                Button { model.runAction(index) } label: {
+                    HStack(spacing: FrogStyle.space8) {
+                        Text(action.title)
+                            .font(FrogType.body)
+                            .foregroundStyle(action.kind == .delete ? FrogStyle.critical : FrogStyle.ink)
+                        Spacer(minLength: FrogStyle.space16)
+                        KeyCaps(action.keys)
+                    }
+                    .padding(.horizontal, FrogStyle.rowPadding).frame(height: FrogStyle.controlHeight).contentShape(Rectangle())
+                    .frogRowHighlight(hovering: false, selected: index == model.actionSelection)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .environment(\.frogDenseContainer, true)
+        .padding(FrogStyle.listInset).frame(width: 240).frogPanel()
     }
 }
 
@@ -205,10 +239,11 @@ struct ClipboardRowView: View {
     let number: Int?
     let selected: Bool
     let shownAt: Date
+    var now: @Sendable () -> Date = Date.init
     let icons: AppIconCache
 
     var body: some View {
-        HStack(spacing: FrogStyle.space10) {
+        HStack(spacing: FrogStyle.space8) {
             FrogIconTile(symbol: item.kind.symbol, tint: item.kind.tint, size: .sidebar).help(item.kind.title)
             VStack(alignment: .leading, spacing: 1) {
                 // One type voice down the list: the tile says what kind of item it is, so code is not set in mono.
@@ -224,7 +259,7 @@ struct ClipboardRowView: View {
                             Text(verbatim: name + " ·").lineLimit(1).layoutPriority(-1)
                         }
                     }
-                    TimestampText(date: item.row.copiedAt, shownAt: shownAt).fixedSize()
+                    TimestampText(date: item.row.copiedAt, shownAt: shownAt, now: now).fixedSize()
                 }
                 .font(FrogType.caption).foregroundStyle(FrogStyle.muted)
                 .task(id: item.row.source?.bundleID) {
@@ -232,13 +267,17 @@ struct ClipboardRowView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if item.row.pinned {
-                Image(systemName: "pin.fill").font(.system(size: 9, weight: .semibold)).foregroundStyle(FrogStyle.muted)
-                    .accessibilityLabel("Pinned")
-            }
-            if let number {
-                KeyCaps("⌘\(number)", compact: true)
-                    .accessibilityHidden(true)
+            if item.row.pinned || number != nil {
+                HStack(spacing: FrogStyle.space6) {
+                    if item.row.pinned {
+                        Image(systemName: "pin.fill").font(.system(size: 9, weight: .semibold)).foregroundStyle(FrogStyle.muted)
+                            .accessibilityLabel("Pinned")
+                    }
+                    if let number {
+                        KeyCaps("⌘\(number)", compact: true)
+                            .accessibilityHidden(true)
+                    }
+                }
             }
         }
         .padding(.horizontal, 10).frame(height: ClipboardPanelLayout.rowHeight)
@@ -256,9 +295,10 @@ struct ClipboardRowView: View {
 struct TimestampText: View {
     let date: Date
     var shownAt: Date = .distantPast
+    var now: @Sendable () -> Date = Date.init
 
     var body: some View {
-        TimelineView(.everyMinute) { _ in Text(verbatim: RecentTimestamp.text(date, now: max(Date(), shownAt))) }
+        TimelineView(.everyMinute) { _ in Text(verbatim: RecentTimestamp.text(date, now: max(now(), shownAt))) }
             .monospacedDigit().lineLimit(1).help(RecentTimestamp.full(date))
     }
 }
@@ -271,13 +311,21 @@ struct ClipboardPreviewCard: View {
     let entry: ClipboardEntry?
     let thumbnail: NSImage?
     var shownAt: Date = .distantPast
+    var now: @Sendable () -> Date = Date.init
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ScrollView { content }
+            GeometryReader { geo in
+                let centered = isShortPreview
+                ScrollView {
+                    content
+                        .frame(maxWidth: .infinity, minHeight: centered ? geo.size.height : nil,
+                               alignment: centered ? .center : .topLeading)
+                }
                 .scrollIndicators(.never)
-                .bottomScrollFade(height: ClipboardPanelLayout.rowHeight)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .bottomScrollFade(height: centered ? 0 : ClipboardPanelLayout.rowHeight)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             details
                 .padding(FrogStyle.space10)
                 .background(FrogStyle.inset, in: RoundedRectangle(cornerRadius: FrogStyle.controlRadius, style: .continuous))
@@ -293,6 +341,31 @@ struct ClipboardPreviewCard: View {
         let full = entry?.text ?? item.row.preview
         guard full.count > ClipboardPanelLayout.previewCharacters else { return full }
         return String(full.prefix(ClipboardPanelLayout.previewCharacters)) + "…"
+    }
+
+    private var parsedURL: URL? {
+        guard item.kind == .link else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed), url.host != nil else { return nil }
+        return url
+    }
+
+    private var isShortPreview: Bool {
+        switch item.kind {
+        case .image, .files:
+            return false
+        case .link:
+            return parsedURL != nil || (Self.lines(text) <= 3 && text.count < 160)
+        default:
+            return Self.lines(text) <= 3 && text.count < 160
+        }
+    }
+
+    private static func linkPath(for url: URL) -> String {
+        var result = url.path == "/" ? "" : url.path
+        if let query = url.query, !query.isEmpty { result += "?\(query)" }
+        if let fragment = url.fragment, !fragment.isEmpty { result += "#\(fragment)" }
+        return result
     }
 
     @ViewBuilder private var content: some View {
@@ -323,6 +396,40 @@ struct ClipboardPreviewCard: View {
                     }
                 }
                 .font(FrogType.row)
+            case .link where parsedURL != nil:
+                if let url = parsedURL, let host = url.host {
+                    let path = Self.linkPath(for: url)
+                    VStack(alignment: .leading, spacing: FrogStyle.space12) {
+                        HStack(spacing: FrogStyle.space12) {
+                            FrogIconTile(symbol: "link", tint: .blue, size: .header)
+                            VStack(alignment: .leading, spacing: FrogStyle.space2) {
+                                Text(verbatim: host)
+                                    .font(FrogType.title)
+                                    .foregroundStyle(FrogStyle.ink)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                if !path.isEmpty {
+                                    Text(verbatim: path)
+                                        .font(FrogType.small)
+                                        .foregroundStyle(FrogStyle.muted)
+                                        .lineLimit(2)
+                                        .truncationMode(.middle)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        Text(verbatim: text.trimmingCharacters(in: .whitespacesAndNewlines))
+                            .font(FrogType.small)
+                            .foregroundStyle(FrogStyle.ink)
+                            .textSelection(.enabled)
+                            .lineSpacing(FrogStyle.space2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, FrogStyle.space10)
+                            .padding(.vertical, FrogStyle.space8)
+                            .background(FrogStyle.control, in: RoundedRectangle(cornerRadius: FrogStyle.controlRadius, style: .continuous))
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             default:
                 if item.kind == .color, let color = Self.color(text) {
                     RoundedRectangle(cornerRadius: FrogStyle.controlRadius, style: .continuous).fill(color)
@@ -343,6 +450,7 @@ struct ClipboardPreviewCard: View {
     private var details: some View {
         VStack(spacing: FrogStyle.space4) {
             info("Type", item.kind.title)
+            if let host = parsedURL?.host { info("Host", host) }
             if let source = item.row.source, let name = source.name ?? source.bundleID { info("From", name) }
             switch item.kind {
             case .image:
@@ -361,7 +469,7 @@ struct ClipboardPreviewCard: View {
             HStack {
                 Text("Last copied").foregroundStyle(FrogStyle.muted)
                 Spacer(minLength: FrogStyle.space8)
-                TimestampText(date: item.row.copiedAt, shownAt: shownAt).foregroundStyle(FrogStyle.ink)
+                TimestampText(date: item.row.copiedAt, shownAt: shownAt, now: now).foregroundStyle(FrogStyle.ink)
             }
         }
         .font(FrogType.small)
@@ -549,22 +657,42 @@ struct ClipboardSearchField: NSViewRepresentable {
         func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
             switch selector {
             case #selector(NSResponder.moveDown(_:)):
-                model.moveSelection(by: 1)
-                pointer.rest()
+                if model.actionsShown {
+                    model.moveActionSelection(by: 1)
+                } else {
+                    model.moveSelection(by: 1)
+                    pointer.rest()
+                }
             case #selector(NSResponder.moveUp(_:)):
-                model.moveSelection(by: -1)
-                pointer.rest()
+                if model.actionsShown {
+                    model.moveActionSelection(by: -1)
+                } else {
+                    model.moveSelection(by: -1)
+                    pointer.rest()
+                }
             case #selector(NSResponder.scrollPageDown(_:)), #selector(NSResponder.pageDown(_:)):
-                model.moveSelection(by: 8)
-                pointer.rest()
+                if !model.actionsShown {
+                    model.moveSelection(by: 8)
+                    pointer.rest()
+                }
             case #selector(NSResponder.scrollPageUp(_:)), #selector(NSResponder.pageUp(_:)):
-                model.moveSelection(by: -8)
-                pointer.rest()
+                if !model.actionsShown {
+                    model.moveSelection(by: -8)
+                    pointer.rest()
+                }
             case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertLineBreak(_:)):
-                let plain = NSApp?.currentEvent?.modifierFlags.contains(.shift) == true
-                model.chooseSelected(plain ? .plainText : .original)
+                if model.actionsShown {
+                    model.runAction(model.actionSelection)
+                } else {
+                    let plain = NSApp?.currentEvent?.modifierFlags.contains(.shift) == true
+                    model.chooseSelected(plain ? .plainText : .original)
+                }
             case #selector(NSResponder.cancelOperation(_:)):
-                close()
+                if model.actionsShown {
+                    model.dismissActions()
+                } else {
+                    close()
+                }
             default:
                 return false
             }
@@ -592,6 +720,9 @@ struct ClipboardSearchField: NSViewRepresentable {
             case "c":
                 guard !hasSelection else { return false }
                 model.copySelected()
+                return true
+            case "k":
+                model.toggleActions()
                 return true
             case "p":
                 model.togglePinSelected()

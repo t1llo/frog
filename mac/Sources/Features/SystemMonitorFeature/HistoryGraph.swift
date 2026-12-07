@@ -22,6 +22,8 @@ enum MonitorChart {
     static let endInset: CGFloat = 8
     /// The column left of the page's chart for its scale, so no label sits on the plot.
     static let scaleGutter: CGFloat = 42
+    /// The compact leading gutter beside the popup sparkline for its quiet 50% midline label.
+    static let compactScaleGutter: CGFloat = 26
     /// Which corner the chip takes: away from the pointer, so it never covers what it names.
     static func chipAlignment(pointerAt fraction: Double) -> Alignment { fraction > 0.5 ? .topLeading : .topTrailing }
 }
@@ -148,6 +150,28 @@ struct ChartScaleGutter: View {
     private func label(_ text: String) -> some View {
         Text(text).font(FrogType.caption).monospacedDigit().foregroundStyle(FrogStyle.muted)
             .fixedSize().frame(width: MonitorChart.scaleGutter - 8, alignment: .trailing)
+    }
+}
+
+/// A quiet 50% scale label in the leading gutter of the compact sparkline, aligned with its dashed midline.
+struct CompactChartScaleGutter: View {
+    let height: CGFloat
+    var inset: CGFloat = 6
+
+    var body: some View {
+        let top = inset, bottom = height - inset
+        let labelWidth = MonitorChart.compactScaleGutter - 4
+        ZStack(alignment: .topLeading) {
+            Text("50%")
+                .font(FrogType.caption)
+                .monospacedDigit()
+                .foregroundStyle(FrogStyle.placeholder)
+                .fixedSize()
+                .frame(width: labelWidth, alignment: .trailing)
+                .position(x: labelWidth / 2, y: (top + bottom) / 2)
+        }
+        .frame(width: MonitorChart.compactScaleGutter, height: height)
+        .allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 

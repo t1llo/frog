@@ -94,10 +94,12 @@ public struct PanelFooter: View {
     var closeTitle: String?
 
     public init(symbol: String, name: String, detail: String? = nil, primaryTitle: String? = nil,
-                showsActions: Bool = true, closeTitle: String? = "Close") {
+                showsActions: Bool = true, closeTitle: String? = "Close", onActions: (() -> Void)? = nil) {
         self.symbol = symbol; self.name = name; self.detail = detail; self.primaryTitle = primaryTitle
-        self.showsActions = showsActions; self.closeTitle = closeTitle
+        self.showsActions = showsActions; self.closeTitle = closeTitle; self.onActions = onActions
     }
+
+    var onActions: (() -> Void)?
 
     public var body: some View {
         FrogFooter {
@@ -105,7 +107,7 @@ public struct PanelFooter: View {
             Text(verbatim: [name, detail].compactMap { $0 }.joined(separator: " · ")).monospacedDigit()
         } actions: {
             if let primaryTitle { FrogFooterHint(primaryTitle, keys: "↩") }
-            if showsActions { FrogFooterHint("Actions", keys: "⌘K") }
+            if showsActions { FrogFooterHint("Actions", keys: "⌘K", action: onActions) }
             if let closeTitle { FrogFooterHint(closeTitle, keys: "esc") }
         }
     }

@@ -173,7 +173,7 @@ struct FrogStatusMenu: View {
             }
             if let clipboard = content.clipboard {
                 FrogMenuActionRow(
-                    title: "Clipboard history",
+                    title: ClipboardFeature.info.name,
                     symbol: ClipboardFeature.info.symbol,
                     tint: FeatureTints.tint(for: ClipboardFeature.info.id),
                     shortcut: clipboard.shortcut

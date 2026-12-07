@@ -57,17 +57,19 @@ struct StayAwakeIcon: View {
                 .frame(width: 18, height: 22)
         } else if face.style == .ring {
             ZStack {
-                Circle().stroke(.primary.opacity(0.22), lineWidth: 1.5)
+                Circle().stroke(.primary.opacity(0.20), lineWidth: 1.4)
                 // Clockwise from twelve o'clock; what has run out is the gap behind it.
                 Circle().trim(from: 0, to: face.remaining)
-                    .stroke(.primary, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                    .stroke(.primary, style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                     .opacity(face.remaining > 0 ? 1 : 0)
                 // Inside the ring the steam would blur into the cup at this size, so the ring holds the plain cup.
-                Image(systemName: "cup.and.saucer.fill").font(.system(size: 8.5, weight: .semibold))
+                Image(systemName: "cup.and.saucer.fill")
+                    .font(.system(size: 7.75, weight: .semibold))
+                    .offset(y: 0.5)
             }
-            .frame(width: 18, height: 18)
-            .frame(width: 20, height: 22)
+            .frame(width: 19.5, height: 19.5)
+            .frame(width: 21, height: 22)
         } else {
             Image(systemName: "cup.and.heat.waves.fill")
                 .font(.system(size: 13.5, weight: .semibold))

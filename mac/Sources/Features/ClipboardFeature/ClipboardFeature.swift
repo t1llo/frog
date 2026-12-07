@@ -188,8 +188,9 @@ public final class ClipboardFeature: Feature {
 
     private func actions() -> [Action] {
         [
-            Action(id: Self.openAction, title: "Clipboard history", subtitle: "Search and paste what you copied",
-                   keywords: ["paste", "copied", "history", "clipboard", "pasteboard"], symbol: "doc.on.clipboard") { [weak self] _ in
+            Action(id: Self.openAction, title: "Clipboard", subtitle: "Search and paste what you copied",
+                   keywords: ["paste", "copied", "history", "clipboard", "pasteboard"], symbol: "doc.on.clipboard",
+                   defaultShortcut: settings.value.shortcut) { [weak self] _ in
                 self?.openPanel()
             },
             Action(id: Self.clearAction, title: "Clear clipboard history", subtitle: "Pinned items stay",

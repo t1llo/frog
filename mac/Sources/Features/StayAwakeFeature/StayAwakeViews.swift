@@ -32,9 +32,14 @@ struct StayAwakeStatusCard: View {
                 }
             }
             Spacer(minLength: FrogStyle.space8)
-            Toggle("Keep this Mac awake", isOn: Binding(get: { model.isEnabled }, set: { feature.setEnabled($0) }))
-                .labelsHidden().toggleStyle(.frogSwitch)
-                .controlSize(compact ? .small : .regular)
+            HStack(spacing: FrogStyle.space8) {
+                if !compact {
+                    FrogStatusLabel(on ? "On" : "Off", tone: on ? .good : .off)
+                }
+                Toggle("Keep this Mac awake", isOn: Binding(get: { model.isEnabled }, set: { feature.setEnabled($0) }))
+                    .labelsHidden().toggleStyle(.frogSwitch)
+                    .controlSize(compact ? .small : .regular)
+            }
         }
         .padding(.vertical, compact ? FrogStyle.space8 : FrogStyle.space12)
         .accessibilityElement(children: .contain)
@@ -154,7 +159,7 @@ struct StayAwakeScreenRow: View {
     let settings: StayAwakeSettings
 
     var body: some View {
-        FrogRow("Keep the screen on", caption: !model.isEnabled ? "Available while this Mac is kept awake."
+        FrogRow("Keep the screen on", caption: !model.isEnabled ? "Available while this Mac is kept awake"
                 : settings.keepScreenOn ? "The display stays lit as well." : "The display can sleep while apps keep running.") {
             // While no session runs, rest the disabled knob on the off side so it never looks active.
             Toggle("Keep the screen on", isOn: Binding(get: { model.isEnabled && settings.keepScreenOn },
@@ -177,8 +182,8 @@ struct StayAwakeLidRows: View {
         let lid = model.lid
         VStack(alignment: .leading, spacing: FrogStyle.space2) {
             FrogRow("Stay awake with the lid closed",
-                    caption: on ? (model.lidCovered ? "Sleep is off for the whole Mac until the session ends." : "Turns off sleep for the whole Mac.")
-                        : "Needs a one-time setup in Terminal.") {
+                    caption: on ? (model.lidCovered ? "Sleep is off for the whole Mac until the session ends." : "Keeps the whole Mac awake, even with the lid closed")
+                        : "Needs a one-time setup in Terminal") {
                 Toggle("Stay awake with the lid closed", isOn: Binding(get: { on }, set: { value in feature.update { $0.lidClosed = value } }))
                     .labelsHidden().toggleStyle(.frogSwitch).controlSize(.small)
             }
@@ -271,7 +276,7 @@ struct StayAwakePage: View {
             FrogSection("Session") {
                 StayAwakeStatusCard(feature: feature, model: model)
                 if model.resumed {
-                    FrogRowNote("Resumed after Frog quit unexpectedly.")
+                    FrogRowNote("Resumed after Frog quit unexpectedly")
                 }
                 if let notice = model.notice {
                     FrogRowNote(notice, tone: FrogStyle.warning)
@@ -281,7 +286,7 @@ struct StayAwakePage: View {
                     StayAwakeDurationPicker(feature: feature, settings: value)
                 }
                 if value.duration == .custom {
-                    FrogRow("Custom length", caption: "Up to a week.") {
+                    FrogRow("Custom length", caption: "Up to a week") {
                         StayAwakeCustomDuration(current: value.customMinutes) { minutes in feature.chooseCustom(minutes) }
                     }
                 }
@@ -300,7 +305,7 @@ struct StayAwakePage: View {
                 }
             }
             FrogSection("Menu bar") {
-                FrogRow("Show in the menu bar", caption: "A cup that shows the session and opens its controls.") {
+                FrogRow("Show in the menu bar", caption: "A cup that shows the session and opens its controls") {
                     Toggle("Show in the menu bar", isOn: Binding(get: { value.menuBarItem },
                                                                  set: { on in change { $0.menuBarItem = on } }))
                 }
@@ -412,10 +417,6 @@ struct StayAwakePopup: View {
                 .padding(.horizontal, FrogStyle.cardPadding).frame(height: 40)
                 VStack(alignment: .leading, spacing: FrogStyle.space4) {
                     StayAwakeStatusCard(feature: feature, model: model, compact: true)
-                        .padding(.horizontal, FrogStyle.rowPadding)
-                        .background(FrogStyle.inset, in: RoundedRectangle(cornerRadius: FrogStyle.controlRadius, style: .continuous))
-                        .padding(.horizontal, FrogStyle.listInset)
-                        .padding(.top, FrogStyle.listInset)
                     VStack(alignment: .leading, spacing: 0) {
                         FrogRow("Duration") { StayAwakeDurationPicker(feature: feature, settings: value, compact: true) }
                         if value.duration == .custom {
@@ -432,9 +433,10 @@ struct StayAwakePopup: View {
                             FrogRowNote(String(notice.prefix(300)), tone: FrogStyle.warning)
                         }
                     }
-                    .padding(.horizontal, FrogStyle.rowInset)
-                    .padding(.bottom, FrogStyle.space4)
                 }
+                .padding(.horizontal, FrogStyle.rowInset)
+                .padding(.top, FrogStyle.space2)
+                .padding(.bottom, FrogStyle.space4)
                 .frogCardSurface()
                 .padding(.bottom, FrogStyle.space8)
             }

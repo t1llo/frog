@@ -344,7 +344,9 @@ struct UICaptureTests {
             Action(id: "stay-awake.toggle", title: "Turn Stay awake on", keywords: ["awake"], symbol: "cup.and.saucer") { _ in },
         ], owner: StayAwakeFeature.info.id)
         cbRegistry.register([
-            Action(id: "clipboard.open", title: "Clipboard history", keywords: ["clipboard"], symbol: "doc.on.clipboard") { _ in },
+            Action(id: "clipboard.open", title: "Clipboard", subtitle: "Search and paste what you copied",
+                   keywords: ["clipboard", "history"], symbol: "doc.on.clipboard",
+                   defaultShortcut: ClipboardSettings.defaultShortcut) { _ in },
         ], owner: ClipboardFeature.info.id)
         let sampleApps = [
             CatalogApp(path: Self.resolvedAppPath(bundleID: "net.imput.helium", fallback: "/Applications/Helium.app"),
@@ -391,7 +393,7 @@ struct UICaptureTests {
         }
 
         // Clipboard history panel with 5 varied items (pinned link, code snippet, meeting note, email, sample image)
-        let clipNow = Date()
+        let clipNow = Self.fixedNow
         let clipStore = try await frozenStorage.clipboard()
         let samplePNG = Self.makeSampleImagePNG()
         let pinnedResult = try await clipStore.record(ClipboardItem(
@@ -433,7 +435,7 @@ struct UICaptureTests {
             source: ClipboardSource(bundleID: "md.obsidian", name: "Obsidian"),
             date: clipNow.addingTimeInterval(-120)
         ))
-        let clipModel = ClipboardModel(pasteboard: FrozenPasteboard())
+        let clipModel = ClipboardModel(pasteboard: FrozenPasteboard(), now: { Self.fixedNow })
         clipModel.attach(clipStore)
         try await Task.sleep(for: .milliseconds(100))
         await clipModel.prepareToOpen()
@@ -608,7 +610,7 @@ private struct FeaturePagePreviewShell: View {
                         }
                     }
                     Spacer(minLength: 0)
-                    HStack(spacing: FrogStyle.space8) {
+                    HStack(spacing: FrogStyle.space12) {
                         if let view = actions?.view { view }
                         if let info { FeatureSwitch(model: model, info: info) }
                     }
