@@ -56,12 +56,9 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     var autoIndex = -1
         set(value) { if (field != value) { field = value; invalidate() } }
 
-    /** Up to two emoji shown instead of the right slot's word; ones this phone cannot draw are left out. */
+    /** Up to two emoji shown instead of the right slot's word (the service leaves out ones it cannot draw). */
     var emojiSuggestions: List<String> = emptyList()
-        set(value) {
-            val drawable = value.filter { textPaint.hasGlyph(it) }
-            if (field != drawable) { field = drawable; invalidate() }
-        }
+        set(value) { if (field != value) { field = value; invalidate() } }
 
     var chip: Chip? = null
         set(value) { if (field != value) { field = value; invalidate() } }
@@ -71,14 +68,14 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
 
     /** True while password-manager chips cover the center of the strip. */
     var autofillShowing = false
-        set(value) { if (field != value) { field = value; invalidate() } }
+        set(value) { if (field != value) { field = value; removing = null; invalidate() } }
 
     /** True when the user tapped the 4-square icon while typing to reveal the toolbar. */
     var toolbarForced = false
-        set(value) { if (field != value) { field = value; invalidate() } }
+        set(value) { if (field != value) { field = value; removing = null; invalidate() } }
 
     var activePanel: ActivePanel = ActivePanel.NONE
-        set(value) { if (field != value) { field = value; invalidate() } }
+        set(value) { if (field != value) { field = value; removing = null; invalidate() } }
 
     val panelOpen: Boolean get() = activePanel != ActivePanel.NONE
 

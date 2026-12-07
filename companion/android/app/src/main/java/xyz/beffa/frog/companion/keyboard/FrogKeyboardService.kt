@@ -405,6 +405,7 @@ class FrogKeyboardService :
             refreshStrip()
         } else if (newSelStart != oldSelStart || newSelEnd != oldSelEnd) {
             doubleSpaceUndo = false
+            if (composing.isEmpty() && lastCommittedWord != null) recheckNextWordContext(newSelStart, newSelEnd)
         }
         if (pendingRecomposeAfterDelete) {
             pendingRecomposeAfterDelete = false
@@ -878,6 +879,21 @@ class FrogKeyboardService :
         return SuggestionEngine.Query(typed, context, suggestionLanguages.map { it.id }, keyLayout, autoCorrect)
     }
 
+    /**
+     * The cursor moved after a word was committed: by that commit, or because the person tapped elsewhere
+     * (after "@" in an address, into another sentence). Re-reads what now precedes the cursor (once per
+     * commit) so predictions and the next word's context follow it; mid-token or with a selection, the
+     * next word reads its own context and the strip shows no predictions.
+     */
+    private fun recheckNextWordContext(selStart: Int, selEnd: Int) {
+        val before = if (selStart == selEnd) currentInputConnection?.getTextBeforeCursor(CONTEXT_CHARS, 0) else null
+        val context = before?.takeIf { it.isEmpty() || it.last().isWhitespace() }?.let(TextRules::typingContext)
+        if (context != lastCommittedWord) {
+            lastCommittedWord = context
+            refreshStrip()
+        }
+    }
+
     /** Reads the words before [typed] once per word, and whether [typed] is glued to them ("me@gmail"). */
     private fun readComposingContext(typed: String): TypingContext {
         val before = currentInputConnection?.getTextBeforeCursor(CONTEXT_CHARS, 0)
@@ -898,10 +914,16 @@ class FrogKeyboardService :
             TextRules.arrangePredictions(answer.predictions.map(::caseForShift))
         } else {
             val result = answer.result
-            TextRules.arrangeStrip(result.typed, result.suggestions, result.autoCorrection, result.emoji)
+            // Emoji this phone cannot draw leave the right slot to the next word.
+            TextRules.arrangeStrip(result.typed, result.suggestions, result.autoCorrection, result.emoji.filter(::canDrawEmoji))
         }
         showSlots(slots)
     }
+
+    private val emojiPaint = android.graphics.Paint()
+    private val drawableEmoji = HashMap<String, Boolean>()
+
+    private fun canDrawEmoji(emoji: String): Boolean = drawableEmoji.getOrPut(emoji) { emojiPaint.hasGlyph(emoji) }
 
     private fun showSlots(slots: TextRules.StripSlots) {
         val s = strip ?: return

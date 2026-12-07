@@ -66,6 +66,10 @@ class TextRulesTest {
         // A valid word: no bold, the best other word in the centre, the next on the right.
         val th = TextRules.arrangeStrip("th", listOf("the", "thanks", "that"), null, emptyList())
         assertEquals(TextRules.StripSlots(listOf("th", "the", "thanks")), th)
+        // A valid word with no correction stays left, plain, as Gboard draws it: [pizza | Pizza | 🍕]
+        // (captured on Gboard; Space commits "pizza", and nothing is bold).
+        val pizza = TextRules.arrangeStrip("pizza", listOf("Pizza", "pizzas"), null, listOf("🍕"))
+        assertEquals(TextRules.StripSlots(listOf("pizza", "Pizza", ""), -1, listOf("🍕")), pizza)
         // Nothing to offer: the typed word sits alone in the centre.
         assertEquals(TextRules.StripSlots(listOf("", "xq", "")), TextRules.arrangeStrip("xq", emptyList(), null, emptyList()))
         assertEquals(TextRules.StripSlots.EMPTY, TextRules.arrangeStrip("", listOf("a"), null, emptyList()))
