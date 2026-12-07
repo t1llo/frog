@@ -42,6 +42,12 @@ class SuggestionEngineTest {
         assertTrue(worker.awaitTermination(5, TimeUnit.SECONDS))
     }
 
+    /** Loads [languages] and waits until the worker has them, as after the keyboard opens. */
+    private fun ready(e: SuggestionEngine, languages: List<String> = listOf("en")) {
+        e.prepare(languages, KeyLayout.QWERTY)
+        worker.submit {}.get(10, TimeUnit.SECONDS)
+    }
+
     private fun query(typed: String, context: TypingContext = TypingContext.NONE, languages: List<String> = listOf("en")) =
         SuggestionEngine.Query(typed, context, languages, KeyLayout.QWERTY, autoCorrect = true)
 
@@ -63,7 +69,7 @@ class SuggestionEngineTest {
 
     @Test fun awaitComputesWhatTheStripHasNotAskedFor() {
         val e = engine()
-        e.prepare(listOf("en"), KeyLayout.QWERTY)
+        ready(e)
         val a = e.await(query("recieve"), timeoutMs = 5_000)
         assertEquals("receive", a?.result?.autoCorrection)
         val next = e.await(query("", TypingContext("are", "how")), timeoutMs = 5_000)
@@ -73,7 +79,7 @@ class SuggestionEngineTest {
 
     @Test fun theNewestRequestWins() {
         val e = engine()
-        e.prepare(listOf("en"), KeyLayout.QWERTY)
+        ready(e)
         e.await(query("warm"), timeoutMs = 5_000)
         val delivered = ArrayList<String>()
         val done = CountDownLatch(1)
@@ -94,6 +100,7 @@ class SuggestionEngineTest {
     @Test fun learningInvalidatesAnswersAndIsSaved() {
         val store = MemoryStore()
         val e = engine(store)
+        ready(e)
         val q = query("tillo")
         val before = e.await(q, timeoutMs = 5_000)
         assertEquals("till", before!!.result.autoCorrection)
@@ -111,13 +118,52 @@ class SuggestionEngineTest {
 
     @Test fun loadsOnlyTheActiveLanguagesOnce() {
         val e = engine()
+        ready(e, listOf("de", "en"))
         e.await(query("hallo", languages = listOf("de", "en")), timeoutMs = 5_000)
         e.await(query("hallo!", languages = listOf("de", "en")), timeoutMs = 5_000)
+        ready(e)
         e.await(query("the", languages = listOf("en")), timeoutMs = 5_000)
         synchronized(opened) { assertEquals(listOf("de", "en"), opened) }
         // A language without a dictionary is skipped, not fatal.
+        ready(e, listOf("xx"))
         val none = e.await(query("abc", languages = listOf("xx")), timeoutMs = 5_000)
         assertFalse(none!!.result.typedIsValid)
+        finish(e)
+    }
+
+    @Test fun spaceNeverWaitsForDictionariesStillLoading() {
+        val gate = CountDownLatch(1)
+        val e = SuggestionEngine(
+            openLexicon = { lang ->
+                gate.await(5, TimeUnit.SECONDS)
+                Dictionaries.lexicon(lang)
+            },
+            store = MemoryStore(),
+            deliver = direct,
+            worker = worker,
+        )
+        e.prepare(listOf("en"), KeyLayout.QWERTY)
+        val started = System.nanoTime()
+        assertNull(e.await(query("teh"), timeoutMs = 5_000))
+        assertTrue(System.nanoTime() - started < TimeUnit.MILLISECONDS.toNanos(20))
+        gate.countDown()
+        worker.submit {}.get(10, TimeUnit.SECONDS)
+        assertEquals("the", e.await(query("teh"), timeoutMs = 5_000)?.result?.autoCorrection)
+        finish(e)
+    }
+
+    @Test fun awaitTakesThePlaceOfTheStripsWaitingQuestion() {
+        val e = engine()
+        ready(e)
+        val gate = CountDownLatch(1)
+        worker.execute { gate.await(5, TimeUnit.SECONDS) }
+        var stripAnswered = false
+        e.request(query("tge")) { stripAnswered = true }
+        // The worker is busy: Space gives up after its timeout instead of freezing the keys.
+        assertNull(e.await(query("tge"), timeoutMs = 5))
+        gate.countDown()
+        assertEquals("the", e.await(query("tge"), timeoutMs = 5_000)?.result?.autoCorrection)
+        assertFalse(stripAnswered)
         finish(e)
     }
 }
