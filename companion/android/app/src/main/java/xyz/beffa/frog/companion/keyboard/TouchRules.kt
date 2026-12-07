@@ -43,7 +43,7 @@ class TouchConfig(
         /** Delete starts repeating after this hold, then repeats every [REPEAT_INTERVAL_MS] (LatinIME 400/50). */
         const val REPEAT_START_MS = 400L
         const val REPEAT_INTERVAL_MS = 50L
-        /** After this many single-character repeats (about 1.4 s of holding) Delete removes whole words. */
+        /** After this many single-character repeats (about 1.4 s of holding) Delete removes whole words; see [TouchRules.deletesWord]. */
         const val DELETE_WORDS_AFTER_REPEATS = 20
         const val REPEAT_WORD_INTERVAL_MS = 180L
         /** Two spaces this close together end the sentence (LatinIME config_double_space_period_timeout). */
@@ -53,6 +53,9 @@ class TouchConfig(
 
 /** Pure rules behind delete, the space-bar trackpad and the double-space period, kept apart from Android for tests. */
 object TouchRules {
+    /** Whether Delete's [repeat] (0 = touch-down) removes a whole word: every repeat after the first [TouchConfig.DELETE_WORDS_AFTER_REPEATS]. */
+    fun deletesWord(repeat: Int): Boolean = repeat > TouchConfig.DELETE_WORDS_AFTER_REPEATS
+
     /** Characters at the end of [text] that [wordCount] whole words take, with the spaces after them. */
     fun spanForWordsFromEnd(text: CharSequence, wordCount: Int): Int {
         if (wordCount <= 0 || text.isEmpty()) return 0

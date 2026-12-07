@@ -419,7 +419,8 @@ class KeyTouchMachine<S : Any>(
         p.repeats++
         if (p.repeats % 2 == 1) out.deleteRepeatFeedback()
         out.delete(p.repeats)
-        val interval = if (p.repeats >= TouchConfig.DELETE_WORDS_AFTER_REPEATS) TouchConfig.REPEAT_WORD_INTERVAL_MS else TouchConfig.REPEAT_INTERVAL_MS
+        // The wait before a repeat matches what that repeat deletes: a character or a whole word.
+        val interval = if (TouchRules.deletesWord(p.repeats + 1)) TouchConfig.REPEAT_WORD_INTERVAL_MS else TouchConfig.REPEAT_INTERVAL_MS
         p.repeatAt = now + interval
     }
 

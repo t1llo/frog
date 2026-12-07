@@ -46,6 +46,12 @@ class TouchRulesTest {
         assertNull(TouchRules.lastCodePoint(null))
     }
 
+    @Test fun deleteRemovesWordsAfterTwentyCharacterRepeats() {
+        assertFalse(TouchRules.deletesWord(0))
+        assertFalse(TouchRules.deletesWord(TouchConfig.DELETE_WORDS_AFTER_REPEATS))
+        assertTrue(TouchRules.deletesWord(TouchConfig.DELETE_WORDS_AFTER_REPEATS + 1))
+    }
+
     @Test fun doubleSpaceWindowIsGboards() {
         assertTrue(TouchRules.isDoubleSpace(now = 10_000L + 1_099L, lastSpaceAt = 10_000L))
         assertFalse(TouchRules.isDoubleSpace(now = 10_000L + 1_100L, lastSpaceAt = 10_000L))

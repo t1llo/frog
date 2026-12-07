@@ -561,7 +561,7 @@ class FrogKeyboardService :
         if (repeat == 0) tapDeleteRestore = null
         if (emojiSearchActive) {
             if (emojiQuery.isNotEmpty()) {
-                if (repeat > TouchConfig.DELETE_WORDS_AFTER_REPEATS) emojiQuery.clear() else emojiQuery.deleteCharAt(emojiQuery.lastIndex)
+                if (TouchRules.deletesWord(repeat)) emojiQuery.clear() else emojiQuery.deleteCharAt(emojiQuery.lastIndex)
                 refreshEmojiSearch()
             }
             return
@@ -605,7 +605,7 @@ class FrogKeyboardService :
             }
         }
         if (composing.isNotEmpty()) {
-            if (repeat > TouchConfig.DELETE_WORDS_AFTER_REPEATS) {
+            if (TouchRules.deletesWord(repeat)) {
                 composing.clear()
             } else {
                 val end = composing.length
@@ -620,7 +620,7 @@ class FrogKeyboardService :
         }
         if (selEnd > selStart) {
             ic.commitText("", 1)
-        } else if (repeat > TouchConfig.DELETE_WORDS_AFTER_REPEATS) {
+        } else if (TouchRules.deletesWord(repeat)) {
             val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
             val trimmed = before.trimEnd()
             val word = TextRules.wordBefore(trimmed).ifEmpty { trimmed.takeLast(1) }

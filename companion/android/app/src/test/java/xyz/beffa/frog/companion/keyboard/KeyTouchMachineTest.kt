@@ -577,7 +577,10 @@ class KeyTouchMachineTest {
             assertEquals("delete:$i", events.last { it.startsWith("delete:") })
             t += TouchConfig.REPEAT_INTERVAL_MS
         }
-        // After 20 characters (1.35 s) the repeats slow to whole words.
+        // After 20 characters (1.35 s) the repeats slow to whole words: the wait before the first word
+        // is already the word interval, and the service deletes a word from that repeat on.
+        assertFalse(TouchRules.deletesWord(TouchConfig.DELETE_WORDS_AFTER_REPEATS))
+        assertTrue(TouchRules.deletesWord(TouchConfig.DELETE_WORDS_AFTER_REPEATS + 1))
         assertEquals(400L + 19 * 50 + TouchConfig.REPEAT_WORD_INTERVAL_MS, machine.nextDeadline())
         up(0, "DELETE", 1_500)
         assertEquals(KeyTouchMachine.NO_DEADLINE, machine.nextDeadline())
