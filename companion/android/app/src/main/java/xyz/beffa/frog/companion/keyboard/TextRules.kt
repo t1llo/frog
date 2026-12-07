@@ -94,6 +94,9 @@ class LearnedWords(private val max: Int = 3_000) {
             .map { it.key }
     }
 
+    /** Words typed at least [minCount] times, with their counts (glide typing makes them glideable). */
+    fun frequent(minCount: Int): List<Pair<String, Int>> = counts.entries.filter { it.value >= minCount }.map { it.key to it.value }
+
     fun encode(): String = counts.entries.joinToString("\n") { "${it.key}\t${it.value}" }
 
     companion object {
