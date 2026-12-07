@@ -393,6 +393,7 @@ class FrogKeyboardService :
             enterAction == EditorInfo.IME_ACTION_SEARCH -> EnterLook.SEARCH
             enterAction == EditorInfo.IME_ACTION_SEND -> EnterLook.SEND
             enterAction == EditorInfo.IME_ACTION_NEXT -> EnterLook.NEXT
+            enterAction == EditorInfo.IME_ACTION_PREVIOUS -> EnterLook.PREVIOUS
             enterAction == EditorInfo.IME_ACTION_GO -> EnterLook.GO
             enterAction == EditorInfo.IME_ACTION_DONE -> EnterLook.DONE
             else -> EnterLook.NEWLINE
