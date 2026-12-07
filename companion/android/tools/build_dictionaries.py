@@ -1,0 +1,687 @@
+#!/usr/bin/env python3
+"""Builds Frog Keyboard's dictionary assets: app/src/main/assets/dict/<lang>.dict.
+
+usage: build_dictionaries.py [--cache DIR] [--out DIR] [--langs en,de,...] [--words 100000]
+
+One binary file per language holds everything the on-device predictor needs:
+  * the top ~100k words with a unigram log-probability, their casing and an "offensive" flag,
+  * forced corrections ("im" -> "I'm") from the AOSP whitelist,
+  * bigram and trigram next-word continuations plus sentence-start predictions,
+  * keyword -> emoji suggestions.
+
+Sources (downloaded into --cache when missing; the AOSP and CLDR inputs are pinned and hash-checked):
+  * AOSP LatinIME word lists, Apache License 2.0
+    https://android.googlesource.com/platform/packages/inputmethods/LatinIME/+/<AOSP_COMMIT>/dictionaries/
+  * Tatoeba sentences, CC BY 2.0 FR, https://tatoeba.org (weekly exports: the hashes are recorded, not enforced)
+  * Unicode CLDR emoji annotations (cldr-json) and emoji-test.txt, Unicode License v3
+  * a short keyword -> emoji and chat-word list written for Frog (CURATED_* below, MIT like the rest of Frog)
+
+Only the Python standard library is used. The output is deterministic for the same inputs.
+assets/dict/NOTICE.txt carries the attributions and licence texts for the shipped files; keep it with them.
+
+File format (all integers big-endian; varint = unsigned LEB128):
+  "FDIC" u8 version
+  u8 len + ASCII language code
+  u16 K, K x u16      key alphabet (lower-case chars; a key char is stored as its index + 1)
+  u32 N               words, sorted by lower-case key, then by display form
+  N x (u8 shared-prefix, u8 suffix-length, suffix codes)       front-coded keys
+  N x u8              cost = round(-ln P(word) * 12), clamped to 255
+  N x u8              flags: bits 0-1 case (0 = key, 1 = Capitalised, 2 = UPPER, 3 = explicit), bit 2 offensive,
+                      bit 3 name (kept out of next-word predictions)
+  u32 E, E x (varint word-index delta, u8 len, UTF-8)          explicit display forms
+  u16 W, W x (u8 len, UTF-8 typed, u8 len, UTF-8 target)        whitelist
+  u32 B, B x (varint context-index delta, u8 k, k x (varint word rank, u8 cost))
+                      bigrams; context N = sentence start; cost = round(-ln P(word | context) * 16)
+  u32 T, T x (varint ctx1 delta, varint ctx2 (delta when ctx1 repeats), u8 k, k x (varint word rank, u8 cost))
+                      trigrams, sorted by (ctx1, ctx2)
+  A word's rank is its position when all words are ordered by (unigram cost, index): frequent words get
+  short varints.
+  u16 M, M x (u8 len, UTF-8 keyword, u8 len, UTF-8 emoji separated by spaces)
+"""
+import argparse
+import base64
+import bz2
+import collections
+import gzip
+import hashlib
+import json
+import math
+import os
+import re
+import struct
+import sys
+import urllib.request
+
+AOSP_COMMIT = '127336e9f29d69607eab55982324b210279ae8c5'
+AOSP_URL = 'https://android.googlesource.com/platform/packages/inputmethods/LatinIME/+/%s/dictionaries/%s?format=TEXT'
+AOSP_SHA256 = {
+    'en_US_wordlist.combined.gz': '0f78dd455b532be169a23f233227b811fabced4b5bd7fc9c40cc05839793bcbd',
+    'de_wordlist.combined.gz': '07ae553cd55f9901412065bad7617379908ed5f2a701d226ffde85a9b8ffd5c0',
+    'fr_wordlist.combined.gz': 'cc917a0a81acab0ea12089c2fb06b5c6be98c75f23a7605bfdbbeb698abfd65e',
+    'es_wordlist.combined.gz': '889ad52bce2933e2a30a0560b8d5a76f5334500e776a7db7c7cb3e9e79fc2652',
+    'it_wordlist.combined.gz': '4ac1fa3b112130416843f5abc2a61fdbd2395a41fb6a719790cd7c45934218ec',
+    'nl_wordlist.combined.gz': 'a647ed5fdd846d3240572c9cb10fb8c30880df2ebefea6184a378adb713cd0cd',
+    'pt_BR_wordlist.combined.gz': 'f9b7c2f610eacebc782c7d24e64d8ad2620b449defbac326507dfb5702c6c48b',
+    'pt_PT_wordlist.combined.gz': '5f95bd4c2b1ada44069e9551e9eff9f1dd572f42a9edac1b23a9d7bf0445971b',
+    'en_emoji.combined.gz': 'e657a3aee2c149e2beffe46751dd58d013d862c5d874e76882bf7567a4220880',
+    'fr_emoji.combined.gz': 'c09425cdbc0739826d063cce5e4e1810fcaaf21a99b17f6c475530d24390225f',
+}
+TATOEBA_URL = 'https://downloads.tatoeba.org/exports/per_language/%s/%s_sentences.tsv.bz2'
+CLDR_VERSION = '46.0.0'
+CLDR_URL = 'https://cdn.jsdelivr.net/npm/cldr-annotations-full@%s/annotations/%s/annotations.json'
+CLDR_SHA256 = {
+    'en': '2405d3f2e4c5812a4faf93d965630246269e0177ce907d863c7d6bb197e957c1',
+    'de': '1071d9ccbcad11b9c02f05fa5a2d5f42feddb0cb177d20132e40ac988d14c3af',
+    'fr': '78b50ed824fd2b68e7cbc3ab92f364407aa285d9f7920785bdb8d3b138d97fef',
+    'es': '1e6fa1a8b9eb4a8b60132609ae2482cf4ad088b9d2590648933b595660f30648',
+    'it': 'a83b02d080127d76ea41042a5dfa18b38366842b8cb70a4a6ed905e53547b0a7',
+    'pt': '08103beaa9826074dfff8943f126855fc8a71555a8527e98e2c7b1b5b6407a18',
+    'nl': '1acc1c209e7d67394644ff9a90f73a57475885d9383a70e5215c979ab096a263',
+}
+EMOJI_TEST_URL = 'https://unicode.org/Public/emoji/16.0/emoji-test.txt'
+EMOJI_TEST_SHA256 = '24f0c534e86cf142e2496953e8f0e46a3e702392911eddcd29c6cced85139697'
+
+LANGS = {
+    'en': dict(aosp=['en_US'], tatoeba='eng', emoji_aosp='en_emoji'),
+    'de': dict(aosp=['de'], tatoeba='deu'),
+    'fr': dict(aosp=['fr'], tatoeba='fra', emoji_aosp='fr_emoji'),
+    'es': dict(aosp=['es'], tatoeba='spa'),
+    'it': dict(aosp=['it'], tatoeba='ita'),
+    # Brazilian spelling first; European-only spellings are kept a little rarer so both are recognised.
+    'pt': dict(aosp=['pt_BR', 'pt_PT'], tatoeba='por'),
+    'nl': dict(aosp=['nl'], tatoeba='nld'),
+}
+
+# Chat words the AOSP lists lack, so they are never "corrected" away (written for Frog).
+CURATED_WORDS = {
+    '*': ['lol', 'lmao', 'omg', 'haha', 'hahaha', 'hehe', 'xd', 'ok', 'okay', 'wow', 'wtf', 'ps'],
+    'en': ['thx', 'pls', 'plz', 'idk', 'imo', 'tbh', 'brb', 'btw', 'ttyl', 'np', 'ty', 'ur', 'ya', 'yep', 'nope',
+           'xoxo', 'smh', 'fyi', 'asap', 'lmk', 'nvm', 'ikr', 'rn', 'tho', 'cuz', 'gonna', 'wanna', 'gotta', 'yup',
+           'bday', 'gf', 'bf', 'dm', 'irl', 'omw', 'jk', 'k', 'hmm', 'ugh', 'yay', 'emoji', 'emojis', 'selfie',
+           'app', 'apps', 'wifi', 'whatsapp', 'gmail', 'iphone', 'android', 'google', 'youtube', 'instagram'],
+    'de': ['hdl', 'hdgdl', 'lg', 'vg', 'mfg', 'gn8', 'danke', 'bitte', 'tschüss', 'ciao', 'hey', 'jo', 'nö', 'ne',
+           'gell', 'emoji', 'emojis', 'selfie', 'app', 'apps', 'wlan', 'handy', 'whatsapp'],
+    'fr': ['mdr', 'ptdr', 'stp', 'svp', 'bisous', 'bise', 'slt', 'cc', 'jsp', 'tkt', 'dac', 'emoji', 'selfie'],
+    'es': ['jaja', 'jajaja', 'xfa', 'porfa', 'tqm', 'besos', 'emoji', 'selfie', 'vale'],
+    'it': ['ahah', 'ahahah', 'cmq', 'nn', 'xké', 'tvb', 'emoji', 'selfie'],
+    'pt': ['kkk', 'kkkk', 'rs', 'vc', 'tb', 'blz', 'obg', 'bjs', 'emoji', 'selfie'],
+    'nl': ['hoi', 'doei', 'xx', 'ff', 'idd', 'emoji', 'selfie', 'app', 'appje'],
+}
+
+# Greetings and chat words people type far more often than books and the Tatoeba sentences use them.
+# Their probability is raised by CHAT_BOOST so "helo" becomes "hello", not "help", as on a phone keyboard.
+CHAT_WORDS = {
+    'en': ['hello', 'hi', 'hey', 'thanks', 'bye', 'okay', 'yeah', 'lol', 'haha', 'sorry', 'tonight',
+           'tomorrow', 'awesome', 'cool', 'congrats', 'babe'],
+    'de': ['hallo', 'hi', 'hey', 'danke', 'tschüss', 'bitte', 'okay', 'genau', 'morgen', 'heute', 'gerne',
+           'super', 'lg', 'sorry'],
+    'fr': ['salut', 'bonjour', 'coucou', 'merci', 'bisous', 'ok', 'oui', 'demain', 'génial', 'désolé'],
+    'es': ['hola', 'gracias', 'vale', 'adiós', 'jaja', 'mañana', 'genial', 'perdón', 'besos'],
+    'it': ['ciao', 'grazie', 'ok', 'domani', 'stasera', 'bello', 'scusa', 'baci'],
+    'pt': ['olá', 'oi', 'obrigado', 'obrigada', 'tchau', 'amanhã', 'beijos', 'desculpa', 'legal'],
+    'nl': ['hallo', 'hoi', 'doei', 'bedankt', 'dank', 'oké', 'morgen', 'vanavond', 'sorry', 'leuk'],
+}
+CHAT_BOOST = 1.5  # nats (x4.5)
+
+# Keyword -> emoji the CLDR annotations rank poorly for chat, written for Frog. Checked first.
+CURATED_EMOJI = {
+    'en': {
+        'hello': '👋 🤗', 'hi': '👋 😊', 'hey': '👋 😊', 'bye': '👋 😘', 'love': '❤️ 😍', 'lol': '😂 🤣',
+        'haha': '😂 🤣', 'hahaha': '😂 🤣', 'lmao': '🤣 😂', 'thanks': '🙏 😊', 'thank': '🙏 😊', 'happy': '😊 😁',
+        'sad': '😢 😔', 'sorry': '😔 🙏', 'ok': '👌 👍', 'okay': '👌 👍', 'yes': '👍 ✅', 'no': '🙅 ❌',
+        'party': '🥳 🎉', 'birthday': '🎂 🥳', 'cool': '😎 👍', 'kiss': '😘 💋', 'night': '🌙 😴',
+        'morning': '☀️ ☕', 'sleep': '😴 💤', 'tired': '😴 😩', 'angry': '😠 😡', 'wow': '😮 🤩', 'omg': '😱 😮',
+        'pizza': '🍕', 'coffee': '☕', 'beer': '🍺 🍻', 'wine': '🍷 🥂', 'cake': '🎂 🍰', 'fire': '🔥',
+        'cat': '🐱 🐈', 'dog': '🐶 🐕', 'sun': '☀️ 🌞', 'rain': '🌧️ ☔', 'snow': '❄️ ☃️', 'heart': '❤️ 💕',
+        'congrats': '🎉 🥳', 'congratulations': '🎉 🥳', 'good': '👍 😊', 'great': '👍 🙌', 'please': '🙏 🥺',
+        'miss': '🥺 😢', 'hug': '🤗', 'hugs': '🤗', 'music': '🎵 🎶', 'money': '💰 💸', 'home': '🏠 🏡',
+        'car': '🚗', 'christmas': '🎄 🎅', 'frog': '🐸',
+    },
+    'de': {
+        'hallo': '👋 🤗', 'hi': '👋 😊', 'hey': '👋 😊', 'tschüss': '👋 😘', 'liebe': '❤️ 😍', 'danke': '🙏 😊',
+        'traurig': '😢 😔', 'sorry': '😔 🙏', 'ok': '👌 👍', 'okay': '👌 👍', 'ja': '👍 ✅', 'nein': '🙅 ❌',
+        'party': '🥳 🎉', 'geburtstag': '🎂 🥳', 'cool': '😎 👍', 'kuss': '😘 💋', 'nacht': '🌙 😴',
+        'morgen': '☀️ ☕', 'kaffee': '☕', 'bier': '🍺 🍻', 'wein': '🍷 🥂', 'kuchen': '🎂 🍰', 'pizza': '🍕',
+        'katze': '🐱 🐈', 'hund': '🐶 🐕', 'sonne': '☀️ 🌞', 'regen': '🌧️ ☔', 'schnee': '❄️ ☃️', 'herz': '❤️ 💕',
+        'glückwunsch': '🎉 🥳', 'lol': '😂 🤣', 'haha': '😂 🤣', 'frosch': '🐸', 'weihnachten': '🎄 🎅',
+    },
+    'fr': {
+        'bonjour': '👋 😊', 'salut': '👋 😊', 'coucou': '👋 🤗', 'amour': '❤️ 😍', 'merci': '🙏 😊',
+        'triste': '😢 😔', 'désolé': '😔 🙏', 'oui': '👍 ✅', 'non': '🙅 ❌', 'fête': '🥳 🎉',
+        'anniversaire': '🎂 🥳', 'bisous': '😘 💋', 'nuit': '🌙 😴', 'café': '☕', 'bière': '🍺 🍻',
+        'vin': '🍷 🥂', 'gâteau': '🎂 🍰', 'pizza': '🍕', 'chat': '🐱 🐈', 'chien': '🐶 🐕', 'soleil': '☀️ 🌞',
+        'cœur': '❤️ 💕', 'mdr': '😂 🤣', 'haha': '😂 🤣', 'grenouille': '🐸', 'noël': '🎄 🎅',
+    },
+    'es': {
+        'hola': '👋 😊', 'adiós': '👋 😘', 'amor': '❤️ 😍', 'gracias': '🙏 😊', 'triste': '😢 😔',
+        'perdón': '😔 🙏', 'sí': '👍 ✅', 'no': '🙅 ❌', 'fiesta': '🥳 🎉', 'cumpleaños': '🎂 🥳',
+        'besos': '😘 💋', 'beso': '😘 💋', 'noche': '🌙 😴', 'café': '☕', 'cerveza': '🍺 🍻', 'vino': '🍷 🥂',
+        'pastel': '🎂 🍰', 'pizza': '🍕', 'gato': '🐱 🐈', 'perro': '🐶 🐕', 'sol': '☀️ 🌞', 'corazón': '❤️ 💕',
+        'jaja': '😂 🤣', 'jajaja': '😂 🤣', 'rana': '🐸', 'navidad': '🎄 🎅',
+    },
+    'it': {
+        'ciao': '👋 😊', 'amore': '❤️ 😍', 'grazie': '🙏 😊', 'triste': '😢 😔', 'scusa': '😔 🙏', 'sì': '👍 ✅',
+        'no': '🙅 ❌', 'festa': '🥳 🎉', 'compleanno': '🎂 🥳', 'bacio': '😘 💋', 'baci': '😘 💋',
+        'notte': '🌙 😴', 'caffè': '☕', 'birra': '🍺 🍻', 'vino': '🍷 🥂', 'torta': '🎂 🍰', 'pizza': '🍕',
+        'gatto': '🐱 🐈', 'cane': '🐶 🐕', 'sole': '☀️ 🌞', 'cuore': '❤️ 💕', 'haha': '😂 🤣', 'rana': '🐸',
+        'natale': '🎄 🎅',
+    },
+    'pt': {
+        'olá': '👋 😊', 'oi': '👋 😊', 'tchau': '👋 😘', 'amor': '❤️ 😍', 'obrigado': '🙏 😊',
+        'obrigada': '🙏 😊', 'triste': '😢 😔', 'desculpa': '😔 🙏', 'sim': '👍 ✅', 'não': '🙅 ❌',
+        'festa': '🥳 🎉', 'aniversário': '🎂 🥳', 'beijo': '😘 💋', 'beijos': '😘 💋', 'noite': '🌙 😴',
+        'café': '☕', 'cerveja': '🍺 🍻', 'vinho': '🍷 🥂', 'bolo': '🎂 🍰', 'pizza': '🍕', 'gato': '🐱 🐈',
+        'cachorro': '🐶 🐕', 'sol': '☀️ 🌞', 'coração': '❤️ 💕', 'kkk': '😂 🤣', 'kkkk': '😂 🤣', 'sapo': '🐸',
+        'natal': '🎄 🎅',
+    },
+    'nl': {
+        'hallo': '👋 🤗', 'hoi': '👋 😊', 'doei': '👋 😘', 'liefde': '❤️ 😍', 'bedankt': '🙏 😊',
+        'dank': '🙏 😊', 'verdrietig': '😢 😔', 'sorry': '😔 🙏', 'ja': '👍 ✅', 'nee': '🙅 ❌', 'feest': '🥳 🎉',
+        'verjaardag': '🎂 🥳', 'kus': '😘 💋', 'nacht': '🌙 😴', 'koffie': '☕', 'bier': '🍺 🍻', 'wijn': '🍷 🥂',
+        'taart': '🎂 🍰', 'pizza': '🍕', 'kat': '🐱 🐈', 'hond': '🐶 🐕', 'zon': '☀️ 🌞', 'hart': '❤️ 💕',
+        'haha': '😂 🤣', 'kikker': '🐸', 'kerst': '🎄 🎅',
+    },
+}
+
+CURATED_FREQUENCY = 110
+WHITELIST_SKIP = {'hoes'}  # an insult, not a typo of "how's"
+
+UNIGRAM_SLOPE = 0.05       # nats per AOSP frequency step
+CORPUS_WEIGHT = 0.35       # share of the Tatoeba unigram in the blended probability
+REGIONAL_PENALTY = 25      # AOSP frequency steps taken off spellings found only in a secondary list
+BIGRAM_MIN_CONTEXT = 8     # occurrences of a context word before its continuations are kept
+BIGRAM_TOP = (8, 4)        # continuations kept for contexts seen >= 100 times, and for rarer ones
+TRIGRAM_MIN_CONTEXT = 20
+TRIGRAM_CONTEXTS = 20000
+TRIGRAM_TOP = 4
+START_TOP = 24
+EMOJI_PER_KEYWORD = 2
+
+TOKEN = re.compile(r"[^\W\d_](?:[\w'-]*[^\W_])?", re.UNICODE)
+SENTENCE_END = re.compile(r'[.!?…]+')
+CLAUSE_BREAK = re.compile(r'[,;:()"«»“”„]+')
+
+
+def log(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def fetch(url, path, expected=None, base64_body=False):
+    if not os.path.exists(path):
+        log('downloading', url)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        req = urllib.request.Request(url, headers={'User-Agent': 'frog-dictionary-builder'})
+        with urllib.request.urlopen(req, timeout=120) as r:
+            body = r.read()
+        if base64_body:
+            body = base64.b64decode(body)
+        tmp = path + '.part'
+        with open(tmp, 'wb') as f:
+            f.write(body)
+        os.replace(tmp, path)
+    digest = sha256(path)
+    if expected and digest != expected:
+        sys.exit('%s: sha256 %s, expected %s' % (path, digest, expected))
+    return digest
+
+
+# ---------------------------------------------------------------------------------------------- sources
+
+def read_aosp(path):
+    """Yields (word, f, flags, not_a_word, [whitelist targets]) from a LatinIME .combined list."""
+    entry = None
+    with gzip.open(path, 'rt', encoding='utf-8') as f:
+        for line in f:
+            if line.startswith(' word='):
+                if entry:
+                    yield entry
+                fields = dict(kv.split('=', 1) for kv in line.strip().split(',') if '=' in kv)
+                entry = [fields['word'], int(fields.get('f', '0')), fields.get('flags', ''),
+                         fields.get('not_a_word') == 'true', []]
+            elif line.startswith('  shortcut=') and entry:
+                fields = dict(kv.split('=', 1) for kv in line.strip().split(',') if '=' in kv)
+                entry[4].append((fields['shortcut'], fields.get('f', '')))
+    if entry:
+        yield entry
+
+
+def load_emoji_test(path):
+    """Maps every unqualified/minimally-qualified emoji to its fully-qualified form, plus a rank (CLDR order)."""
+    qualified, rank = {}, {}
+    order = 0
+    with open(path, encoding='utf-8') as f:
+        for line in f:
+            if not line.strip() or line.startswith('#'):
+                continue
+            cps, rest = line.split(';', 1)
+            status = rest.split('#', 1)[0].strip()
+            text = ''.join(chr(int(c, 16)) for c in cps.split())
+            if status == 'fully-qualified':
+                rank[text] = order
+                order += 1
+                qualified[text] = text
+                qualified.setdefault(text.replace('️', ''), text)
+    return qualified, rank
+
+
+def corpus_sentences(path):
+    with bz2.open(path, 'rt', encoding='utf-8') as f:
+        for line in f:
+            parts = line.rstrip('\n').split('\t')
+            if len(parts) >= 3:
+                yield parts[2].replace('’', "'").replace('‘', "'")
+
+
+# ---------------------------------------------------------------------------------------------- language
+
+def case_class(key, display):
+    if display == key:
+        return 0, None
+    cap = key[0].upper() + key[1:]
+    if len(key[0].upper()) == 1 and display == cap:
+        return 1, None
+    up = key.upper()
+    if len(up) == len(key) and display == up:
+        return 2, None
+    return 3, display
+
+
+def build_language(lang, conf, cache, n_words, emoji_q, emoji_rank):
+    sources = {}
+
+    # Word list ------------------------------------------------------------------------------------
+    words = {}          # display -> [f, offensive]
+    whitelist = {}
+    for i, name in enumerate(conf['aosp']):
+        file = '%s_wordlist.combined.gz' % name
+        path = os.path.join(cache, 'aosp', file)
+        sources[file] = fetch(AOSP_URL % (AOSP_COMMIT, file), path, AOSP_SHA256[file], base64_body=True)
+        penalty = 0 if i == 0 else REGIONAL_PENALTY
+        for word, f, flags, not_a_word, shortcuts in read_aosp(path):
+            for target, kind in shortcuts:
+                # Only the English list has a reviewed whitelist; the others hold a few odd entries.
+                if kind == 'whitelist' and i == 0 and lang == 'en':
+                    whitelist.setdefault(word.lower(), (word, target, not_a_word))
+            if not_a_word or not word or len(word) > 48 or any(c.isspace() for c in word):
+                continue
+            f = max(0, f - penalty)
+            prev = words.get(word)
+            if prev is None:
+                words[word] = [f, 'offensive' in flags]
+            elif i == 0 or prev[0] < f:
+                prev[0] = max(prev[0], f)
+    for extra in CURATED_WORDS['*'] + CURATED_WORDS.get(lang, []):
+        # Lower-case chat spellings are words of their own ("ok" next to "OK"), never corrected away.
+        entry = words.setdefault(extra, [CURATED_FREQUENCY, False])
+        entry[0] = max(entry[0], CURATED_FREQUENCY)
+
+    # Corpus counts ---------------------------------------------------------------------------------
+    file = '%s_sentences.tsv.bz2' % conf['tatoeba']
+    path = os.path.join(cache, 'tatoeba', file)
+    sources[file] = fetch(TATOEBA_URL % (conf['tatoeba'], conf['tatoeba']), path)
+    by_key = collections.defaultdict(list)
+    for w in words:
+        by_key[w.lower()].append(w)
+
+    def clauses():
+        """Yields (tokens, starts_sentence) for each clause of the corpus."""
+        for sentence in corpus_sentences(path):
+            for chunk in SENTENCE_END.split(sentence):
+                for part_i, part in enumerate(CLAUSE_BREAK.split(chunk)):
+                    tokens = TOKEN.findall(part)
+                    if tokens:
+                        yield tokens, part_i == 0
+
+    # A capitalised first word ("Das", "Tom") stands for the form people write mid-sentence.
+    mid_sentence = collections.Counter()
+    for tokens, starts in clauses():
+        for tok in tokens[1 if starts else 0:]:
+            if tok.lower() in by_key:
+                mid_sentence[tok] += 1
+    resolved = {}
+
+    def resolve(token, sentence_start):
+        """The dictionary form a corpus token stands for, or None."""
+        memo = (token, sentence_start and token[:1].isupper())
+        if memo in resolved:
+            return resolved[memo]
+        forms = by_key.get(token.lower())
+        if not forms:
+            w = None
+        elif memo[1]:
+            w = max(forms, key=lambda f: (mid_sentence.get(f, 0), words[f][0], f))
+        elif token in words:
+            w = token
+        else:
+            w = max(forms, key=lambda f: (words[f][0], f == f.lower(), f))
+        resolved[memo] = w
+        return w
+
+    START = '<s>'
+    uni = collections.Counter()
+    bi = collections.defaultdict(collections.Counter)
+    tri = collections.defaultdict(collections.Counter)
+    total = 0
+    for tokens, starts in clauses():
+        prev2, prev1 = None, (START if starts else None)
+        for j, tok in enumerate(tokens):
+            w = resolve(tok, starts and j == 0)
+            if w is None:
+                prev2, prev1 = None, None
+                continue
+            uni[w] += 1
+            total += 1
+            if prev1 is not None:
+                bi[prev1][w] += 1
+                if prev2 is not None:
+                    tri[(prev2, prev1)][w] += 1
+            prev2, prev1 = prev1, w
+    log('  %s: %d corpus tokens, %d bigram contexts, %d trigram contexts' % (lang, total, len(bi), len(tri)))
+
+    # Unigram probabilities: AOSP frequencies blended with the conversational corpus -----------------
+    z = sum(math.exp(UNIGRAM_SLOPE * f) for f, _ in words.values())
+    prob = {}
+    names = set()
+    for w, (f, _) in words.items():
+        p_list = math.exp(UNIGRAM_SLOPE * f) / z
+        p_corpus = uni.get(w, 0) / total if total else 0.0
+        # Tatoeba's sentences overuse a few names (Tom, Mary...) and topics: cap the corpus share.
+        cap = (20 if w[:1].isupper() and w.lower() != w else 50) * p_list
+        if p_corpus > cap:
+            if w[:1].isupper() and w != 'I' and not w.startswith("I'"):
+                names.add(w)
+            p_corpus = cap
+        # A lower-case entry the corpus mostly writes capitalised mid-sentence, with no capitalised entry
+        # of its own, is a name the corpus overuses ("tom" in German, which lists no "Tom").
+        capitalised = w[:1].upper() + w[1:]
+        if w == w.lower() and capitalised not in words and \
+                mid_sentence.get(capitalised, 0) > 3 * mid_sentence.get(w, 0) + 10:
+            if p_corpus > p_list:
+                names.add(w)
+            p_corpus = min(p_corpus, p_list)
+        prob[w] = (1 - CORPUS_WEIGHT) * p_list + CORPUS_WEIGHT * p_corpus
+    for w in CHAT_WORDS.get(lang, []):
+        if w in prob:
+            prob[w] *= math.exp(CHAT_BOOST)
+    ranked = sorted(words, key=lambda w: (-prob[w], w))[:n_words]
+    keep = set(ranked)
+    # Always keep the whitelist targets and the curated words.
+    for _, target, _ in whitelist.values():
+        if target in words:
+            keep.add(target)
+    for extra in CURATED_WORDS['*'] + CURATED_WORDS.get(lang, []):
+        if extra in words:
+            keep.add(extra)
+    entries = sorted(keep, key=lambda w: (w.lower(), w))
+    index = {w: i for i, w in enumerate(entries)}
+    first_of_key = {}
+    for i, w in enumerate(entries):
+        first_of_key.setdefault(w.lower(), i)
+    top_p = max(prob.values())
+    log('  %s: %d words kept, P(top)=%.3f, %d corpus-biased names' % (lang, len(entries), top_p, len(names)))
+
+    # Whitelist: forced corrections. Non-words always ("im" -> "I'm", "alot" -> "a lot"); valid words only
+    # into a contraction ("ill" -> "I'll"), never into another word ("nave" -> "have"), which the
+    # predictor's error model and context decide instead.
+    wl = []
+    for key, (typed, target, typed_is_non_word) in sorted(whitelist.items()):
+        if typed_is_non_word or ("'" in target and key not in WHITELIST_SKIP):
+            wl.append((key, target))
+
+    # N-grams ---------------------------------------------------------------------------------------
+    def predictable(w):
+        return w in index and not words[w][1] and w not in names
+
+    def top_continuations(counter, k, min_count):
+        total_c = sum(counter.values())
+        out = []
+        for w, c in counter.most_common():
+            if len(out) >= k:
+                break
+            if c < min_count:
+                break
+            if predictable(w):
+                out.append((w, cost_q(c / total_c, 16)))
+        return out
+
+    bigrams = []
+    merged = {}
+    for c in bi:
+        if c != START and c in index:
+            merged.setdefault(first_of_key[c.lower()], collections.Counter()).update(bi[c])
+    for ctx in sorted(merged):
+        seen = sum(merged[ctx].values())
+        if seen < BIGRAM_MIN_CONTEXT:
+            continue
+        conts = top_continuations(merged[ctx], BIGRAM_TOP[0] if seen >= 100 else BIGRAM_TOP[1], 2)
+        if conts:
+            bigrams.append((ctx, conts))
+    start = top_continuations(bi[START], START_TOP, 2)
+    if start:
+        bigrams.append((len(entries), start))
+
+    trigram_keys = sorted((k for k in tri if k[0] != START and k[0] in index and k[1] in index and
+                           sum(tri[k].values()) >= TRIGRAM_MIN_CONTEXT),
+                          key=lambda k: (-sum(tri[k].values()), k))[:TRIGRAM_CONTEXTS]
+    tri_merged = {}
+    for k in trigram_keys:
+        key = (first_of_key[k[0].lower()], first_of_key[k[1].lower()])
+        tri_merged.setdefault(key, collections.Counter()).update(tri[k])
+    trigrams = []
+    for key in sorted(tri_merged):
+        conts = top_continuations(tri_merged[key], TRIGRAM_TOP, 3)
+        if conts:
+            trigrams.append((key, conts))
+    log('  %s: %d bigram contexts, %d trigram contexts, %d whitelist entries' %
+        (lang, len(bigrams), len(trigrams), len(wl)))
+
+    # Emoji -----------------------------------------------------------------------------------------
+    emoji = build_emoji(lang, conf, cache, sources, emoji_q, emoji_rank, by_key, words, prob)
+
+    return dict(entries=entries, words=words, prob=prob, names=names, whitelist=wl, bigrams=bigrams,
+                trigrams=trigrams, emoji=emoji, sources=sources)
+
+
+def build_emoji(lang, conf, cache, sources, emoji_q, emoji_rank, by_key, words, prob):
+    path = os.path.join(cache, 'cldr', 'annotations_%s.json' % lang)
+    sources['cldr annotations %s' % lang] = fetch(CLDR_URL % (CLDR_VERSION, lang), path, CLDR_SHA256[lang])
+    with open(path, encoding='utf-8') as f:
+        annotations = json.load(f)['annotations']['annotations']
+    common = set(sorted(by_key, key=lambda k: -max(prob[w] for w in by_key[k]))[:120])
+
+    candidates = collections.defaultdict(dict)    # keyword -> emoji -> tier
+
+    def offer(keyword, emoji_text, tier):
+        e = emoji_q.get(emoji_text)
+        if e is None:
+            return
+        keyword = keyword.lower().strip()
+        if len(keyword) < 2 or not TOKEN.fullmatch(keyword):
+            return
+        prev = candidates[keyword].get(e)
+        if prev is None or tier < prev:
+            candidates[keyword][e] = tier
+
+    for raw, ann in annotations.items():
+        names = ann.get('tts', [])
+        keywords = ann.get('default', [])
+        for name in names:
+            parts = name.lower().split()
+            if len(parts) == 1:
+                offer(parts[0], raw, 1)
+            elif len(parts) <= 3:
+                for p in parts:
+                    offer(p, raw, 2)
+        for kw in keywords:
+            if ' ' not in kw:
+                offer(kw, raw, 3 if len(keywords) <= 12 else 4)
+    aosp_list = conf.get('emoji_aosp')
+    if aosp_list:
+        file = '%s.combined.gz' % aosp_list
+        path = os.path.join(cache, 'aosp', file)
+        sources[file] = fetch(AOSP_URL % (AOSP_COMMIT, file), path, AOSP_SHA256[file], base64_body=True)
+        for word, _, _, _, shortcuts in read_aosp(path):
+            if not word.startswith('emoji-'):
+                for target, _ in shortcuts:
+                    offer(word, target, 5)
+
+    out = {}
+    for keyword, options in candidates.items():
+        if keyword not in by_key or (keyword in common and min(options.values()) > 1):
+            continue
+        best = sorted(options, key=lambda e: (options[e], emoji_rank.get(e, 1 << 20)))
+        out[keyword] = best[:EMOJI_PER_KEYWORD]
+    for keyword, text in CURATED_EMOJI.get(lang, {}).items():
+        out[keyword] = [emoji_q.get(e, e) for e in text.split()]
+    return out
+
+
+# ---------------------------------------------------------------------------------------------- output
+
+def cost_q(p, scale):
+    return max(0, min(255, int(round(-math.log(max(p, 1e-30)) * scale))))
+
+
+def varint(n):
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def short_utf8(s):
+    b = s.encode('utf-8')
+    if len(b) > 255:
+        raise ValueError('too long: %r' % s)
+    return bytes([len(b)]) + b
+
+
+def write_language(lang, data, out_path):
+    entries = data['entries']
+    keys = [w.lower() for w in entries]
+    alphabet = sorted({c for k in keys for c in k})
+    if len(alphabet) > 255:
+        raise SystemExit('%s: %d distinct key chars' % (lang, len(alphabet)))
+    code = {c: i + 1 for i, c in enumerate(alphabet)}
+
+    buf = bytearray(b'FDIC')
+    buf.append(1)
+    buf += short_utf8(lang)
+    buf += struct.pack('>H', len(alphabet))
+    for c in alphabet:
+        buf += struct.pack('>H', ord(c))
+    buf += struct.pack('>I', len(entries))
+    prev = ''
+    for k in keys:
+        shared = 0
+        limit = min(len(prev), len(k), 255)
+        while shared < limit and prev[shared] == k[shared]:
+            shared += 1
+        suffix = k[shared:]
+        if len(suffix) > 255:
+            raise SystemExit('key too long: %r' % k)
+        buf.append(shared)
+        buf.append(len(suffix))
+        buf += bytes(code[c] for c in suffix)
+        prev = k
+    costs = [cost_q(data['prob'][w], 12) for w in entries]
+    buf += bytes(costs)
+    rank = {entries[i]: r for r, i in enumerate(sorted(range(len(entries)), key=lambda i: (costs[i], i)))}
+    explicit = []
+    for i, (w, k) in enumerate(zip(entries, keys)):
+        cls, display = case_class(k, w)
+        flags = cls
+        if data['words'][w][1]:
+            flags |= 4
+        if w in data['names']:
+            flags |= 8
+        buf.append(flags)
+        if display is not None:
+            explicit.append((i, display))
+    buf += struct.pack('>I', len(explicit))
+    last = 0
+    for i, display in explicit:
+        buf += varint(i - last) + short_utf8(display)
+        last = i
+    buf += struct.pack('>H', len(data['whitelist']))
+    for typed, target in data['whitelist']:
+        buf += short_utf8(typed) + short_utf8(target)
+    buf += struct.pack('>I', len(data['bigrams']))
+    last = 0
+    for ctx, conts in data['bigrams']:
+        buf += varint(ctx - last)
+        last = ctx
+        buf.append(len(conts))
+        for w, c in conts:
+            buf += varint(rank[w])
+            buf.append(c)
+    buf += struct.pack('>I', len(data['trigrams']))
+    last_a, last_b = 0, 0
+    for (a, b), conts in data['trigrams']:
+        buf += varint(a - last_a) + varint(b - last_b if a == last_a else b)
+        last_a, last_b = a, b
+        buf.append(len(conts))
+        for w, c in conts:
+            buf += varint(rank[w])
+            buf.append(c)
+    emoji = sorted(data['emoji'].items())
+    buf += struct.pack('>H', len(emoji))
+    for keyword, list_ in emoji:
+        buf += short_utf8(keyword) + short_utf8(' '.join(list_))
+    with open(out_path, 'wb') as f:
+        f.write(buf)
+    return len(buf)
+
+
+def main():
+    here = os.path.dirname(os.path.abspath(__file__))
+    ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    ap.add_argument('--cache', default=os.path.expanduser('~/.cache/frog-dictionaries'))
+    ap.add_argument('--out', default=os.path.join(here, '..', 'app', 'src', 'main', 'assets', 'dict'))
+    ap.add_argument('--langs', default=','.join(LANGS))
+    ap.add_argument('--words', type=int, default=100000)
+    args = ap.parse_args()
+
+    emoji_test = os.path.join(args.cache, 'unicode', 'emoji-test.txt')
+    fetch(EMOJI_TEST_URL, emoji_test, EMOJI_TEST_SHA256)
+    emoji_q, emoji_rank = load_emoji_test(emoji_test)
+    os.makedirs(args.out, exist_ok=True)
+    manifest_path = os.path.join(args.out, 'SOURCES.json')
+    previous = {}
+    if os.path.exists(manifest_path):
+        with open(manifest_path, encoding='utf-8') as f:
+            previous = json.load(f).get('languages', {})
+    manifest = {'aosp_commit': AOSP_COMMIT, 'cldr': CLDR_VERSION, 'emoji_test': '16.0', 'languages': previous}
+    total = 0
+    for lang in args.langs.split(','):
+        log('building', lang)
+        data = build_language(lang, LANGS[lang], args.cache, args.words, emoji_q, emoji_rank)
+        size = write_language(lang, data, os.path.join(args.out, '%s.dict' % lang))
+        total += size
+        manifest['languages'][lang] = {
+            'words': len(data['entries']), 'bytes': size, 'bigram_contexts': len(data['bigrams']),
+            'trigram_contexts': len(data['trigrams']), 'emoji_keywords': len(data['emoji']),
+            'inputs_sha256': data['sources'],
+        }
+        log('  %s: %d bytes' % (lang, size))
+    with open(manifest_path, 'w', encoding='utf-8') as f:
+        json.dump(manifest, f, indent=1, sort_keys=True, ensure_ascii=False)
+        f.write('\n')
+    log('total %d bytes' % total)
+
+
+if __name__ == '__main__':
+    main()

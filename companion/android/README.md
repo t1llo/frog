@@ -67,6 +67,16 @@ keyPassword=...
 
 or from the environment: `FROG_COMPANION_KEYSTORE`, `FROG_COMPANION_KEYSTORE_PASSWORD`, `FROG_COMPANION_KEY_ALIAS`, `FROG_COMPANION_KEY_PASSWORD`. Without them the release build is left unsigned. `keystore.properties`, `*.jks` and `*.keystore` are ignored by Git; keep keys out of this repository.
 
+### Dictionaries
+
+`app/src/main/assets/dict/<lang>.dict` are generated, not edited by hand. `tools/build_dictionaries.py` (Python 3, standard library only) downloads its inputs into a cache directory when they are missing, checks their hashes and rebuilds the files reproducibly:
+
+```sh
+python3 tools/build_dictionaries.py --cache /tmp/frog-dict-cache   # all languages; --langs en,de for some
+```
+
+They contain data from the [AOSP LatinIME word lists](https://android.googlesource.com/platform/packages/inputmethods/LatinIME/+/refs/heads/main/dictionaries/) (Apache License 2.0, © The Android Open Source Project), word counts from [Tatoeba](https://tatoeba.org) sentences ([CC BY 2.0 FR](https://creativecommons.org/licenses/by/2.0/fr/)) and Unicode CLDR emoji annotations and emoji-test.txt (Unicode License v3, © Unicode, Inc.). `assets/dict/NOTICE.txt` ships the attributions and licence texts in the app; `assets/dict/SOURCES.json` lists the exact inputs.
+
 ## Layout
 
 ```
