@@ -131,8 +131,9 @@ class WordPredictor(
             shown.add(TextRules.matchCase(c.display, typed, locale) to score)
         }
         shown.sortByDescending { it.second }
-        // Like Gboard, a valid lower-case word also offers its capitalised form ("pizza" -> "Pizza").
-        if (valid.asTyped && typed.length > 1 && typed[0].isLowerCase()) {
+        // Like Gboard, a valid lower-case word also offers its capitalised form ("pizza" -> "Pizza"), unless
+        // it is a word the strip never offers.
+        if (valid.asTyped && typed.length > 1 && typed[0].isLowerCase() && candidates[key]?.hidden != true) {
             val typedScore = candidates[key]?.score ?: 0f
             shown.add(typed.replaceFirstChar { it.titlecase(locale) } to typedScore - CAPITAL_VARIANT)
             shown.sortByDescending { it.second }
@@ -424,17 +425,19 @@ class WordPredictor(
         val key = UserHistory.keyOf(display)
         val lm = ln(languageModel(lx, w, key))
         val score = lm - channel
+        val hidden = lex.isOffensive(w) || history.isBlocked(key)
         val existing = candidates[key]
-        // "us" and "US" share a key: the likelier one is shown.
-        if (existing == null || score > existing.score) {
+        // "us" and "US" share a key: the likelier one is shown. A word one language flags as offensive
+        // ("after" in German) never hides the same word of another language.
+        if (existing == null || (if (hidden != existing.hidden) !hidden else score > existing.score)) {
             val c = existing ?: Candidate(display, key).also { candidates[key] = it }
             c.display = display
             c.channel = channel
             c.autoChannel = minOf(autoChannel, existing?.autoChannel ?: NO_AUTO)
             c.lm = lm
             c.score = score
-            c.hidden = lex.isOffensive(w) || history.isBlocked(key)
-            c.blocked = c.hidden
+            c.hidden = hidden
+            c.blocked = hidden
         } else if (autoChannel < existing.autoChannel) {
             existing.autoChannel = autoChannel
         }

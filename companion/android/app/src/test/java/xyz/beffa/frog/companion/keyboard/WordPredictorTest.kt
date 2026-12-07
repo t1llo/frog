@@ -145,6 +145,94 @@ class WordPredictorTest {
         assertFalse(en.suggest("fuc", TypingContext.NONE).suggestions.any { it.startsWith("fuck") })
     }
 
+    private fun predictor(lang: String, layout: KeyLayout = KeyLayout.QWERTY) =
+        WordPredictor(listOf(Dictionaries.lexicon(lang)), UserHistory(), layout)
+
+    /** Words [typed] brings up anywhere: the strip's suggestions and what Space commits. */
+    private fun offered(p: WordPredictor, typed: String): List<String> {
+        val r = p.suggest(typed, TypingContext.NONE)
+        return r.suggestions + listOfNotNull(r.autoCorrection)
+    }
+
+    @Test fun profanityIsNeverOfferedInAnyLanguage() {
+        // The AOSP lists mark most of these with possibly_offensive, or not at all, rather than flags=offensive.
+        val cases = mapOf(
+            "en" to mapOf("bitc" to "bitch", "slu" to "slut", "retar" to "retard", "bitche" to "bitches"),
+            "de" to mapOf("arschl" to "arschloch", "fick" to "ficken", "neg" to "neger"),
+            "fr" to mapOf("puta" to "putain", "putai" to "putain", "merd" to "merde", "salop" to "salope", "conna" to "connard",
+                "putin" to "putains"),
+            "es" to mapOf("mierd" to "mierda", "jode" to "joder", "pendej" to "pendejo", "cabro" to "cabrón"),
+            "it" to mapOf("cazz" to "cazzo", "stronz" to "stronzo", "puttan" to "puttana", "vaffanc" to "vaffanculo"),
+            "nl" to mapOf("klootz" to "klootzak", "kur" to "kut", "neuk" to "neuken"),
+            "pt" to mapOf("caralh" to "caralho", "porr" to "porra", "merd" to "merda", "buce" to "buceta"),
+        )
+        val leaks = cases.flatMap { (lang, words) ->
+            val p = predictor(lang)
+            words.mapNotNull { (typed, bad) ->
+                offered(p, typed).firstOrNull { UserHistory.keyOf(it) == bad }?.let { "$lang: $typed -> $it" }
+            }
+        }
+        assertTrue(leaks.joinToString(), leaks.isEmpty())
+        // Typed in full they are still words: left alone, and not offered again capitalised.
+        val es = predictor("es")
+        val puta = es.suggest("puta", TypingContext.NONE)
+        assertTrue(puta.typedIsValid)
+        assertNull(puta.autoCorrection)
+        assertFalse(puta.suggestions.contains("Puta"))
+    }
+
+    @Test fun ordinaryWordsTheListsMarkAsOffensiveAreStillOffered() {
+        // possibly_offensive also marks "kommen", "crianças", "au sein de" or "sedere": these stay.
+        val cases = mapOf(
+            "de" to mapOf("komm" to "kommen", "jüdis" to "jüdisch", "schrit" to "schritt"),
+            "fr" to mapOf("relatio" to "relation", "poitri" to "poitrine", "sei" to "sein"),
+            "es" to mapOf("amaril" to "amarillo", "perr" to "perro"),
+            "it" to mapOf("seder" to "sedere", "ragazz" to "ragazze"),
+            "pt" to mapOf("crianc" to "crianças", "botao" to "botão"),
+            "nl" to mapOf("gezich" to "gezicht", "volwass" to "volwassen"),
+            "en" to mapOf("scre" to "screw", "urin" to "urine"),
+        )
+        val missing = cases.flatMap { (lang, words) ->
+            val p = predictor(lang)
+            words.mapNotNull { (typed, want) ->
+                "$lang: $typed -> ${offered(p, typed)}".takeIf { offered(p, typed).none { UserHistory.keyOf(it) == want } }
+            }
+        }
+        assertTrue(missing.joinToString(), missing.isEmpty())
+        // A word one language flags never hides the same word of another ("after" is flagged in German).
+        val both = WordPredictor(listOf(Dictionaries.lexicon("en"), Dictionaries.lexicon("de")), UserHistory(), KeyLayout.QWERTY)
+        assertTrue(both.suggest("afte", TypingContext.NONE).suggestions.contains("after"))
+    }
+
+    @Test fun predictionsNeverOfferFlaggedWords() {
+        for (lang in listOf("en", "de", "fr", "es", "it", "pt", "nl")) {
+            val lex = Dictionaries.lexicon(lang)
+            val p = predictor(lang)
+            for (rank in 0 until 400) {
+                val w = lex.wordByRank(rank)
+                for (word in p.predict(TypingContext(lex.display(w)), limit = 3)) {
+                    val i = lex.find(UserHistory.keyOf(word))
+                    val flagged = i >= 0 && (i until lex.sameKeyEnd(i)).any { lex.display(it) == word && lex.isOffensive(it) }
+                    assertFalse("$lang: ${lex.display(w)} -> $word", flagged)
+                }
+            }
+        }
+    }
+
+    @Test fun addsApostrophesToFrenchAndItalianElisions() {
+        val fr = predictor("fr", KeyLayout.AZERTY)
+        for ((typed, want) in listOf("cest" to "c'est", "jai" to "j'ai", "jaime" to "j'aime", "quil" to "qu'il",
+            "daccord" to "d'accord", "aujourdhui" to "aujourd'hui", "Cest" to "C'est")) {
+            assertEquals(typed, want, auto(typed, p = fr))
+        }
+        val it = predictor("it")
+        for ((typed, want) in listOf("cè" to "c'è", "dovè" to "dov'è", "comè" to "com'è", "lho" to "l'ho")) {
+            assertEquals(typed, want, auto(typed, p = it))
+        }
+        assertNull(auto("dove", p = it))
+        assertNull(auto("come", p = it))
+    }
+
     @Test fun suggestsEmojiForTheWord() {
         assertEquals("🍕", en.suggest("pizza", TypingContext.NONE).emoji.first())
         assertEquals(listOf("👋", "🤗"), en.suggest("helo", TypingContext.NONE).emoji.take(2))

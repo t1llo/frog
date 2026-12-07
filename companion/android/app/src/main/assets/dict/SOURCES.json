@@ -5,7 +5,7 @@
  "languages": {
   "de": {
    "bigram_contexts": 14695,
-   "bytes": 1140097,
+   "bytes": 1140088,
    "emoji_keywords": 3128,
    "inputs_sha256": {
     "cldr annotations de": "1071d9ccbcad11b9c02f05fa5a2d5f42feddb0cb177d20132e40ac988d14c3af",
@@ -16,8 +16,8 @@
    "words": 100000
   },
   "en": {
-   "bigram_contexts": 19890,
-   "bytes": 1184898,
+   "bigram_contexts": 19888,
+   "bytes": 1184820,
    "emoji_keywords": 3315,
    "inputs_sha256": {
     "cldr annotations en": "2405d3f2e4c5812a4faf93d965630246269e0177ce907d863c7d6bb197e957c1",
@@ -29,8 +29,8 @@
    "words": 100002
   },
   "es": {
-   "bigram_contexts": 12623,
-   "bytes": 921961,
+   "bigram_contexts": 12621,
+   "bytes": 921939,
    "emoji_keywords": 2425,
    "inputs_sha256": {
     "cldr annotations es": "1e6fa1a8b9eb4a8b60132609ae2482cf4ad088b9d2590648933b595660f30648",
@@ -41,8 +41,8 @@
    "words": 100000
   },
   "fr": {
-   "bigram_contexts": 15792,
-   "bytes": 1167756,
+   "bigram_contexts": 15789,
+   "bytes": 1167855,
    "emoji_keywords": 3052,
    "inputs_sha256": {
     "cldr annotations fr": "78b50ed824fd2b68e7cbc3ab92f364407aa285d9f7920785bdb8d3b138d97fef",
@@ -50,12 +50,12 @@
     "fr_wordlist.combined.gz": "cc917a0a81acab0ea12089c2fb06b5c6be98c75f23a7605bfdbbeb698abfd65e",
     "fra_sentences.tsv.bz2": "4a6898c86cc4c61b2396fec78b6f53382f2a40fb5eabd35254a7167d77950d26"
    },
-   "trigram_contexts": 19611,
+   "trigram_contexts": 19608,
    "words": 100000
   },
   "it": {
    "bigram_contexts": 14604,
-   "bytes": 1128911,
+   "bytes": 1128916,
    "emoji_keywords": 3565,
    "inputs_sha256": {
     "cldr annotations it": "a83b02d080127d76ea41042a5dfa18b38366842b8cb70a4a6ed905e53547b0a7",
@@ -67,7 +67,7 @@
   },
   "nl": {
    "bigram_contexts": 4929,
-   "bytes": 911833,
+   "bytes": 911826,
    "emoji_keywords": 3382,
    "inputs_sha256": {
     "cldr annotations nl": "1acc1c209e7d67394644ff9a90f73a57475885d9383a70e5215c979ab096a263",
@@ -79,7 +79,7 @@
   },
   "pt": {
    "bigram_contexts": 12215,
-   "bytes": 964746,
+   "bytes": 964724,
    "emoji_keywords": 3147,
    "inputs_sha256": {
     "cldr annotations pt": "08103beaa9826074dfff8943f126855fc8a71555a8527e98e2c7b1b5b6407a18",
@@ -87,7 +87,7 @@
     "pt_BR_wordlist.combined.gz": "f9b7c2f610eacebc782c7d24e64d8ad2620b449defbac326507dfb5702c6c48b",
     "pt_PT_wordlist.combined.gz": "5f95bd4c2b1ada44069e9551e9eff9f1dd572f42a9edac1b23a9d7bf0445971b"
    },
-   "trigram_contexts": 13012,
+   "trigram_contexts": 13010,
    "words": 100000
   }
  }

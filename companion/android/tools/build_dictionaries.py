@@ -1,22 +1,25 @@
 #!/usr/bin/env python3
 """Builds Frog Keyboard's dictionary assets: app/src/main/assets/dict/<lang>.dict.
 
-usage: build_dictionaries.py [--cache DIR] [--out DIR] [--langs en,de,...] [--words 100000]
+usage: build_dictionaries.py [--cache DIR] [--out DIR] [--langs en,de,...] [--words 100000] [--new-corpus]
 
 One binary file per language holds everything the on-device predictor needs:
   * the top ~100k words with a unigram log-probability, their casing and an "offensive" flag,
-  * forced corrections ("im" -> "I'm") from the AOSP whitelist,
+  * forced corrections ("im" -> "I'm") from the AOSP English whitelist and CURATED_CONTRACTIONS,
   * bigram and trigram next-word continuations plus sentence-start predictions,
   * keyword -> emoji suggestions.
 
-Sources (downloaded into --cache when missing; the AOSP and CLDR inputs are pinned and hash-checked):
+Sources (downloaded into --cache when missing; every input is pinned by SHA-256):
   * AOSP LatinIME word lists, Apache License 2.0
     https://android.googlesource.com/platform/packages/inputmethods/LatinIME/+/<AOSP_COMMIT>/dictionaries/
-  * Tatoeba sentences, CC BY 2.0 FR, https://tatoeba.org (weekly exports: the hashes are recorded, not enforced)
+  * Tatoeba sentences, CC BY 2.0 FR, https://tatoeba.org. Tatoeba serves only its latest weekly export, so
+    a byte-identical rebuild needs the cached exports the shipped files were built from (keep --cache).
+    --new-corpus accepts a newer export instead; its hashes are then recorded in SOURCES.json and should
+    replace TATOEBA_SHA256 below in the same commit as the rebuilt dictionaries.
   * Unicode CLDR emoji annotations (cldr-json) and emoji-test.txt, Unicode License v3
   * a short keyword -> emoji and chat-word list written for Frog (CURATED_* below, MIT like the rest of Frog)
 
-Only the Python standard library is used. The output is deterministic for the same inputs.
+Only the Python standard library is used. The output is byte-for-byte deterministic for the same inputs.
 assets/dict/NOTICE.txt carries the attributions and licence texts for the shipped files; keep it with them.
 
 File format (all integers big-endian; varint = unsigned LEB128):
@@ -67,6 +70,15 @@ AOSP_SHA256 = {
     'fr_emoji.combined.gz': 'c09425cdbc0739826d063cce5e4e1810fcaaf21a99b17f6c475530d24390225f',
 }
 TATOEBA_URL = 'https://downloads.tatoeba.org/exports/per_language/%s/%s_sentences.tsv.bz2'
+TATOEBA_SHA256 = {
+    'eng': '06f0fe7ea94fb93fda0d5d75822890cfd0e7160ae5f535c6b8fea7e2c04db1fd',
+    'deu': '28dafacb0769642d215815b2557f025f64cf83262ca10a4cf085f7148f19d926',
+    'fra': '4a6898c86cc4c61b2396fec78b6f53382f2a40fb5eabd35254a7167d77950d26',
+    'spa': '35488d8280f04d7a48eb3cdf490299bb14b6e8231a3b98701c04b0f99baf9161',
+    'ita': '5382503625f5a1bd155e533855ddd5230e404f13de7fb6f3f7c1e9913e33c261',
+    'por': '3a3a3edfb11100bfbfe63b089fae8926dba6c237eb734c29d4a07d31cac1b319',
+    'nld': 'b8a96bf62b7d95b1a5967429c46c852d95aafe7c4575c4a317c9bb7ebe9ce2ab',
+}
 CLDR_VERSION = '46.0.0'
 CLDR_URL = 'https://cdn.jsdelivr.net/npm/cldr-annotations-full@%s/annotations/%s/annotations.json'
 CLDR_SHA256 = {
@@ -183,6 +195,85 @@ CURATED_EMOJI = {
     },
 }
 
+# Offensive words are kept (typed in full they are words, never "corrected" away) but flagged, so they are
+# never offered as completions, corrections or predictions. As in LatinIME with "Block offensive words" on,
+# an entry is flagged when the AOSP list marks it (flags=offensive or possibly_offensive=true) or it is in
+# OFFENSIVE_EXTRA, unless OFFENSIVE_ALLOW lists it. Keys are lower-case and match every casing.
+# possibly_offensive also marks many ordinary words ("kommen", "crianças", "au sein de", "sedere"):
+# OFFENSIVE_ALLOW gives those back. The AOSP lists miss much common profanity and many slurs in every
+# language but English: OFFENSIVE_EXTRA adds them. Both lists are written for Frog.
+OFFENSIVE_ALLOW = {
+    'en': """kw screw screws screwed screwing serials seminal urine urinary urea uric urination urinate urinating
+             urinates urinal urinals urology urologist urologists urological urologic urinalysis ureter ureters
+             ureteral ureteric uremia uremic uridine urobilinogen urokinase uricosuric polyuria dysuria stud studs
+             fetus fetuses fetus's circumcision circumcised circumcisions circumcise morphine codeine diazepam
+             belladonna gossypol phalloidin coprostanol spermidine estriol spermaceti stripping uterus uterine utero
+             uteri uteruses placenta placental placentals placentation placentas menstrual menstruation
+             menstruating menses menarche lactation lactating mammary testes testis gonads gonad gonorrhea
+             syphilitic neurosyphilis venereal std nasty naughty suck sucks sucking hardcore supremacy damned
+             damning dung fanny fanny's dungy mariposa silverback spook spooks shrimping chubs teeny recta
+             flatulence flatulent flatus estrus vasectomy vasectomies fallopian invagination invaginated proctitis
+             gravidarum veneris hymen pubescence intersex intersexual intersexuality asexuals cremaster seminoma
+             spermatogenesis spermatic spermatophore spermatheca spermatogonia seminiferous mammoplasty
+             vaginismus vaginitis transvaginal prostitute's poop poo pee peed condom condoms booty""",
+    'de': """kommen gekommen extrem weißer dreier böse eindringen ausgezogen reif schritt jüdisch farbiger sinnlich
+             schmutzig geblasen after blasen genagelt angekettet geschlechtlich geil lecken rasiert dreckig besoffen
+             stöhnen proxy sandwich latte lutschen mist puff re""",
+    'fr': """sein bande relation séries professionnelle queue amateurs trou exposée poitrine soumise tante marteau
+             black fous hardcore épuisé postérieur jouir tournante maudit poteau pointeur fétiche israélite pédale
+             pipe flic obsédé lèvre coincée rondelle touffe pomper blaireau joui borgne lactation timbré gousse
+             mandrin raton soixante-neuf énervé extase maquereau excitée poireau volage sphincter frisé babouin décolleté
+             uriner blasé fessier étouffement allaitement déshabillé tata coquine boute-en-train vibrateur
+             gémissement judas malpropre pompant malpropres minou polisson infantilisme""",
+    'es': """serie amarillo chino perro caliente polvo escolar huevo trío expuesto flauta conejo bruja maldición paja
+             inútil corridas maduro madura mango mástil pasivo corrida gallina corrido lactancia clímax moro faciales
+             tonto maldito empalme melón carnal despreciable gorila lujuria calvo estúpido ostras rabo impotente
+             desgraciado idiota pilón polvos capullo introducciones capullos fetiche insultado melones escatología
+             esfínter estrangulamiento escote afeitado chupar lamer semental gemidos judas gamberro chulo mariquita
+             apestoso infantilismo nenas afeitadas tapaculos cuchitril lactar sopladura palote""",
+    'it': """cappella legato cinese spagnola ragazze partner polacco esposto seno seni adulto supremo pene sedere ebreo
+             montata labbra padrona amatoriali bambola sporco terrorista silenzioso impotente rimpiazzo sega eccitato
+             spugna bordello marocchino carnale soffocamento lussuria schizzo dannato seriali allattamento finocchio
+             mutande ragazzine dannazione idiota bestiale osceno succhiare ispanico schifo scollatura allattare
+             indecente leccare sfiatatoio gemito carnalità inguine preadolescente infantilismo necrotica
+             penthouse""",
+    'nl': """gemeenschap kruis volwassen hoogtepunt gezicht amateurs gemeen plassen bloot racisme meiden plas jood
+             zuigen stijve minderjarigen spuiten vies geschoren racistisch achterdeur likken smerig handboeien snee
+             strippen krikken serienummers verleidelijk penthouse proxy stout likt schoolmeisje luilak kreunen
+             zinnelijkheid slipje zinnelijk infantilisme seksist""",
+    'pt': """crianças negro peito adulto garotas exposto botão coroas lábios traseiro traseiros anormal proibidas escrava
+             supremacia vacas faciais sujo amadoras maduras sufocar carnal esfíncter colegiais lactação piranha pelada
+             pinto auréola espancar lamber chupeta xixi nojento chupando lactante cofrinho malcriado cocô esguichando
+             infantilismo depilada""",
+}
+OFFENSIVE_EXTRA = {
+    'en': 'retard retarded chinky',
+    'de': """ficken fick fickt gefickt ficker arschloch hure huren hurensohn wichser schlampe nutte nutten schwuchtel mongo
+             kanake kanaken neger negern missgeburt missgeburten arsch scheiß scheiss bastarde""",
+    'fr': """enculer enculés salaud salauds salope salopard saloperie conne connes connards conneries nique niquer
+             couilles couillon putes putains merdes merdeux merdier merdique chier connasse pédé enfoirés bâtarde
+             bâtardes chiennes chattes gouines nègres racailles tapettes emmerdes emmerdeur pisser baise-moi""",
+    'es': """puto putos putas cabrones pendejo pendeja pendejos chingar chingada culero hijoputa mierdas maricones
+             gilipolleces jodida jodidas jodidos joderte jodería follado follados follando zorras perras pollas
+             culonas culones mamadas""",
+    'it': """cazzi cazzate minchia vaffanculo fanculo figa stronza stronzata stronzate puttane fottuta fottuti
+             negretti checche""",
+    'nl': """kut klootzak klootzakken lul hoer hoeren neuken mongool flikker flikkers kutwijf godver verdomde""",
+    'pt': """caralho buceta piroca cacete cacetes otário otários arrombado arrombados arrombadas corno fdp porras
+             merdas vadias vagabundas""",
+}
+
+# Contractions typed without the apostrophe, forced like the AOSP English whitelist ("im" -> "I'm").
+# Most elisions are already found by the error model (an apostrophe left out is cheap); these are the ones
+# a name or another word would win otherwise ("jaime" -> "Jaime", "dovè" -> "dove"). Written for Frog.
+CURATED_CONTRACTIONS = {
+    'fr': {"jaime": "j'aime", 'cest': "c'est", 'jai': "j'ai", 'quil': "qu'il", 'quils': "qu'ils",
+           'cetait': "c'était", 'daccord': "d'accord", 'aujourdhui': "aujourd'hui",
+           'jespere': "j'espère", 'quelquun': "quelqu'un", 'jusqua': "jusqu'à", 'nimporte': "n'importe"},
+    'it': {'dovè': "dov'è", 'comè': "com'è", 'cosè': "cos'è", 'cè': "c'è", 'lho': "l'ho", 'lha': "l'ha",
+           'unaltra': "un'altra"},
+}
+
 CURATED_FREQUENCY = 110
 WHITELIST_SKIP = {'hoes'}  # an insult, not a typo of "how's"
 
@@ -214,7 +305,7 @@ def sha256(path):
     return h.hexdigest()
 
 
-def fetch(url, path, expected=None, base64_body=False):
+def fetch(url, path, expected=None, base64_body=False, hint=''):
     if not os.path.exists(path):
         log('downloading', url)
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -229,14 +320,18 @@ def fetch(url, path, expected=None, base64_body=False):
         os.replace(tmp, path)
     digest = sha256(path)
     if expected and digest != expected:
-        sys.exit('%s: sha256 %s, expected %s' % (path, digest, expected))
+        sys.exit('%s: sha256 %s, expected %s%s' % (path, digest, expected, hint))
     return digest
 
 
 # ---------------------------------------------------------------------------------------------- sources
 
 def read_aosp(path):
-    """Yields (word, f, flags, not_a_word, [whitelist targets]) from a LatinIME .combined list."""
+    """Yields (word, f, flags, not_a_word, [whitelist targets]) from a LatinIME .combined list.
+
+    flags is the ':'-separated AOSP flags field plus a "possibly_offensive" token when the entry carries
+    possibly_offensive=true (most lists mark profanity that way rather than with flags=offensive).
+    """
     entry = None
     with gzip.open(path, 'rt', encoding='utf-8') as f:
         for line in f:
@@ -244,8 +339,10 @@ def read_aosp(path):
                 if entry:
                     yield entry
                 fields = dict(kv.split('=', 1) for kv in line.strip().split(',') if '=' in kv)
-                entry = [fields['word'], int(fields.get('f', '0')), fields.get('flags', ''),
-                         fields.get('not_a_word') == 'true', []]
+                flags = fields.get('flags', '')
+                if fields.get('possibly_offensive') == 'true':
+                    flags += ':possibly_offensive'
+                entry = [fields['word'], int(fields.get('f', '0')), flags, fields.get('not_a_word') == 'true', []]
             elif line.startswith('  shortcut=') and entry:
                 fields = dict(kv.split('=', 1) for kv in line.strip().split(',') if '=' in kv)
                 entry[4].append((fields['shortcut'], fields.get('f', '')))
@@ -294,12 +391,21 @@ def case_class(key, display):
     return 3, display
 
 
-def build_language(lang, conf, cache, n_words, emoji_q, emoji_rank):
+def build_language(lang, conf, cache, n_words, emoji_q, emoji_rank, new_corpus=False):
     sources = {}
 
     # Word list ------------------------------------------------------------------------------------
     words = {}          # display -> [f, offensive]
     whitelist = {}
+    allow = set(OFFENSIVE_ALLOW.get(lang, '').split())
+    blocked = set(OFFENSIVE_EXTRA.get(lang, '').split())
+
+    def offensive(word, flags):
+        key = word.lower()
+        tokens = flags.split(':')
+        if key in blocked or 'offensive' in tokens:
+            return True
+        return 'possibly_offensive' in tokens and key not in allow
     for i, name in enumerate(conf['aosp']):
         file = '%s_wordlist.combined.gz' % name
         path = os.path.join(cache, 'aosp', file)
@@ -315,9 +421,20 @@ def build_language(lang, conf, cache, n_words, emoji_q, emoji_rank):
             f = max(0, f - penalty)
             prev = words.get(word)
             if prev is None:
-                words[word] = [f, 'offensive' in flags]
-            elif i == 0 or prev[0] < f:
-                prev[0] = max(prev[0], f)
+                words[word] = [f, offensive(word, flags)]
+            else:
+                if i == 0 or prev[0] < f:
+                    prev[0] = max(prev[0], f)
+                prev[1] = prev[1] or offensive(word, flags)
+    # Plurals of offensive words ("bitches", "putains") unless allowed: the lists flag only some of them.
+    offensive_keys = {w.lower() for w, (_, off) in words.items() if off}
+    for w, entry in words.items():
+        key = w.lower()
+        if not entry[1] and len(key) >= 4 and key.endswith('s') and key[:-1] in offensive_keys and key not in allow:
+            entry[1] = True
+    for typed, target in CURATED_CONTRACTIONS.get(lang, {}).items():
+        if typed not in words:
+            whitelist.setdefault(typed, (typed, target, True))
     for extra in CURATED_WORDS['*'] + CURATED_WORDS.get(lang, []):
         # Lower-case chat spellings are words of their own ("ok" next to "OK"), never corrected away.
         entry = words.setdefault(extra, [CURATED_FREQUENCY, False])
@@ -326,7 +443,9 @@ def build_language(lang, conf, cache, n_words, emoji_q, emoji_rank):
     # Corpus counts ---------------------------------------------------------------------------------
     file = '%s_sentences.tsv.bz2' % conf['tatoeba']
     path = os.path.join(cache, 'tatoeba', file)
-    sources[file] = fetch(TATOEBA_URL % (conf['tatoeba'], conf['tatoeba']), path)
+    sources[file] = fetch(TATOEBA_URL % (conf['tatoeba'], conf['tatoeba']), path,
+                          None if new_corpus else TATOEBA_SHA256[conf['tatoeba']],
+                          hint=' (Tatoeba replaced its export: restore the cached file or pass --new-corpus)')
     by_key = collections.defaultdict(list)
     for w in words:
         by_key[w.lower()].append(w)
@@ -426,7 +545,8 @@ def build_language(lang, conf, cache, n_words, emoji_q, emoji_rank):
     for i, w in enumerate(entries):
         first_of_key.setdefault(w.lower(), i)
     top_p = max(prob.values())
-    log('  %s: %d words kept, P(top)=%.3f, %d corpus-biased names' % (lang, len(entries), top_p, len(names)))
+    log('  %s: %d words kept (%d offensive), P(top)=%.3f, %d corpus-biased names' %
+        (lang, len(entries), sum(words[w][1] for w in entries), top_p, len(names)))
 
     # Whitelist: forced corrections. Non-words always ("im" -> "I'm", "alot" -> "a lot"); valid words only
     # into a contraction ("ill" -> "I'll"), never into another word ("nave" -> "have"), which the
@@ -653,6 +773,8 @@ def main():
     ap.add_argument('--out', default=os.path.join(here, '..', 'app', 'src', 'main', 'assets', 'dict'))
     ap.add_argument('--langs', default=','.join(LANGS))
     ap.add_argument('--words', type=int, default=100000)
+    ap.add_argument('--new-corpus', action='store_true',
+                    help='accept Tatoeba exports other than the pinned ones (records their hashes)')
     args = ap.parse_args()
 
     emoji_test = os.path.join(args.cache, 'unicode', 'emoji-test.txt')
@@ -668,7 +790,7 @@ def main():
     total = 0
     for lang in args.langs.split(','):
         log('building', lang)
-        data = build_language(lang, LANGS[lang], args.cache, args.words, emoji_q, emoji_rank)
+        data = build_language(lang, LANGS[lang], args.cache, args.words, emoji_q, emoji_rank, args.new_corpus)
         size = write_language(lang, data, os.path.join(args.out, '%s.dict' % lang))
         total += size
         manifest['languages'][lang] = {
