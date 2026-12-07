@@ -329,6 +329,54 @@ class KeyTouchMachineTest {
         assertEquals(ShiftState.OFF, board.shiftState)
     }
 
+    @Test fun doubleTapOutOfCapsLockStaysOff() {
+        board.shiftState = ShiftState.LOCKED
+        tap("SHIFT", 0) // unlocks, released at 60
+        assertEquals(ShiftState.OFF, board.shiftState)
+        down(0, "SHIFT", 60 + 200)
+        assertEquals(ShiftState.OFF, board.shiftState)
+        up(0, "SHIFT", 330)
+        assertEquals(ShiftState.OFF, board.shiftState)
+        tap("a", 500)
+        assertEquals("a", typed.toString())
+        // The ignored tap does not start a new double tap either; a later tap shifts as usual.
+        tap("SHIFT", 600)
+        assertEquals(ShiftState.ON, board.shiftState)
+    }
+
+    @Test fun slowTapAfterUnlockingShifts() {
+        board.shiftState = ShiftState.LOCKED
+        tap("SHIFT", 0) // unlocks, released at 60
+        down(0, "SHIFT", 60 + 301)
+        assertEquals(ShiftState.ON, board.shiftState)
+        up(0, "SHIFT", 440)
+        assertEquals(ShiftState.ON, board.shiftState)
+    }
+
+    @Test fun doubleTapFromOnLocksCaps() {
+        board.shiftState = ShiftState.ON
+        tap("SHIFT", 0) // ON -> OFF, released at 60
+        assertEquals(ShiftState.OFF, board.shiftState)
+        down(0, "SHIFT", 60 + 100)
+        assertEquals(ShiftState.LOCKED, board.shiftState)
+        up(0, "SHIFT", 220)
+        assertEquals(ShiftState.LOCKED, board.shiftState)
+    }
+
+    @Test fun reusedPointerIdDoesNotUndoASettledShift() {
+        // Shift is flushed (released) by a modifier landing, then its id comes back without an UP.
+        tap("SHIFT", 0)
+        assertEquals(ShiftState.ON, board.shiftState)
+        down(0, "SHIFT", 1_000)
+        down(1, "?123", 1_050) // flushes the Shift finger: ON -> OFF
+        val settled = board.shiftState
+        lift(1, 1_100)
+        board.rows = place(letters)
+        down(0, "a", 1_200) // id 0 reused while the machine still tracks the released Shift
+        assertEquals(settled, board.shiftState)
+        assertEquals(1, shiftEvents().count { it == "shift:$settled" })
+    }
+
     @Test fun slowSecondTapDoesNotLock() {
         tap("SHIFT", 0) // released at 60
         down(0, "SHIFT", 60 + 301)
@@ -578,6 +626,28 @@ class KeyTouchMachineTest {
         move(0, x - 60f, y, 420)
         assertFalse(events.any { it.startsWith("swipe:") })
         up(0, "DELETE", 500)
+    }
+
+    @Test fun deleteWhileALetterIsHeldTypesTheLetterFirst() {
+        typed.append("ab")
+        down(0, "c", 0)
+        down(1, "DELETE", 40)
+        assertEquals(listOf("text:c", "delete:0"), events.filter { it.startsWith("text:") || it.startsWith("delete:") })
+        assertEquals("ab", typed.toString())
+        up(0, "c", 80)
+        up(1, "DELETE", 120)
+        assertEquals("ab", typed.toString())
+    }
+
+    @Test fun deleteKeepsAHeldShiftChordLive() {
+        down(0, "SHIFT", 0)
+        down(1, "DELETE", 40)
+        assertEquals(ShiftState.ON, board.shiftState)
+        up(1, "DELETE", 80)
+        tap("a", 100, id = 1)
+        up(0, "SHIFT", 200)
+        assertEquals("A", typed.toString())
+        assertEquals(ShiftState.OFF, board.shiftState)
     }
 
     @Test fun aLetterLandingStopsTheDeleteRepeat() {

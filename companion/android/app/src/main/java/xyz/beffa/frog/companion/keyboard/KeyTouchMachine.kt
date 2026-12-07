@@ -61,10 +61,11 @@ interface TouchOutput<S : Any> {
  * - Rollover: every finger stays live until it lifts. When a finger lifts, older fingers still down
  *   are typed first (LatinIME's releaseAllPointersOlderThan), so two-thumb typing keeps its exact
  *   order and an older finger can still slide to fix its key. A modifier (Shift, ?123, ABC, =\<)
- *   going down types every older finger first.
+ *   going down types every older finger first, and so does Delete, which acts on touch-down.
  * - Shift: shown on touch-down; a tap gives one capital, a second press within 300 ms of the first
- *   tap's release locks caps; held while typing with the other thumb it types capitals and drops on
- *   release; slid onto a letter it types one capital.
+ *   tap's release locks caps (a quick second tap after the tap that unlocks is ignored); held while
+ *   typing with the other thumb it types capitals and drops on release; slid onto a letter it types
+ *   one capital.
  * - ?123: switches on touch-down; held while typing, or slid onto a symbol, it returns to letters.
  * - Long-press (300 ms): the panel opens with the default item under the finger and the selection
  *   follows the finger at once; lifting types the selection.
@@ -140,7 +141,10 @@ class KeyTouchMachine<S : Any>(
     private val active = ArrayList<Pointer<S>>(MAX_POINTERS)
     private val moreKeys = MoreKeysPanel()
     private var moreKeysOwner: Pointer<S>? = null
+    /** The last Shift release was a plain tap that may start a double tap to caps lock. */
     private var hasShiftTap = false
+    /** The last Shift release was a plain tap that left caps lock; a quick second tap is ignored. */
+    private var hasShiftUnlockTap = false
     private var shiftTapUpAt = 0L
     private var trackpadActive = false
 
@@ -151,7 +155,8 @@ class KeyTouchMachine<S : Any>(
 
     fun down(id: Int, x: Float, y: Float, time: Long) {
         find(id)?.let { stale ->
-            abandon(stale)
+            // Same guard as cancel(): a pointer that already acted (or was ignored) must not be undone.
+            if (!stale.ignored && !stale.released) abandon(stale)
             free(stale)
         }
         if (active.size >= MAX_POINTERS) return
@@ -164,12 +169,13 @@ class KeyTouchMachine<S : Any>(
             return
         }
         val type = board.keyOf(slot).type
-        if (isModifier(type)) {
-            releaseAll(except = null, time = time)
-        } else {
-            for (i in 0 until active.size) settleForNewKey(active[i])
+        when {
+            isModifier(type) -> releaseAll(except = null, time = time)
+            // Delete acts on touch-down, so older fingers are typed first to keep the exact order.
+            type == KeyType.DELETE -> flushBeforeDownAction(time)
+            else -> for (i in 0 until active.size) settleForNewKey(active[i])
         }
-        if (type != KeyType.SHIFT) hasShiftTap = false
+        if (type != KeyType.SHIFT) clearShiftTap()
         active.add(p)
         out.press(slot, true)
         out.keyDownFeedback(feedbackOf(type))
@@ -228,7 +234,7 @@ class KeyTouchMachine<S : Any>(
             if (!p.ignored && !p.released) abandon(p)
         }
         while (active.isNotEmpty()) free(active[active.lastIndex])
-        hasShiftTap = false
+        clearShiftTap()
         moreKeysOwner = null
     }
 
@@ -422,13 +428,22 @@ class KeyTouchMachine<S : Any>(
         val current = board.shiftState
         p.shiftBefore = current
         val elapsed = time - shiftTapUpAt
-        if (hasShiftTap && elapsed >= 0 && elapsed < TouchConfig.DOUBLE_TAP_SHIFT_MS) {
-            hasShiftTap = false
+        val inDoubleTap = elapsed >= 0 && elapsed < TouchConfig.DOUBLE_TAP_SHIFT_MS
+        if (inDoubleTap && hasShiftTap) {
+            clearShiftTap()
             p.shiftPress = SHIFT_DOUBLE_TAP
             out.shift(ShiftState.LOCKED, held = true)
             return
         }
-        hasShiftTap = false
+        if (inDoubleTap && hasShiftUnlockTap) {
+            // The second tap of a double tap that left caps lock: ignore it, as LatinIME does, so
+            // double-tapping out of caps lock does not lock again.
+            clearShiftTap()
+            p.shiftPress = SHIFT_IGNORED
+            out.shift(current, held = true)
+            return
+        }
+        clearShiftTap()
         p.shiftPress = when (current) {
             ShiftState.OFF -> SHIFT_FROM_OFF
             ShiftState.ON -> SHIFT_FROM_ON
@@ -443,27 +458,48 @@ class KeyTouchMachine<S : Any>(
             SHIFT_DOUBLE_TAP -> ShiftState.LOCKED
             SHIFT_FROM_LOCKED -> if (chorded) ShiftState.LOCKED else ShiftState.OFF
             SHIFT_FROM_OFF -> if (chorded) ShiftState.OFF else ShiftState.ON
+            SHIFT_IGNORED -> p.shiftBefore
             else -> ShiftState.OFF
         }
-        // Only a plain tap can be the first half of a double tap; a chord or slide never locks.
-        hasShiftTap = !chorded && p.shiftPress != SHIFT_DOUBLE_TAP
+        // Only a plain tap from the unlocked states can start a double tap that locks; a chord or a
+        // slide never does. A plain tap that unlocks starts a window in which Shift is ignored.
+        val plain = !chorded
+        hasShiftTap = plain && (p.shiftPress == SHIFT_FROM_OFF || p.shiftPress == SHIFT_FROM_ON)
+        hasShiftUnlockTap = plain && p.shiftPress == SHIFT_FROM_LOCKED
         shiftTapUpAt = time
         out.shift(state, held = false)
     }
 
     private fun cancelShift(p: Pointer<S>) {
-        hasShiftTap = false
+        clearShiftTap()
         if (p.chordTyped) {
             releaseShift(p, 0L, slidOntoKey = true)
-            hasShiftTap = false
+            clearShiftTap()
         } else {
             out.shift(p.shiftBefore, held = false)
         }
     }
 
+    private fun clearShiftTap() {
+        hasShiftTap = false
+        hasShiftUnlockTap = false
+    }
+
     // endregion
 
     // region rollover
+
+    /**
+     * A key that acts on touch-down (Delete) went down: older fingers are typed now, before it acts,
+     * so text keeps the order the fingers landed in. Held modifiers and drags stay live.
+     */
+    private fun flushBeforeDownAction(time: Long) {
+        for (i in 0 until active.size) {
+            val o = active[i]
+            if (o.ignored || o.released) continue
+            if (isHeldModifier(o) || inGesture(o)) settleForNewKey(o) else release(o, time)
+        }
+    }
 
     /** A non-modifier key went down: older fingers stay live, but stop long-pressing and repeating. */
     private fun settleForNewKey(o: Pointer<S>) {
@@ -613,6 +649,7 @@ class KeyTouchMachine<S : Any>(
         private const val SHIFT_FROM_ON = 1
         private const val SHIFT_FROM_LOCKED = 2
         private const val SHIFT_DOUBLE_TAP = 3
+        private const val SHIFT_IGNORED = 4
 
         fun isModifier(type: KeyType): Boolean = when (type) {
             KeyType.SHIFT, KeyType.TO_SYMBOLS, KeyType.TO_LETTERS, KeyType.TO_MORE_SYMBOLS, KeyType.TO_NUMBERS -> true
