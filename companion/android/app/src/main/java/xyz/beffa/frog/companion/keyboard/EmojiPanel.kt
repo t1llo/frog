@@ -599,7 +599,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
             val py = cy - scroll.scrollY + scroll.top
             cellRect.set(px - cellW / 2f, py - rowH / 2f, px + cellW / 2f, py + rowH / 2f)
             val shown = sections[pressedSection].items[pressedIndex]
-            popup.show(cell, shown, cellRect)
+            popup.show(cell, shown, cellRect, downX + scroll.left, downY - scroll.scrollY + scroll.top)
             haptic(HapticFeedbackConstants.LONG_PRESS)
         }
 
@@ -704,7 +704,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         private var rects: Array<RectF> = emptyArray()
         private var hover = -1
         private var current = -1
-        private var slid = false
+        private val gesture = VariantPopupGesture(ViewConfiguration.get(context).scaledTouchSlop.toFloat())
         private val card = RectF()
         private val maxCell = dp(44f)
         private var cellSize = maxCell
@@ -722,7 +722,8 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         }
         private var downInside = -1
 
-        fun show(cell: EmojiCatalog.Cell, shown: String, anchor: RectF) {
+        /** Opens over [anchor] for the finger at ([fingerX], [fingerY]) that long-pressed it. */
+        fun show(cell: EmojiCatalog.Cell, shown: String, anchor: RectF, fingerX: Float, fingerY: Float) {
             this.cell = cell
             val rows = VariantLayout.rows(cell.variants)
             val cols = rows.maxOf { it.size }
@@ -733,8 +734,9 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
             val h = rows.size * cellSize + pad * 2
             var left = anchor.centerX() - w / 2f
             left = left.coerceIn(dp(4f), max(dp(4f), width - w - dp(4f)))
-            var top = anchor.top - h - dp(4f)
-            if (top < dp(4f)) top = (anchor.bottom + dp(4f)).coerceAtMost(height - h - dp(4f)).coerceAtLeast(dp(4f))
+            // A card too tall for either side of the emoji may cover it; the slide threshold in
+            // [gesture] keeps that from picking the variant under the still finger.
+            val top = VariantPopupGesture.top(anchor.top, anchor.bottom, h, height.toFloat(), dp(4f), dp(4f))
             card.set(left, top, left + w, top + h)
             val list = ArrayList<String>()
             val rectList = ArrayList<RectF>()
@@ -752,7 +754,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
             rects = rectList.toTypedArray()
             current = items.indexOf(shown)
             hover = -1
-            slid = false
+            gesture.start(fingerX, fingerY)
             isShowing = true
             invalidate()
         }
@@ -782,10 +784,10 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
 
         /** Finger still down from the long-press. */
         fun track(x: Float, y: Float) {
+            if (!gesture.move(x, y)) return
             val i = indexAt(x, y)
             if (i != hover) {
                 hover = i
-                slid = true
                 invalidate()
             }
         }
@@ -793,7 +795,11 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         /** Finger lifted from the long-press: pick what it is on, or stay open for a tap. */
         fun release(x: Float, y: Float) {
             val i = indexAt(x, y)
-            if (slid && i >= 0) pick(i) else if (slid) dismiss() else { hover = -1; invalidate() }
+            when (gesture.release(x, y, i)) {
+                VariantPopupGesture.Release.PICK -> pick(i)
+                VariantPopupGesture.Release.DISMISS -> dismiss()
+                VariantPopupGesture.Release.STAY_OPEN -> { hover = -1; invalidate() }
+            }
         }
 
         private fun pick(i: Int) {
