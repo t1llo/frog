@@ -26,7 +26,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import xyz.beffa.frog.companion.CompanionApp
 import xyz.beffa.frog.companion.data.Direction
 import xyz.beffa.frog.companion.data.HistoryItem
@@ -34,7 +33,6 @@ import xyz.beffa.frog.companion.protocol.ClipKind
 import xyz.beffa.frog.companion.service.CompanionStatus
 import xyz.beffa.frog.companion.service.Link
 import xyz.beffa.frog.companion.ui.MainActivity
-import java.util.Locale
 
 /**
  * Frog Keyboard: a Gboard-grade keyboard that is also Frog's clipboard bridge. While it is the
@@ -52,13 +50,10 @@ class FrogKeyboardService :
 
     private lateinit var theme: KeyboardTheme
     private lateinit var prefs: KeyboardPrefs
-    private lateinit var learned: LearnedWords
+    private lateinit var suggestionEngine: SuggestionEngine
     private lateinit var localClips: LocalClipStore
     private lateinit var sync: ClipSync
     private var audioManager: AudioManager? = null
-    private var predictor: WordPredictor? = null
-    private var speller: Speller? = null
-    private var spellerLocale: Locale? = null
     private var keyLayout: KeyLayout = KeyLayout.QWERTY
     private var suggestionLanguages: List<SuggestionLanguage> = listOf(SuggestionLanguage.EN)
     private val primaryLanguage: SuggestionLanguage get() = suggestionLanguages.firstOrNull() ?: SuggestionLanguage.EN
@@ -85,7 +80,8 @@ class FrogKeyboardService :
     private var multiLine = false
     private var enterAction = EditorInfo.IME_ACTION_NONE
     private val composing = StringBuilder()
-    private var lastCommittedWord: String? = null
+    /** The word just committed with its context; while set, the strip predicts the next word. */
+    private var lastCommittedWord: TypingContext? = null
     private var selStart = 0
     private var selEnd = 0
     private var lastSpaceAt = 0L
@@ -100,12 +96,20 @@ class FrogKeyboardService :
     private var pendingRecomposeAfterDelete = false
     private var correction: Correction? = null
     private var doubleSpaceUndo = false
-    private val checks = object : LinkedHashMap<String, TextRules.Check>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TextRules.Check>?) = size > 300
-    }
-    private var learnedDirty = 0
+    /** The words before the word being typed; null until read for the current word. */
+    private var composingContext: TypingContext? = null
+    /** The word being typed is glued to the text before it ("me@gmail"): no autocorrection. */
+    private var composingGlued = false
+    /** The word being typed was taken up again after it was committed: no autocorrection (as LatinIME). */
+    private var composingResumed = false
+    /** Typed words whose autocorrection the person undid in this session. */
+    private val rejectedCorrections = HashSet<String>()
+    /** The app asked for no personalised learning (incognito tabs). */
+    private var noLearning = false
+    /** The question the strip waits for; answers to older ones are dropped. */
+    private var stripQuery: SuggestionEngine.Query? = null
 
-    private data class Correction(val typed: String, val corrected: String, val separator: String)
+    private data class Correction(val typed: String, val corrected: String, val separator: String, val context: TypingContext)
 
     // Clip state -----------------------------------------------------------------------------------
     private var status = CompanionStatus(false, null, Link.OFFLINE)
@@ -118,16 +122,15 @@ class FrogKeyboardService :
         super.onCreate()
         prefs = KeyboardPrefs(this)
         theme = buildTheme()
-        learned = LearnedWords.decode(prefs.learnedWords)
+        suggestionEngine = SuggestionEngine(
+            openLexicon = { language -> runCatching { assets.open("dict/$language.dict").use(Lexicon::read) }.getOrNull() },
+            store = PrefsHistoryStore(prefs),
+            deliver = mainExecutor,
+        )
         localClips = LocalClipStore(this)
         audioManager = getSystemService(AudioManager::class.java)
         sync = ClipSync(this) { copy -> onLocalCopy(copy) }
         sync.start()
-
-        scope.launch {
-            predictor = withContext(Dispatchers.IO) { WordPredictor.loadFromAssets(this@FrogKeyboardService) }
-            refreshStrip()
-        }
 
         val controller = CompanionApp.controller(this)
         controller.start()
@@ -150,8 +153,7 @@ class FrogKeyboardService :
 
     override fun onDestroy() {
         sync.stop()
-        speller?.close()
-        saveLearned(force = true)
+        suggestionEngine.close()
         scope.cancel()
         super.onDestroy()
     }
@@ -339,7 +341,7 @@ class FrogKeyboardService :
 
         keyLayout = prefs.keyLayout
         suggestionLanguages = prefs.suggestionLanguages
-        syncSpeller(primaryLanguage.locale)
+        startSuggestions(info)
 
         val enterLook = when {
             multiLine && enterAction in listOf(EditorInfo.IME_ACTION_NONE, EditorInfo.IME_ACTION_UNSPECIFIED) -> EnterLook.NEWLINE
@@ -384,7 +386,7 @@ class FrogKeyboardService :
         composing.clear()
         lastCommittedWord = null
         shiftHeld = false
-        saveLearned(force = true)
+        suggestionEngine.flush()
         super.onFinishInputView(finishingInput)
     }
 
@@ -452,11 +454,10 @@ class FrogKeyboardService :
         doubleSpaceUndo = false
         val isWord = text.length == 1 && TextRules.isWordChar(text[0]) && field != FieldKind.NUMBER && field != FieldKind.PHONE
         if (isWord && !suggestionsOff && field != FieldKind.PASSWORD) {
-            if (composing.isEmpty()) autoSpace = false
+            if (composing.isEmpty()) startWord()
             lastCommittedWord = null
             composing.append(text)
             ic.setComposingText(composing, 1)
-            askSpeller()
         } else {
             ic.beginBatchEdit()
             if (autoSpace && TextRules.attachesToWord(text) && ic.getTextBeforeCursor(1, 0)?.toString() == " ") {
@@ -499,10 +500,9 @@ class FrogKeyboardService :
                 ic.deleteSurroundingText(1, 0)
                 ic.commitText(". ", 1)
                 doubleSpaceUndo = true
-                lastCommittedWord = null
+                lastCommittedWord = TypingContext.START
             } else {
-                val w = TextRules.wordBefore(before)
-                lastCommittedWord = w.ifEmpty { null }
+                lastCommittedWord = TextRules.typingContext("$before ")
                 ic.commitText(" ", 1)
             }
         }
@@ -535,12 +535,10 @@ class FrogKeyboardService :
         }
         val final = fix ?: typed
         ic.commitText(final + separator, 1)
-        lastCommittedWord = if (separator == " ") final else null
-        if (fix != null) {
-            correction = Correction(typed, fix, separator)
-        } else {
-            learn(typed)
-        }
+        val context = composingContext ?: TypingContext.NONE
+        lastCommittedWord = if (separator == " ") TypingContext(final, context.previous) else null
+        if (fix != null) correction = Correction(typed, fix, separator, context)
+        learn(final, context)
     }
 
     override fun onDelete(repeat: Int) {
@@ -572,7 +570,8 @@ class FrogKeyboardService :
         }
         doubleSpaceUndo = false
 
-        // Delete right after an autocorrection brings back what you typed, and remembers it.
+        // Delete right after an autocorrection brings back what you typed (with its space, like Gboard),
+        // counts it once and leaves that word alone for the rest of the session.
         val undo = correction
         correction = null
         if (repeat == 0 && undo != null) {
@@ -581,10 +580,13 @@ class FrogKeyboardService :
             if (before == expected) {
                 ic.beginBatchEdit()
                 ic.deleteSurroundingText(expected.length, 0)
-                composing.clear().append(undo.typed)
-                ic.setComposingText(composing, 1)
+                ic.commitText(undo.typed + undo.separator, 1)
                 ic.endBatchEdit()
-                repeat(2) { learn(undo.typed) }
+                rejectedCorrections.add(UserHistory.keyOf(undo.typed))
+                if (learning()) {
+                    suggestionEngine.unlearn(undo.corrected, undo.context)
+                    learn(undo.typed, undo.context)
+                }
                 refreshStrip()
                 return
             }
@@ -598,7 +600,7 @@ class FrogKeyboardService :
                 composing.delete(cut, end)
             }
             ic.setComposingText(composing, 1)
-            if (composing.isEmpty()) updateAutoShift() else askSpeller()
+            if (composing.isEmpty()) updateAutoShift()
             refreshStrip()
             return
         }
@@ -693,7 +695,8 @@ class FrogKeyboardService :
         if (word.isEmpty() || word.length > 40) return
         if (ic.setComposingRegion(selStart - word.length, selStart)) {
             composing.append(word)
-            askSpeller()
+            composingContext = null
+            composingResumed = true
             refreshStrip()
         }
     }
@@ -786,7 +789,7 @@ class FrogKeyboardService :
         val rotated = suggestionLanguages.drop(1) + suggestionLanguages.first()
         suggestionLanguages = rotated
         prefs.suggestionLanguages = rotated
-        syncSpeller(primaryLanguage.locale)
+        syncLexicons()
         keys?.apply {
             locale = primaryLanguage.locale
             spaceLabel = SuggestionLanguage.spaceLabel(suggestionLanguages)
@@ -797,13 +800,10 @@ class FrogKeyboardService :
         refreshStrip()
     }
 
-    private fun syncSpeller(locale: Locale) {
+    /** Loads the active languages' dictionaries ahead of the first keystroke. */
+    private fun syncLexicons() {
         if (suggestionsOff) return
-        if (speller != null && spellerLocale == locale) return
-        speller?.close()
-        speller = Speller(this, locale) { onCheck(it) }
-        spellerLocale = locale
-        checks.clear()
+        suggestionEngine.prepare(suggestionLanguages.map { it.id }, keyLayout)
     }
 
     override fun onCursor(delta: Int) {
@@ -851,47 +851,88 @@ class FrogKeyboardService :
 
     // region suggestions
 
-    private fun askSpeller() {
-        val word = composing.toString()
-        if (word.length >= 2 && !checks.containsKey(word)) speller?.check(word)
+    /** Resets what the suggestions know about the field that just got focus. */
+    private fun startSuggestions(info: EditorInfo) {
+        composingContext = null
+        composingGlued = false
+        composingResumed = false
+        rejectedCorrections.clear()
+        noLearning = info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0
+        syncLexicons()
     }
 
-    private fun onCheck(check: TextRules.Check) {
-        checks[check.word] = check
-        if (composing.toString() == check.word) refreshStrip()
+    /** A new word starts: it follows the word just committed, when the keyboard knows it. */
+    private fun startWord() {
+        autoSpace = false
+        composingContext = lastCommittedWord
+        composingGlued = false
+        composingResumed = false
     }
 
-    private fun computeAutoCorrection(typed: String): String? {
-        val pred = predictor
-        val check = checks[typed]
-        val locale = primaryLanguage.locale
-        if (pred != null) {
-            return pred.suggest(
-                typed = typed,
-                languages = suggestionLanguages.map { it.id },
-                locale = locale,
-                learnedCount = learned.count(typed),
-                learnedCompletions = learned.completions(typed),
-                spellerCheck = check,
-            ).autoCorrection
+    /** The question to ask about [typed] (empty: the next word), or null when the strip shows no words. */
+    private fun suggestionQuery(typed: String): SuggestionEngine.Query? {
+        if (suggestionsOff) return null
+        val context = if (typed.isEmpty()) lastCommittedWord ?: return null else composingContext ?: readComposingContext(typed)
+        val autoCorrect = typed.isNotEmpty() && prefs.autocorrect && !composingGlued && !composingResumed &&
+            UserHistory.keyOf(typed) !in rejectedCorrections
+        return SuggestionEngine.Query(typed, context, suggestionLanguages.map { it.id }, keyLayout, autoCorrect)
+    }
+
+    /** Reads the words before [typed] once per word, and whether [typed] is glued to them ("me@gmail"). */
+    private fun readComposingContext(typed: String): TypingContext {
+        val before = currentInputConnection?.getTextBeforeCursor(CONTEXT_CHARS, 0)
+        val context = if (before == null) {
+            composingGlued = false
+            TypingContext.NONE
+        } else {
+            val head = if (before.endsWith(typed)) before.subSequence(0, before.length - typed.length) else before
+            composingGlued = TextRules.inhibitsAutocorrect(head)
+            TextRules.typingContext(head)
         }
-        return TextRules.autocorrection(typed, check, learned.count(typed), locale)
+        composingContext = context
+        return context
+    }
+
+    private fun showAnswer(answer: SuggestionEngine.Answer) {
+        val slots = if (answer.query.typed.isEmpty()) {
+            TextRules.arrangePredictions(answer.predictions.map(::caseForShift))
+        } else {
+            val result = answer.result
+            TextRules.arrangeStrip(result.typed, result.suggestions, result.autoCorrection, result.emoji)
+        }
+        showSlots(slots)
+    }
+
+    private fun showSlots(slots: TextRules.StripSlots) {
+        val s = strip ?: return
+        s.suggestions = slots.words
+        s.autoIndex = slots.autoIndex
+    }
+
+    /** Predictions follow Shift like Gboard's: "The" with Shift on, "THE" with caps lock. */
+    private fun caseForShift(word: String): String = when (keys?.shift) {
+        ShiftState.ON -> word.replaceFirstChar { it.titlecase(primaryLanguage.locale) }
+        ShiftState.LOCKED -> word.uppercase(primaryLanguage.locale)
+        else -> word
+    }
+
+    /** What Space commits instead of [typed]: the strip's answer, or one computed now within a few ms. */
+    private fun computeAutoCorrection(typed: String): String? {
+        val query = suggestionQuery(typed)?.takeIf { it.autoCorrect } ?: return null
+        return suggestionEngine.await(query)?.result?.autoCorrection
     }
 
     override fun onPick(index: Int, word: String) {
         val ic = currentInputConnection ?: return
-        val wasComposing = composing.isNotEmpty()
         val typed = composing.toString()
+        val context = (if (typed.isNotEmpty()) composingContext else lastCommittedWord) ?: TypingContext.NONE
         composing.clear()
         ic.beginBatchEdit()
         ic.commitText("$word ", 1)
         ic.endBatchEdit()
-        if (wasComposing && index == 0) {
-            repeat(2) { learn(typed) }
-        } else {
-            learn(word)
-        }
-        lastCommittedWord = word
+        // Tapping the word as typed keeps it: autocorrect leaves it alone from now on.
+        learn(word, context, if (typed.isNotEmpty() && word == typed) UserHistory.EXPLICIT else 1)
+        lastCommittedWord = TypingContext(word, context.previous)
         correction = null
         doubleSpaceUndo = false
         autoSpace = true
@@ -901,19 +942,11 @@ class FrogKeyboardService :
         refreshStrip()
     }
 
-    private fun learn(word: String) {
-        if (suggestionsOff) return
-        learned.learn(word)
-        saveLearned()
-    }
+    /** False in fields that must leave no trace: passwords, no-suggestion and incognito fields. */
+    private fun learning(): Boolean = !suggestionsOff && !noLearning
 
-    private fun saveLearned(force: Boolean = false) {
-        if (!::learned.isInitialized) return
-        learnedDirty++
-        if (force || learnedDirty >= 20) {
-            prefs.learnedWords = learned.encode()
-            learnedDirty = 0
-        }
+    private fun learn(word: String, context: TypingContext, weight: Int = 1) {
+        if (learning()) suggestionEngine.learn(word, context, weight)
     }
 
     // endregion
@@ -926,39 +959,14 @@ class FrogKeyboardService :
         s.chip = r?.let { Strip.Chip(it.text, it.caption) }
 
         val typed = composing.toString()
-        val langIds = suggestionLanguages.map { it.id }
-        val locale = primaryLanguage.locale
-
-        if (typed.isNotEmpty() && !suggestionsOff) {
-            val check = checks[typed]
-            val pred = predictor
-            if (pred != null) {
-                val res = pred.suggest(
-                    typed = typed,
-                    languages = langIds,
-                    locale = locale,
-                    learnedCount = learned.count(typed),
-                    learnedCompletions = learned.completions(typed),
-                    spellerCheck = check,
-                )
-                val auto = if (prefs.autocorrect) res.autoCorrection else null
-                val middle = auto ?: res.suggestions.getOrElse(0) { "" }
-                val right = res.suggestions.firstOrNull { it != middle }.orEmpty()
-                s.suggestions = listOf(typed, middle, right)
-                s.autoIndex = if (auto != null && middle == auto) 1 else -1
-            } else {
-                val list = TextRules.stripSuggestions(typed, check, learned.completions(typed), locale)
-                s.suggestions = list
-                val auto = if (prefs.autocorrect) TextRules.autocorrection(typed, check, learned.count(typed), locale) else null
-                s.autoIndex = if (auto != null) list.indexOf(auto).takeIf { it > 0 } ?: -1 else -1
-            }
-        } else if (typed.isEmpty() && r == null && !suggestionsOff && !lastCommittedWord.isNullOrEmpty()) {
-            val next = predictor?.nextWords(lastCommittedWord!!, langIds).orEmpty()
-            s.suggestions = if (next.isNotEmpty()) List(3) { next.getOrElse(it) { "" } } else emptyList()
-            s.autoIndex = -1
+        if (typed.isEmpty()) composingContext = null
+        val query = if (typed.isNotEmpty() || r == null) suggestionQuery(typed) else null
+        stripQuery = query
+        if (query == null) {
+            showSlots(TextRules.StripSlots.EMPTY)
         } else {
-            s.suggestions = emptyList()
-            s.autoIndex = -1
+            val ready = suggestionEngine.latest(query)
+            if (ready != null) showAnswer(ready) else suggestionEngine.request(query) { if (it.query == stripQuery) showAnswer(it) }
         }
 
         s.linkTone = when {
@@ -1097,7 +1105,7 @@ class FrogKeyboardService :
         }
         suggestionLanguages = next
         prefs.suggestionLanguages = next
-        syncSpeller(primaryLanguage.locale)
+        syncLexicons()
         keys?.apply {
             locale = primaryLanguage.locale
             spaceLabel = SuggestionLanguage.spaceLabel(suggestionLanguages)
@@ -1316,5 +1324,7 @@ class FrogKeyboardService :
         const val DOUBLE_SPACE_MS = 1_200L
         const val WORD_DELETE_AFTER = 14
         const val CHIP_MS = 3 * 60_000L
+        /** Text read before a new word for its context; enough for two words. */
+        const val CONTEXT_CHARS = 64
     }
 }

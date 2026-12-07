@@ -12,14 +12,14 @@ Frog Companion is the Android side of Frog's **Phone** feature. It keeps one And
 Android 10+ lets only the app on screen and the keyboard in use read the clipboard. So Frog Companion includes a full keyboard, and while it is the keyboard in use it sees every copy, in every app, and sends it to the Mac. Nothing flashes on screen and no accessibility access is needed.
 
 - Typing: English (QWERTY), German (QWERTZ, Swiss German, and QWERTZ with dedicated ä/ö/ü keys), French (AZERTY), Spanish (with ñ), Italian, Portuguese, and Dutch layouts; digits and accents on long-press, two symbol pages, number pad for number and phone fields, `@` and `/` keys in email and URL fields, an Enter key that follows the field (Search, Send, Next, Done), two-thumb rollover, slide on the space bar to move the cursor, swipe left or hold delete to delete words, double-tap Shift for caps lock, optional number row. Tap the globe key to switch between enabled languages (Settings → Frog Keyboard → Languages).
-- Suggestions and auto-correction come from Android's spell checker (the active keyboard language) plus words you type often, which stay on the phone. Delete right after an auto-correction to undo it; tap the word you typed in the strip to keep it from then on.
+- Suggestions, auto-correction and next-word predictions work offline from bundled dictionaries (about 100,000 words per language, with word pairs and triples) plus the words and word pairs you type, which stay on the phone. Delete right after an auto-correction to undo it; tap the word you typed to keep it from then on. Nothing is learned in password fields or incognito tabs.
 - Clipboard history: the strip shows the newest clip, from the Mac or copied here, for a few minutes (one tap pastes it). The clipboard button opens a two-column clipboard history with pinned clips, recent clips from both the phone and your paired Mac, one-tap pin/unpin, delete, and clear recent — working on-device even when unpaired.
 - Password managers (Bitwarden, 1Password, Google Password Manager) show their logins as chips in the strip on Android 11+, as on Gboard. The chips are drawn by the password manager, so the keyboard never sees the passwords.
 - The emoji key opens recents and categories. Emoji are drawn by the phone's own emoji font, as they are in the app you type into; Apple's emoji artwork is Apple's and can't ship in an Android app.
 - Clips an app marks sensitive (password managers) stay on the phone, except short numeric one-time codes.
 - Long-press the space bar to switch keyboards. Settings → Frog Keyboard has its switches.
 
-Turn it on from the card in the app: **Turn on Frog Keyboard** (Android's keyboard list), then **Switch to Frog Keyboard**. Not there yet: swipe typing, voice typing, emoji search and skin tones, and next-word prediction.
+Turn it on from the card in the app: **Turn on Frog Keyboard** (Android's keyboard list), then **Switch to Frog Keyboard**. Not there yet: swipe typing, voice typing, emoji search and skin tones.
 
 Once paired, the app reconnects on its own: it tries the Mac's last addresses, then Bonjour, then Bluetooth LE, retries at most every 15 seconds, and connects within moments when Wi-Fi comes back or the Mac's Bonjour service appears.
 

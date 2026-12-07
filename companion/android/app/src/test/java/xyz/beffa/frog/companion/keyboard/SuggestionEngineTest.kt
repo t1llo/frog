@@ -1,0 +1,123 @@
+package xyz.beffa.frog.companion.keyboard
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+class SuggestionEngineTest {
+    private class MemoryStore : SuggestionEngine.HistoryStore {
+        var saved: UserHistory? = null
+        var saves = 0
+        override fun load() = UserHistory()
+        override fun save(history: UserHistory) {
+            saved = history
+            saves++
+        }
+    }
+
+    private val direct = Executor { it.run() }
+    private val opened = ArrayList<String>()
+    private val worker: ExecutorService = Executors.newSingleThreadExecutor()
+
+    private fun engine(store: MemoryStore = MemoryStore()) = SuggestionEngine(
+        openLexicon = { lang ->
+            synchronized(opened) { opened.add(lang) }
+            runCatching { Dictionaries.lexicon(lang) }.getOrNull()
+        },
+        store = store,
+        deliver = direct,
+        worker = worker,
+    )
+
+    /** Closes [e] and waits for its queued work, such as the last save. */
+    private fun finish(e: SuggestionEngine) {
+        e.close()
+        assertTrue(worker.awaitTermination(5, TimeUnit.SECONDS))
+    }
+
+    private fun query(typed: String, context: TypingContext = TypingContext.NONE, languages: List<String> = listOf("en")) =
+        SuggestionEngine.Query(typed, context, languages, KeyLayout.QWERTY, autoCorrect = true)
+
+    @Test fun answersOnTheWorkerAndCachesTheAnswer() {
+        val e = engine()
+        val done = CountDownLatch(1)
+        var answer: SuggestionEngine.Answer? = null
+        val q = query("teh")
+        e.request(q) {
+            answer = it
+            done.countDown()
+        }
+        assertTrue(done.await(5, TimeUnit.SECONDS))
+        assertEquals("the", answer!!.result.autoCorrection)
+        assertTrue(e.latest(q) === answer)
+        assertNull(e.latest(query("tehh")))
+        finish(e)
+    }
+
+    @Test fun awaitComputesWhatTheStripHasNotAskedFor() {
+        val e = engine()
+        e.prepare(listOf("en"), KeyLayout.QWERTY)
+        val a = e.await(query("recieve"), timeoutMs = 5_000)
+        assertEquals("receive", a?.result?.autoCorrection)
+        val next = e.await(query("", TypingContext("are", "how")), timeoutMs = 5_000)
+        assertTrue(next!!.predictions.contains("you"))
+        finish(e)
+    }
+
+    @Test fun theNewestRequestWins() {
+        val e = engine()
+        e.prepare(listOf("en"), KeyLayout.QWERTY)
+        e.await(query("warm"), timeoutMs = 5_000)
+        val delivered = ArrayList<String>()
+        val done = CountDownLatch(1)
+        val gate = CountDownLatch(1)
+        // Hold the worker so the requests pile up behind it.
+        worker.execute { gate.await(5, TimeUnit.SECONDS) }
+        for (typed in listOf("h", "he", "hel", "hell")) e.request(query(typed)) { synchronized(delivered) { delivered.add(it.query.typed) } }
+        e.request(query("hello")) {
+            synchronized(delivered) { delivered.add(it.query.typed) }
+            done.countDown()
+        }
+        gate.countDown()
+        assertTrue(done.await(5, TimeUnit.SECONDS))
+        assertEquals(listOf("hello"), delivered)
+        finish(e)
+    }
+
+    @Test fun learningInvalidatesAnswersAndIsSaved() {
+        val store = MemoryStore()
+        val e = engine(store)
+        val q = query("tillo")
+        val before = e.await(q, timeoutMs = 5_000)
+        assertEquals("till", before!!.result.autoCorrection)
+        e.learn("Tillo", TypingContext.NONE, UserHistory.EXPLICIT)
+        assertNull(e.latest(q))
+        val after = e.await(q, timeoutMs = 5_000)
+        assertEquals("Tillo", after!!.result.autoCorrection)
+        e.block("hello")
+        e.await(query("x"), timeoutMs = 5_000) // runs after the block
+        assertEquals(1, store.saves)
+        finish(e)
+        assertTrue(store.saved!!.isBlocked("hello"))
+        assertEquals(UserHistory.EXPLICIT, store.saved!!.count("tillo"))
+    }
+
+    @Test fun loadsOnlyTheActiveLanguagesOnce() {
+        val e = engine()
+        e.await(query("hallo", languages = listOf("de", "en")), timeoutMs = 5_000)
+        e.await(query("hallo!", languages = listOf("de", "en")), timeoutMs = 5_000)
+        e.await(query("the", languages = listOf("en")), timeoutMs = 5_000)
+        synchronized(opened) { assertEquals(listOf("de", "en"), opened) }
+        // A language without a dictionary is skipped, not fatal.
+        val none = e.await(query("abc", languages = listOf("xx")), timeoutMs = 5_000)
+        assertFalse(none!!.result.typedIsValid)
+        finish(e)
+    }
+}
