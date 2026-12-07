@@ -38,6 +38,13 @@ class KeyboardPrefs(context: Context) {
     var sound: Boolean
         get() = prefs.getBoolean("sound", false)
         set(v) = prefs.edit().putBoolean("sound", v).apply()
+    /** Glide typing: trace words without lifting the finger. On by default, like Gboard. */
+    var glideTyping: Boolean
+        get() = prefs.getBoolean("glide_typing", true)
+        set(v) = prefs.edit().putBoolean("glide_typing", v).apply()
+    var glideTrail: Boolean
+        get() = prefs.getBoolean("glide_trail", true)
+        set(v) = prefs.edit().putBoolean("glide_trail", v).apply()
 
     /** Most recent first (legacy). */
     var recentEmoji: List<String>

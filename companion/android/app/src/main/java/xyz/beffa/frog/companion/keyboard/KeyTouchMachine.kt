@@ -109,6 +109,8 @@ class KeyTouchMachine<S : Any>(
         var shiftPress = SHIFT_FROM_OFF
         var shiftBefore = ShiftState.OFF
         var choices: List<String> = emptyList()
+        /** Glide typing owns this finger: its moves and lift are the glide's, and rollover never types its key. */
+        var gliding = false
 
         fun reset(id: Int, slot: S, x: Float, y: Float) {
             this.id = id
@@ -133,6 +135,7 @@ class KeyTouchMachine<S : Any>(
             shiftPress = SHIFT_FROM_OFF
             shiftBefore = ShiftState.OFF
             choices = emptyList()
+            gliding = false
         }
     }
 
@@ -204,7 +207,7 @@ class KeyTouchMachine<S : Any>(
 
     fun move(id: Int, x: Float, y: Float, time: Long) {
         val p = find(id) ?: return
-        if (p.ignored || p.released) return
+        if (p.ignored || p.released || p.gliding) return
         moveInternal(p, x, y, time)
     }
 
@@ -219,6 +222,60 @@ class KeyTouchMachine<S : Any>(
         }
         free(p)
     }
+
+    // region glide typing
+
+    /**
+     * Whether pointer [id] can no longer become a glide: it is unknown, ignored, already acted
+     * (typed by rollover), or long-pressed.
+     */
+    fun blocksGlide(id: Int): Boolean {
+        val p = find(id) ?: return true
+        return p.ignored || p.released || p.longPressed || p === moreKeysOwner
+    }
+
+    /**
+     * Pointer [id] became a glide: it lets go of its key silently (no press, preview or long-press),
+     * and until [glideReverted] or [glideTyped] no rollover, chord release or Delete types its key.
+     */
+    fun glideStarted(id: Int) {
+        val p = find(id) ?: return
+        if (p.ignored || p.released) return
+        p.gliding = true
+        p.longPressAt = NO_DEADLINE
+        out.press(p.slot, false)
+        out.hidePreview(p.id, linger = false)
+    }
+
+    /**
+     * The glide on [id] typed nothing: the pointer is a key press again, on [retarget] when given (the
+     * letter under the finger), so the [up] that follows types that key.
+     */
+    fun glideReverted(id: Int, retarget: S?) {
+        val p = find(id) ?: return
+        p.gliding = false
+        if (retarget != null && board.keyOf(retarget).type == KeyType.CHAR) p.slot = retarget
+    }
+
+    /**
+     * The gliding pointer [id] is about to lift: older fingers still down are typed now, so they land
+     * before the glided word (as rollover does for a tapped key).
+     */
+    fun flushOlderThanGlide(id: Int, time: Long) {
+        val p = find(id) ?: return
+        if (p.gliding) releaseOlderThan(p, time)
+    }
+
+    /** The gliding pointer [id] lifted and typed its word: it is forgotten without typing its key. */
+    fun glideTyped(id: Int) {
+        val p = find(id) ?: return
+        p.released = true
+        p.longPressAt = NO_DEADLINE
+        p.repeatAt = NO_DEADLINE
+        free(p)
+    }
+
+    // endregion
 
     /** The system cancelled one pointer (palm or accidental touch, MotionEvent.FLAG_CANCELED): it types nothing. */
     fun cancel(id: Int) {
@@ -611,7 +668,7 @@ class KeyTouchMachine<S : Any>(
     private fun isHeldModifier(p: Pointer<S>): Boolean =
         p.chord != CHORD_NONE && !p.slid && !p.ignored
 
-    private fun inGesture(p: Pointer<S>): Boolean = p.dragging || p.longPressed
+    private fun inGesture(p: Pointer<S>): Boolean = p.dragging || p.longPressed || p.gliding
 
     // endregion
 

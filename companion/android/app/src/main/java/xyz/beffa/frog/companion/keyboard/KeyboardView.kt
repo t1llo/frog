@@ -14,6 +14,7 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import androidx.core.graphics.ColorUtils
+import xyz.beffa.frog.companion.keyboard.glide.GlideKeyboard
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
@@ -143,6 +144,10 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
 
     private val handler = Handler(Looper.getMainLooper())
 
+    /** Glide typing over the letters; the service sets its listener and switches it on. */
+    val glide = GlideInput(GlideHost())
+    private var glideKeys: GlideKeyboard? = null
+
     init {
         isHapticFeedbackEnabled = true
     }
@@ -171,6 +176,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         KeyboardGeometry.referenceWeights(layout, if (layout.name == "letters") layout else lettersLayout)
 
     private fun computeRects() {
+        glideKeys = null
         // Letters set directly (not via the service's config) still become the reference for later pages.
         if (layout.name == "letters") lettersLayout = layout
         if (width == 0) return
@@ -582,18 +588,21 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     // A new gesture: any pointer still tracked lost its UP.
+                    glide.cancel()
                     if (machine.pointerCount > 0) machine.cancelAll()
-                    machine.down(event.getPointerId(0), event.getX(0), event.getY(0), event.eventTime)
+                    pointerDown(event, 0)
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> {
-                    val i = event.actionIndex
-                    machine.down(event.getPointerId(i), event.getX(i), event.getY(i), event.eventTime)
+                    // Glide: another finger never interrupts a glide in progress (the machine never sees it).
+                    if (!glide.isGliding) pointerDown(event, event.actionIndex)
                 }
                 MotionEvent.ACTION_MOVE -> {
                     // Replay batched samples too, so fast flicks on the trackpad and slides lose no travel.
                     val history = event.historySize
                     for (i in 0 until event.pointerCount) {
                         val id = event.getPointerId(i)
+                        // Glide: once a touch glides, its moves (history included) are the glide's.
+                        if (glide.move(event, i, blocked = machine.blocksGlide(id))) continue
                         for (h in 0 until history) {
                             machine.move(id, event.getHistoricalX(i, h), event.getHistoricalY(i, h), event.getHistoricalEventTime(h))
                         }
@@ -605,18 +614,39 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                     val id = event.getPointerId(i)
                     // Android 13+ marks palm and accidental touches as cancelled: they type nothing.
                     if (Build.VERSION.SDK_INT >= 33 && event.flags and MotionEvent.FLAG_CANCELED != 0) {
+                        glide.cancelPointer(id)
                         machine.cancel(id)
                     } else {
-                        machine.up(id, event.getX(i), event.getY(i), event.eventTime)
+                        pointerUp(id, event.getX(i), event.getY(i), event.eventTime)
                     }
                 }
-                MotionEvent.ACTION_CANCEL -> machine.cancelAll()
+                MotionEvent.ACTION_CANCEL -> {
+                    glide.cancel()
+                    machine.cancelAll()
+                }
             }
         } finally {
             dispatching = false
         }
         afterDispatch()
         return true
+    }
+
+    private fun pointerDown(event: MotionEvent, i: Int) {
+        val id = event.getPointerId(i)
+        val x = event.getX(i)
+        val y = event.getY(i)
+        machine.down(id, x, y, event.eventTime)
+        // Glide: a letter touch may become a glide (never while a long-press panel owns the keyboard).
+        val letter = !machine.blocksGlide(id) && slotAt(x, y)?.let { isGlideLetter(it.key) } == true
+        glide.down(id, x, y, event.eventTime, letter)
+    }
+
+    private fun pointerUp(id: Int, x: Float, y: Float, time: Long) {
+        // Glide: older fingers type before the glided word; a glide that typed its word lifts without
+        // typing its key, one that typed nothing was handed back (onGlideReverted) and lifts as a key.
+        if (glide.isGlidingPointer(id)) machine.flushOlderThanGlide(id, time)
+        if (glide.up(id, x, y, time)) machine.glideTyped(id) else machine.up(id, x, y, time)
     }
 
     private fun afterDispatch() {
@@ -671,6 +701,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
     }
 
     private fun resetTouches(keepLingeringPreviews: Boolean) {
+        glide.cancel()
         dispatching = true
         try {
             machine.cancelAll()
@@ -706,6 +737,62 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         }
         postInvalidateOnAnimation()
     }
+
+    // region glide
+
+    /** Glides start only on letters of the letters layout (never on Shift, ?123, space, delete, or , .). */
+    private fun isGlideLetter(key: Key): Boolean =
+        key.type == KeyType.CHAR && layout.name == "letters" && key.text.length == 1 && key.text[0].isLetter()
+
+    private fun buildGlideKeyboard(): GlideKeyboard? {
+        if (layout.name != "letters") return null
+        val builder = GlideKeyboard.Builder()
+        var pitch = 0f
+        var rowPitch = 0f
+        for (row in slots) {
+            var prev: Slot? = null
+            for (slot in row) {
+                if (!isGlideLetter(slot.key)) {
+                    prev = null
+                    continue
+                }
+                builder.add(slot.key.text[0], slot.face.centerX(), slot.face.centerY())
+                if (prev != null && pitch == 0f) pitch = slot.face.centerX() - prev.face.centerX()
+                if (rowPitch == 0f) rowPitch = slot.hit.height()
+                prev = slot
+            }
+        }
+        return builder.build(pitch, rowPitch)
+    }
+
+    private inner class GlideHost : GlideInput.Host {
+        override fun glideKeyboard(): GlideKeyboard? = glideKeys ?: buildGlideKeyboard()?.also { glideKeys = it }
+
+        override fun onGlideStarted(pointerId: Int) {
+            // The key lets go silently: Gboard gives no haptic, sound or preview while gliding, and the
+            // machine's rollover and chord releases no longer type the key under the glide.
+            machine.glideStarted(pointerId)
+        }
+
+        override fun onGlideReverted(pointerId: Int, x: Float, y: Float, retarget: Boolean) {
+            machine.glideReverted(pointerId, if (retarget) slotAt(x, y)?.takeIf { isGlideLetter(it.key) } else null)
+        }
+
+        override fun glideTrail(offset: FloatArray): GlideTrail? {
+            val o = overlay ?: return null
+            offset[0] = overlayDx()
+            offset[1] = overlayDy()
+            return o.glideTrail
+        }
+
+        override fun invalidateTrail() {
+            overlay?.postInvalidateOnAnimation()
+        }
+
+        override val shift: ShiftState get() = this@KeyboardView.shift
+    }
+
+    // endregion
 
     private val loc = IntArray(2)
     private val overlayLoc = IntArray(2)
@@ -813,6 +900,9 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
     private val panelRect = RectF()
     private val cellRect = RectF()
     private val highlightRect = RectF()
+    /** The glide trail, drawn under previews and popups. */
+    val glideTrail = GlideTrail(theme)
+
     /** Gboard dims the keys and strip behind a long-press panel with the keyboard background at about 60%. */
     private val scrim = ColorUtils.setAlphaComponent(theme.background, SCRIM_ALPHA)
 
@@ -903,13 +993,14 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
 
     fun clearAll() {
         for (e in previews) e.active = false
+        glideTrail.clear()
         hideChoices()
         invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
         val now = SystemClock.uptimeMillis()
-        var needsNextFrame = false
+        var needsNextFrame = glideTrail.draw(canvas, now)
         for (e in previews) {
             if (!e.active) continue
             if (PreviewTiming.isGone(now, e.releaseAt)) {

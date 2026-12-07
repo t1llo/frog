@@ -1,5 +1,6 @@
 package xyz.beffa.frog.companion.keyboard
 
+import xyz.beffa.frog.companion.keyboard.glide.GlideLexicon
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
@@ -113,6 +114,25 @@ class SuggestionEngine(
     fun block(word: String) = change {
         history().block(word)
         changed(saveNow = true)
+    }
+
+    /**
+     * Glide typing's words: loads [languages] like [prepare], then hands [onReady] (on [deliver]) each
+     * loaded language's dictionary as a [GlideLexicon] (immutable, safe to read on any thread) and the
+     * person's words typed at least [minLearned] times, as written, with their counts.
+     */
+    fun glideWords(
+        languages: List<String>,
+        keyLayout: KeyLayout,
+        minLearned: Int,
+        onReady: (lexicons: Map<String, GlideLexicon>, learned: List<Pair<String, Int>>) -> Unit,
+    ) = enqueue {
+        predictorFor(languages, keyLayout)
+        val glide = HashMap<String, GlideLexicon>()
+        for (lang in languages) lexicons[lang]?.let { glide[lang] = it.glideLexicon() }
+        val learned = ArrayList<Pair<String, Int>>()
+        history().forEachWord { _, w -> if (w.count >= minLearned && !history().isBlocked(w.display)) learned.add(w.display to w.count) }
+        deliver.execute { onReady(glide, learned) }
     }
 
     /** Writes the history if anything changed. */

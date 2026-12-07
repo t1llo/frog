@@ -125,6 +125,8 @@ fun KeyboardSection(state: KeyboardState, onNext: () -> Unit) {
     var numberRow by remember { mutableStateOf(prefs.numberRow) }
     var vibrate by remember { mutableStateOf(prefs.vibrate) }
     var sound by remember { mutableStateOf(prefs.sound) }
+    var glideTyping by remember { mutableStateOf(prefs.glideTyping) }
+    var glideTrail by remember { mutableStateOf(prefs.glideTrail) }
     var keyLayout by remember { mutableStateOf(prefs.keyLayout) }
     var suggestionLanguages by remember { mutableStateOf(prefs.suggestionLanguages) }
     var themeStyle by remember { mutableStateOf(prefs.themeStyle) }
@@ -250,6 +252,15 @@ fun KeyboardSection(state: KeyboardState, onNext: () -> Unit) {
         row { FrogSwitchRow("Auto-correction", autocorrect, { autocorrect = !autocorrect; prefs.autocorrect = autocorrect }) }
         row { FrogSwitchRow("Capitalize sentences", autoCapitalize, { autoCapitalize = !autoCapitalize; prefs.autoCapitalize = autoCapitalize }) }
         row { FrogSwitchRow("Double space for a period", doubleSpace, { doubleSpace = !doubleSpace; prefs.doubleSpacePeriod = doubleSpace }) }
+        row {
+            FrogSwitchRow(
+                "Glide typing",
+                glideTyping,
+                { glideTyping = !glideTyping; prefs.glideTyping = glideTyping },
+                caption = "Slide through the letters of a word without lifting your finger.",
+            )
+        }
+        if (glideTyping) row { FrogSwitchRow("Show glide trail", glideTrail, { glideTrail = !glideTrail; prefs.glideTrail = glideTrail }) }
         row { FrogSwitchRow("Number row", numberRow, { numberRow = !numberRow; prefs.numberRow = numberRow }) }
         row { FrogSwitchRow("Vibrate on keypress", vibrate, { vibrate = !vibrate; prefs.vibrate = vibrate }) }
         row { FrogSwitchRow("Sound on keypress", sound, { sound = !sound; prefs.sound = sound }) }

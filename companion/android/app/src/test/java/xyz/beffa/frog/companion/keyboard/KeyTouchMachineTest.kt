@@ -723,6 +723,71 @@ class KeyTouchMachineTest {
 
     // endregion
 
+    // region glide typing
+
+    @Test fun releasingAHeldShiftNeverTypesTheGlideStartKey() {
+        down(0, "SHIFT", 0)
+        down(1, "h", 100)
+        machine.glideStarted(1)
+        assertTrue(machine.blocksGlide(5))
+        up(0, "SHIFT", 300)
+        assertEquals("", typed.toString())
+        machine.flushOlderThanGlide(1, 500)
+        machine.glideTyped(1)
+        assertEquals("", typed.toString())
+        assertEquals(0, machine.pointerCount)
+    }
+
+    @Test fun aLetterLiftedDuringAGlideTypesOnlyItself() {
+        down(0, "a", 0)
+        down(1, "h", 40)
+        machine.glideStarted(1)
+        up(0, "a", 200)
+        assertEquals("a", typed.toString())
+        machine.flushOlderThanGlide(1, 400)
+        machine.glideTyped(1)
+        assertEquals("a", typed.toString())
+    }
+
+    @Test fun anOlderLetterIsTypedBeforeTheGlidedWord() {
+        down(0, "a", 0)
+        down(1, "h", 40)
+        machine.glideStarted(1)
+        machine.flushOlderThanGlide(1, 400)
+        assertEquals("a", typed.toString())
+        machine.glideTyped(1)
+        lift(0, 500)
+        assertEquals("a", typed.toString())
+    }
+
+    @Test fun deleteDuringAGlideLeavesTheGlideAlone() {
+        down(0, "h", 0)
+        machine.glideStarted(0)
+        down(1, "DELETE", 100)
+        assertEquals(listOf("delete:0"), events.filter { it.startsWith("delete:") || it.startsWith("text:") })
+        lift(1, 160)
+        machine.glideTyped(0)
+        assertEquals("", typed.toString())
+    }
+
+    @Test fun aRevertedGlideTypesTheLetterUnderTheFinger() {
+        down(0, "h", 0)
+        machine.glideStarted(0)
+        machine.move(0, 0f, 0f, 50) // ignored while gliding
+        machine.glideReverted(0, board.find("j"))
+        up(0, "j", 200)
+        assertEquals("j", typed.toString())
+    }
+
+    @Test fun aLongPressedKeyBlocksGlide() {
+        down(0, "e", 0)
+        assertFalse(machine.blocksGlide(0))
+        machine.onTimer(300)
+        assertTrue(machine.blocksGlide(0))
+    }
+
+    // endregion
+
     @Test fun downFeedbackPerKeyType() {
         tap("a", 0)
         tap("SPACE", 100)
