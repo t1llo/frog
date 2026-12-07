@@ -14,6 +14,10 @@ import kotlin.math.sqrt
  *   [SUSTAINED_DISTANCE] from where it started, so deliberate slow tracing works too. Shorter, slower
  *   drags stay slides that retarget the key.
  *
+ * So a quick slide to the neighbouring key (one key in up to ~half a second) glides: that is how
+ * two-letter words ("in", "on", "we") are glided, on Gboard too. A slower one stays a slide and types
+ * the key it ends on.
+ *
  * Feed it with [down], then every sample (historical ones included) with [move]. Pure and
  * allocation-free; times are milliseconds on any monotonic clock.
  */
@@ -83,8 +87,11 @@ class GestureStartDetector {
     companion object {
         private const val NONE = Long.MIN_VALUE
 
-        /** Key widths per second that count as a deliberate fast move. */
-        const val FAST_SPEED = 1.5f
+        /**
+         * Key widths per second that count as a deliberate fast move. LatinIME uses 1.5; 2 (half a key
+         * in 250 ms) leaves unhurried slides to the neighbour as slides.
+         */
+        const val FAST_SPEED = 2f
         /** Movement within this many key widths of the down point is finger jitter, never a fast move. */
         const val FAST_MIN_DISTANCE = 0.1f
         const val START_DISTANCE = 0.5f

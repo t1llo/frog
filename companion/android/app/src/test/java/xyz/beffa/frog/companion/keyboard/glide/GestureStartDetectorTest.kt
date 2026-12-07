@@ -61,6 +61,20 @@ class GestureStartDetectorTest {
         assertEquals(-1, run(toKw = 1f, ms = 1000))
     }
 
+    @Test fun aQuickSlideToTheNeighbourGlides() {
+        // One key in 100-300 ms is a two-letter glide ("in", "on", "we"), as on Gboard. If no word
+        // fits, GlideInput hands the touch back and the letter it ended on is typed (GlideInputTest).
+        for (ms in listOf(100L, 150L, 200L, 250L, 300L)) {
+            val started = run(toKw = 1f, ms = ms)
+            assertTrue("$ms ms: started at $started", started in 1..ms)
+        }
+    }
+
+    @Test fun anUnhurriedSlideToTheNeighbourStaysASlide() {
+        // Half a second or more for one key: a correction to the neighbouring letter, not a glide.
+        for (ms in listOf(600L, 800L)) assertEquals("$ms ms", -1, run(toKw = 1f, ms = ms))
+    }
+
     @Test fun aSlowLongTraceBecomesAGlide() {
         // Two key widths at the same slow pace: sustained movement across letters glides.
         val started = run(toKw = 2f, ms = 2000)
