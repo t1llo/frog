@@ -34,13 +34,26 @@ enum class KeyboardHeight(val id: String, val label: String, val rowDp: Float) {
 }
 
 enum class KeyboardLift(val id: String, val label: String, val extraBottomDp: Float) {
-    // Low sits 4 dp closer to the navigation bar and skips the OEM 48 dp floor (see the service).
+    // Low sits 4 dp closer to the navigation bar, still on top of the OEM 48 dp floor
+    // ([bottomPaddingPx]); the 4 dp only reach into the space row's padding below its key face.
     LOW("low", "Low", -4f),
     NORMAL("normal", "Normal", 0f),
     RAISED("raised", "Raised", 16f);
 
     companion object {
         fun byId(id: String?): KeyboardLift = entries.firstOrNull { it.id == id } ?: NORMAL
+
+        /**
+         * The keyboard's bottom padding. OEM ROMs (e.g. OxygenOS/ColorOS on the OnePlus CPH2791) draw
+         * the IME collapse chevron and keyboard switcher in a ~48 dp bar while the navigationBars
+         * inset reports only 16 dp, so whenever there is a navigation inset at all it is at least
+         * [oemFloorPx]. Every lift, Low included, is applied on top of that floor: dropping it would
+         * put the space row under the system bar on those phones.
+         */
+        fun bottomPaddingPx(systemNavPx: Int, oemFloorPx: Int, extraPx: Int): Int {
+            val floor = if (systemNavPx > 0) oemFloorPx else 0
+            return (maxOf(systemNavPx, floor) + extraPx).coerceAtLeast(0)
+        }
     }
 }
 

@@ -270,9 +270,7 @@ class FrogKeyboardService :
                 }
                 // OEM ROMs (e.g. OxygenOS/ColorOS Android 17) place the IME collapse chevron & keyboard
                 // switcher in a ~48dp bar even when navigationBars inset only reports 16dp.
-                // "Low" bottom spacing trusts the reported inset (no floor) and sits a little lower.
-                val imeNavMin = if (systemNav > 0 && theme.bottomLift != KeyboardLift.LOW) theme.dp(48f).toInt() else 0
-                val bottom = (maxOf(systemNav, imeNavMin) + theme.extraBottomPx).coerceAtLeast(0)
+                val bottom = KeyboardLift.bottomPaddingPx(systemNav, theme.dp(48f).toInt(), theme.extraBottomPx)
                 if (paddingBottom != bottom) setPadding(0, 0, 0, bottom)
             }
             setOnApplyWindowInsetsListener { _, insets ->
