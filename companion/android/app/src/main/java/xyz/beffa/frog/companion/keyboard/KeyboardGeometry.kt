@@ -81,14 +81,31 @@ object KeyboardGeometry {
     }
 
     /**
+     * Row weights that [page] must fill: the letters page's ([letters], the current field's letters
+     * layout) for letter, symbol and in-keyboard number pages, so switching pages never changes the
+     * keyboard height; null for stand-alone pads, which use their own geometry.
+     */
+    fun referenceWeights(page: KeyboardLayout, letters: KeyboardLayout?): FloatArray? = when {
+        page.standalonePad -> null
+        letters != null && !letters.standalonePad -> rowWeights(letters)
+        else -> rowWeights(page)
+    }
+
+    /**
      * Lays out [layout] in a view [widthPx] wide. Letter/symbol layouts fill the height of a layout with
-     * [referenceWeights] rows (the letters page of the current field), so switching pages never changes
-     * the keyboard height. Stand-alone pads use their own, taller-key geometry.
+     * [referenceWeights] rows (the letters page of the current field, see [referenceWeights]), so
+     * switching pages never changes the keyboard height. Stand-alone pads use their own, taller-key
+     * geometry. Rows shrink further when strip + rows would exceed [KeyboardMetrics.maxBodyPx] (a
+     * number row on a landscape or short window).
      */
     fun layout(layout: KeyboardLayout, widthPx: Int, m: KeyboardMetrics, referenceWeights: FloatArray? = null): KeyGrid {
         val weights = rowWeights(layout)
-        val spec = if (layout.standalonePad) m.padRows else m.keyRows
-        val target = if (layout.standalonePad) null else spec.heightFor(referenceWeights ?: weights)
+        val refWeights = if (layout.standalonePad) weights else referenceWeights ?: weights
+        val base = if (layout.standalonePad) m.padRows else m.keyRows
+        val room = m.maxBodyPx - m.stripHeight
+        val natural = base.heightFor(refWeights)
+        val spec = if (room > 0f && natural > room) base.scaled(room / natural) else base
+        val target = if (layout.standalonePad) null else spec.heightFor(refWeights)
         val bands = spec.bands(weights, target)
         val height = floor((target ?: spec.heightFor(weights)) + 0.5f).toInt()
 
@@ -125,6 +142,8 @@ object KeyboardGeometry {
 data class RowSpec(val topPad: Float, val face: Float, val gap: Float, val bottomExtra: Float, val bottomPad: Float) {
     val pitch: Float get() = face + gap
 
+    fun scaled(f: Float) = RowSpec(topPad * f, face * f, gap * f, bottomExtra * f, bottomPad * f)
+
     /** Natural height of rows with these weights. */
     fun heightFor(weights: FloatArray): Float = topPad + pitch * weights.sum() - gap + bottomExtra + bottomPad
 
@@ -157,7 +176,10 @@ class KeyboardMetrics(
     val maxBodyFraction: Float =
         if (landscape) KeyboardGeometry.MAX_BODY_FRACTION_LANDSCAPE else KeyboardGeometry.MAX_BODY_FRACTION_PORTRAIT
 
-    /** Shrink applied to everything vertical when strip + four letter rows would be too tall. */
+    /**
+     * Shrink applied to everything vertical (strip, rows, labels) when strip + four letter rows would be
+     * too tall. Taller layouts (number row) are shrunk further, rows only, by [KeyboardGeometry.layout].
+     */
     val capFactor: Float
     val rowScale: Float
     val stripScale: Float
@@ -179,6 +201,9 @@ class KeyboardMetrics(
 
     val stripHeight: Float = px(KeyboardGeometry.STRIP_DP, stripScale)
     val stripRowCenter: Float = px(KeyboardGeometry.STRIP_ROW_CENTER_DP, stripScale)
+
+    /** Most px strip + key rows may take; unlimited when the window height is unknown. */
+    val maxBodyPx: Float = if (heightDp > 0f) heightDp * maxBodyFraction * density else Float.MAX_VALUE
     val sidePad: Float = px(KeyboardGeometry.SIDE_PAD_DP, scale)
     val halfGap: Float = px(KeyboardGeometry.HALF_GAP_DP, scale)
     val halfGapDense: Float = px(KeyboardGeometry.HALF_GAP_DENSE_DP, scale)

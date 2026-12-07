@@ -115,8 +115,21 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
     private var preserveTouchesOnLayoutSwap = false
     private var spaceTrackpadActive = false
 
-    /** Row weights of the current field's letters page: other pages fill the same height. */
-    private var referenceWeights: FloatArray? = null
+    /**
+     * The current field's letters page. Symbol and number pages fill its height, so the keyboard never
+     * jumps when switching pages, even when a page is shown before letters were ever laid out (a view
+     * rebuilt on a theme change reopens on symbols). The service sets it with every config change.
+     */
+    var lettersLayout: KeyboardLayout? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            if (layout.name != "letters") {
+                requestLayout()
+                computeRects()
+                invalidate()
+            }
+        }
 
     private val keyPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -154,10 +167,11 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = computeRects()
 
     private fun referenceWeightsFor(layout: KeyboardLayout): FloatArray? =
-        if (layout.name == "letters") KeyboardGeometry.rowWeights(layout) else referenceWeights
+        KeyboardGeometry.referenceWeights(layout, if (layout.name == "letters") layout else lettersLayout)
 
     private fun computeRects() {
-        if (layout.name == "letters") referenceWeights = KeyboardGeometry.rowWeights(layout)
+        // Letters set directly (not via the service's config) still become the reference for later pages.
+        if (layout.name == "letters") lettersLayout = layout
         if (width == 0) return
         val grid = KeyboardGeometry.layout(layout, width, theme.metrics, referenceWeightsFor(layout))
         slots = grid.rows.mapIndexed { r, row ->

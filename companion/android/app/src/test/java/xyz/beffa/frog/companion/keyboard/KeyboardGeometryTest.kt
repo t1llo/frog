@@ -114,6 +114,20 @@ class KeyboardGeometryTest {
     }
 
     @Test
+    fun symbolsShownBeforeLettersStillUseTheLettersHeight() {
+        // A rebuilt view can open straight on symbols; the reference comes from the field's letters page.
+        val letters = Layouts.letters(FieldKind.TEXT, numberRow = true)
+        val lettersHeight = KeyboardGeometry.layout(letters, 1080, ref, KeyboardGeometry.referenceWeights(letters, letters)).height
+        val symbols = Layouts.symbols(FieldKind.TEXT)
+        val grid = KeyboardGeometry.layout(symbols, 1080, ref, KeyboardGeometry.referenceWeights(symbols, letters))
+        assertEquals(lettersHeight, grid.height)
+        // Stand-alone pads keep their own geometry whatever the letters page is.
+        val pad = Layouts.numbers(phone = false)
+        assertEquals(null, KeyboardGeometry.referenceWeights(pad, letters))
+        assertEquals(621, KeyboardGeometry.layout(pad, 1080, ref, KeyboardGeometry.referenceWeights(pad, letters)).height)
+    }
+
+    @Test
     fun elevenColumnRowsKeepFacesOnScreen() {
         val grid = KeyboardGeometry.layout(Layouts.letters(FieldKind.TEXT, false, KeyLayout.QWERTZ_UMLAUT), 1080, ref)
         assertEquals(11, grid.rows[0].size)
@@ -134,8 +148,19 @@ class KeyboardGeometryTest {
         val splitGrid = KeyboardGeometry.layout(Layouts.letters(FieldKind.TEXT, numberRow = false), 1080, split)
         assertTrue((split.stripHeight + splitGrid.height) / split.density <= 200.5f)
 
-        // A normal portrait phone is untouched by the cap.
+        // The number row must not push the keyboard past the cap, and symbols keep the letters height.
+        val withNumbers = Layouts.letters(FieldKind.TEXT, numberRow = true)
+        val refWeights = KeyboardGeometry.rowWeights(withNumbers)
+        val numGrid = KeyboardGeometry.layout(withNumbers, 2100, land, refWeights)
+        val numBodyDp = (land.stripHeight + numGrid.height) / land.density
+        assertTrue("landscape body with number row $numBodyDp dp", numBodyDp <= 0.55f * 360f + 0.5f)
+        assertEquals(numGrid.height, KeyboardGeometry.layout(Layouts.symbols(FieldKind.TEXT), 2100, land, refWeights).height)
+        assertTrue(numGrid.rows.last()[0].face.bottom <= numGrid.height)
+
+        // A normal portrait phone is untouched by the cap, number row or not.
         assertEquals(1f, ref.capFactor, 0f)
+        val portrait = KeyboardGeometry.layout(withNumbers, 1080, ref, refWeights)
+        assertEquals(597f + 0.8f * 151.33f, portrait.height.toFloat(), 1f)
     }
 
     @Test

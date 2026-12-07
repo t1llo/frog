@@ -390,6 +390,7 @@ class FrogKeyboardService :
         keys?.apply {
             this.locale = primaryLanguage.locale
             this.vibrateEnabled = prefs.vibrate
+            lettersLayout = Layouts.letters(field, prefs.numberRow, keyLayout, suggestionLanguages, showLanguageKey)
             layout = when (field) {
                 FieldKind.NUMBER -> Layouts.numbers(phone = false)
                 FieldKind.PHONE -> Layouts.numbers(phone = true)
