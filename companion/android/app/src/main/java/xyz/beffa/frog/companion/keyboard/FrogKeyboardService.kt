@@ -7,6 +7,8 @@ import android.inputmethodservice.InputMethodService
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.text.InputType
 import android.view.HapticFeedbackConstants
@@ -103,6 +105,12 @@ class FrogKeyboardService :
     private var tapDeleteAnchor = -1
     /** Characters after the cursor while the space bar is a trackpad, read once per drag; -1 = unknown. */
     private var cursorRoomAfter = -1
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var stripRefreshPosted = false
+    private val stripRefresh = Runnable {
+        stripRefreshPosted = false
+        refreshStrip()
+    }
     private var correction: Correction? = null
     private var doubleSpaceUndo = false
     private val checks = object : LinkedHashMap<String, TextRules.Check>(64, 0.75f, true) {
@@ -154,6 +162,7 @@ class FrogKeyboardService :
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(stripRefresh)
         sync.stop()
         speller?.close()
         saveLearned(force = true)
@@ -572,7 +581,7 @@ class FrogKeyboardService :
                 ic.commitText(TouchRules.DOUBLE_SPACE_REVERT, 1)
                 ic.endBatchEdit()
                 updateAutoShift()
-                refreshStrip()
+                requestStripRefresh()
                 return
             }
         }
@@ -591,7 +600,7 @@ class FrogKeyboardService :
                 ic.setComposingText(composing, 1)
                 ic.endBatchEdit()
                 repeat(2) { learn(undo.typed) }
-                refreshStrip()
+                requestStripRefresh()
                 return
             }
         }
@@ -606,7 +615,7 @@ class FrogKeyboardService :
             }
             ic.setComposingText(composing, 1)
             if (composing.isEmpty()) updateAutoShift() else askSpeller()
-            refreshStrip()
+            requestStripRefresh()
             return
         }
         if (selEnd > selStart) {
@@ -627,7 +636,7 @@ class FrogKeyboardService :
             }
         }
         updateAutoShift()
-        refreshStrip()
+        requestStripRefresh()
     }
 
     private fun rememberTapDelete(removed: String?) {
@@ -693,7 +702,7 @@ class FrogKeyboardService :
             ic.setSelection(anchor, anchor)
         }
         updateAutoShift()
-        refreshStrip()
+        requestStripRefresh()
     }
 
     override fun onDeleteRelease() {
@@ -822,7 +831,7 @@ class FrogKeyboardService :
         if (composing.isNotEmpty()) {
             ic.finishComposingText()
             composing.clear()
-            refreshStrip()
+            requestStripRefresh()
         }
         lastCommittedWord = null
         correction = null
@@ -849,6 +858,15 @@ class FrogKeyboardService :
     }
 
     override fun onSpaceLongPress() = openQuickPanel(QuickPanel.Mode.LANGUAGE)
+
+    /**
+     * Recomputes the strip right after the current touch event instead of inside it, so the edit reaches
+     * the app and the next touch is handled first; several requests in one event cost one refresh.
+     */
+    private fun requestStripRefresh() {
+        if (stripRefreshPosted) return
+        stripRefreshPosted = mainHandler.post(stripRefresh)
+    }
 
     private fun updateAutoShift() {
         val k = keys ?: return
