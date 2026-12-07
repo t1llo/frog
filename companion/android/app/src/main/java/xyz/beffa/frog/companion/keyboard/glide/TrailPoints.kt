@@ -1,0 +1,145 @@
+package xyz.beffa.frog.companion.keyboard.glide
+
+import kotlin.math.ceil
+import kotlin.math.sqrt
+
+/**
+ * The points of a glide trail, smoothed and timestamped, in a fixed ring (no allocation after
+ * construction). Touch samples come in with [add]; each segment between samples is filled in along a
+ * Catmull-Rom curve once the sample after it is known, so the drawn trail is a smooth curve even at a
+ * 60 Hz touch rate. The newest sample ([headX], [headY]) is not smoothed yet and is drawn as the tip.
+ */
+class TrailPoints(private val capacity: Int = 512) {
+    private val px = FloatArray(capacity)
+    private val py = FloatArray(capacity)
+    private val pt = LongArray(capacity)
+    private var first = 0
+
+    /** Smoothed points held, oldest first ([x], [y], [time] index 0 until [size]). */
+    var size = 0
+        private set
+
+    // The last raw samples, newest last.
+    private val rx = FloatArray(4)
+    private val ry = FloatArray(4)
+    private val rt = LongArray(4)
+    private var raw = 0
+    private var pendingHead = false
+
+    /** True while the newest sample is not yet among the smoothed points. */
+    val hasHead: Boolean get() = pendingHead
+    val headX: Float get() = rx[(raw - 1).coerceAtLeast(0).coerceAtMost(3)]
+    val headY: Float get() = ry[(raw - 1).coerceAtLeast(0).coerceAtMost(3)]
+    val headTime: Long get() = rt[(raw - 1).coerceAtLeast(0).coerceAtMost(3)]
+
+    fun x(i: Int): Float = px[(first + i) % capacity]
+    fun y(i: Int): Float = py[(first + i) % capacity]
+    fun time(i: Int): Long = pt[(first + i) % capacity]
+
+    fun clear() {
+        first = 0
+        size = 0
+        raw = 0
+        pendingHead = false
+    }
+
+    /**
+     * Adds a touch sample. Samples closer than [minStep] to the previous one are skipped; segments
+     * are subdivided every [subStep] (at most 8 pieces).
+     */
+    fun add(x: Float, y: Float, time: Long, minStep: Float, subStep: Float) {
+        if (raw > 0) {
+            val l = (raw - 1).coerceAtMost(3)
+            val dx = x - rx[l]
+            val dy = y - ry[l]
+            if (dx * dx + dy * dy < minStep * minStep) return
+        }
+        if (raw == 4) {
+            for (i in 0 until 3) {
+                rx[i] = rx[i + 1]
+                ry[i] = ry[i + 1]
+                rt[i] = rt[i + 1]
+            }
+            raw = 3
+        }
+        rx[raw] = x
+        ry[raw] = y
+        rt[raw] = time
+        raw++
+        when {
+            raw == 1 -> push(x, y, time)
+            // The segment before the previous sample is now fully known: smooth it in.
+            raw >= 3 -> emitSegment(raw - 3, subStep, closing = false)
+        }
+        pendingHead = raw >= 2
+    }
+
+    /** The finger lifted: smooth in the last segment too. */
+    fun finish(subStep: Float) {
+        if (raw >= 2) emitSegment(raw - 2, subStep, closing = true)
+        pendingHead = false
+    }
+
+    /** Forgets smoothed points older than [cutoff]. */
+    fun dropOlderThan(cutoff: Long) {
+        while (size > 0 && pt[first] < cutoff) {
+            first = (first + 1) % capacity
+            size--
+        }
+    }
+
+    /** Smooths the segment from raw sample [a] to [a] + 1 into the ring (the start is already there). */
+    private fun emitSegment(a: Int, subStep: Float, closing: Boolean) {
+        val b = a + 1
+        val z = if (a > 0) a - 1 else a
+        val c = if (closing) b else b + 1
+        val dx = rx[b] - rx[a]
+        val dy = ry[b] - ry[a]
+        val len = sqrt(dx * dx + dy * dy)
+        val pieces = ceil(len / subStep.coerceAtLeast(0.5f)).toInt().coerceIn(1, 8)
+        for (s in 1..pieces) {
+            val t = s.toFloat() / pieces
+            push(
+                catmullRom(rx[z], rx[a], rx[b], rx[c], t),
+                catmullRom(ry[z], ry[a], ry[b], ry[c], t),
+                rt[a] + ((rt[b] - rt[a]) * t).toLong(),
+            )
+        }
+    }
+
+    private fun push(x: Float, y: Float, time: Long) {
+        val i: Int
+        if (size == capacity) {
+            i = first
+            first = (first + 1) % capacity
+        } else {
+            i = (first + size) % capacity
+            size++
+        }
+        px[i] = x
+        py[i] = y
+        pt[i] = time
+    }
+
+    companion object {
+        fun catmullRom(p0: Float, p1: Float, p2: Float, p3: Float, t: Float): Float {
+            val t2 = t * t
+            val t3 = t2 * t
+            return 0.5f * (2f * p1 + (p2 - p0) * t + (2f * p0 - 5f * p1 + 4f * p2 - p3) * t2 + (3f * p1 - p0 - 3f * p2 + p3) * t3)
+        }
+
+        /**
+         * Width of the trail at a point [ageMs] old: full [maxWidth] at the fingertip, thinning to 15% of
+         * it as the point reaches [lifetimeMs], then gone (0).
+         */
+        fun widthAt(ageMs: Long, lifetimeMs: Long, maxWidth: Float): Float {
+            if (ageMs >= lifetimeMs) return 0f
+            val f = 1f - ageMs.coerceAtLeast(0L).toFloat() / lifetimeMs
+            return maxWidth * (0.15f + 0.85f * f)
+        }
+
+        /** Opacity (0..1) of the whole trail [sinceLiftMs] after the finger lifted, over [fadeMs]. */
+        fun fadeAfterLift(sinceLiftMs: Long, fadeMs: Long): Float =
+            if (sinceLiftMs <= 0L) 1f else (1f - sinceLiftMs.toFloat() / fadeMs).coerceIn(0f, 1f)
+    }
+}
