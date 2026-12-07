@@ -132,8 +132,7 @@ class FrogKeyboardService :
      * The newest clip from either side, offered in the strip until tapped, until typing starts or
      * until it goes stale. After a tap it turns into Gboard's "Undo" chip for the paste ([undo]).
      */
-    private var recent: Recent? = null
-    private data class Recent(val text: String, val caption: String, val at: Long, val fromMac: Boolean = false, val undo: Boolean = false)
+    private val clipChip = ClipChipState()
     private val chipExpiry = Runnable { refreshStrip() }
 
     override fun onCreate() {
@@ -159,12 +158,12 @@ class FrogKeyboardService :
             combine(controller.status, controller.history.items) { s, h -> s to h }.collect { (s, h) ->
                 val age = h.firstOrNull()?.let { System.currentTimeMillis() - it.timeMillis } ?: Long.MAX_VALUE
                 val newestReceived = h.firstOrNull()?.takeIf {
-                    it.direction == Direction.RECEIVED && it.id != history.firstOrNull()?.id && age in 0 until MAC_CHIP_MS
+                    it.direction == Direction.RECEIVED && it.id != history.firstOrNull()?.id && age in 0 until ClipChipState.MAC_CHIP_MS
                 }
                 status = s
                 history = h
                 if (newestReceived != null && newestReceived.kind == ClipKind.TEXT && !newestReceived.text.isNullOrEmpty()) {
-                    recent = Recent(newestReceived.text, "Mac", SystemClock.elapsedRealtime() - age, fromMac = true)
+                    clipChip.onMacClip(newestReceived.text, SystemClock.elapsedRealtime() - age)
                 }
                 refreshStrip()
                 when (strip?.activePanel) {
@@ -498,7 +497,7 @@ class FrogKeyboardService :
         val ic = currentInputConnection ?: return
         strip?.toolbarForced = false
         // Dismiss the paste chip once typing begins, just like Gboard.
-        recent = null
+        clipChip.clear()
         correction = null
         doubleSpaceUndo = false
         val isWord = text.length == 1 && TextRules.isWordChar(text[0]) && field != FieldKind.NUMBER && field != FieldKind.PHONE
@@ -1027,30 +1026,14 @@ class FrogKeyboardService :
      * The bar's own state: pinned tools for this field, the Mac button's tone and the recent-clip
      * chip. Returns the clip still on offer (null when none), which hides next-word predictions.
      */
-    private fun refreshToolbar(s: Strip): Recent? {
+    private fun refreshToolbar(s: Strip): ClipChipState.Recent? {
         s.tools = toolbarConfig.visibleIn(field)
         s.linkTone = linkTone()
-        val r = recent?.takeIf { SystemClock.elapsedRealtime() - it.at < chipLifetime(it) }
-        if (r == null && recent != null) recent = null
-        s.chip = r?.let {
-            val kind = when {
-                it.undo -> Strip.ChipKind.UNDO
-                it.fromMac -> Strip.ChipKind.MAC
-                LINK.containsMatchIn(it.text.take(64)) -> Strip.ChipKind.LINK
-                else -> Strip.ChipKind.CLIP
-            }
-            Strip.Chip(it.text.take(CHIP_PREVIEW_CHARS), it.caption, kind, masked = field == FieldKind.PASSWORD && !it.undo)
-        }
+        val now = SystemClock.elapsedRealtime()
+        s.chip = clipChip.chip(now, password = field == FieldKind.PASSWORD)
         s.removeCallbacks(chipExpiry)
-        if (r != null) s.postDelayed(chipExpiry, (chipLifetime(r) - (SystemClock.elapsedRealtime() - r.at)).coerceAtLeast(50L))
-        return r
-    }
-
-    /** Gboard offers a fresh copy for about a minute; clips from the Mac wait a little longer. */
-    private fun chipLifetime(r: Recent) = when {
-        r.undo -> UNDO_CHIP_MS
-        r.fromMac -> MAC_CHIP_MS
-        else -> CHIP_MS
+        clipChip.msUntilExpiry(now)?.let { s.postDelayed(chipExpiry, it) }
+        return clipChip.recent
     }
 
     /** Green while the paired Mac is connected, amber while Frog is looking for it. */
@@ -1063,12 +1046,10 @@ class FrogKeyboardService :
 
     private fun onLocalCopy(copy: ClipSync.Copy) {
         val text = copy.text
-        if (!text.isNullOrBlank() && toolbarPrefs.clipboardHistory) {
-            localClips.record(text)
-            recent = Recent(text, if (copy.sent) "Sent" else "Copied", SystemClock.elapsedRealtime())
-        } else {
-            recent = null
-        }
+        val historyOn = toolbarPrefs.clipboardHistory
+        if (!text.isNullOrBlank() && historyOn) localClips.record(text)
+        // A Mac clip or the Undo chip keeps waiting in the bar, also with clipboard history off.
+        clipChip.onLocalCopy(text, historyOn, SystemClock.elapsedRealtime())
         refreshStrip()
         if (strip?.activePanel == Strip.ActivePanel.CLIPBOARD) refreshClipPanel()
     }
@@ -1096,17 +1077,17 @@ class FrogKeyboardService :
     }
 
     override fun onChip() {
-        val r = recent ?: return
         val ic = currentInputConnection ?: return
-        if (r.undo) {
-            // Gboard's Undo chip: take the paste back if it is still right before the cursor.
-            val before = ic.getTextBeforeCursor(r.text.length, 0)?.toString()
-            if (before == r.text) ic.deleteSurroundingText(r.text.length, 0)
-            recent = null
-        } else {
-            if (composing.isNotEmpty()) finishWord(autocorrect = false, separator = "")
-            ic.commitText(r.text, 1)
-            recent = Recent(r.text, r.caption, SystemClock.elapsedRealtime(), undo = true)
+        when (val tap = clipChip.tap(SystemClock.elapsedRealtime()) ?: return) {
+            is ClipChipState.Tap.Undo -> {
+                // Gboard's Undo chip: take the paste back if it is still right before the cursor.
+                val n = ClipChipState.undoLength(tap.text, ic.getTextBeforeCursor(tap.text.length, 0))
+                if (n > 0) ic.deleteSurroundingText(n, 0)
+            }
+            is ClipChipState.Tap.Paste -> {
+                if (composing.isNotEmpty()) finishWord(autocorrect = false, separator = "")
+                ic.commitText(tap.text, 1)
+            }
         }
         lastCommittedWord = null
         updateAutoShift()
@@ -1366,7 +1347,7 @@ class FrogKeyboardService :
         }
         p.fixedHeight = k.height
         // The clip is in the panel now; Gboard drops the bar's suggestion once it was opened.
-        if (recent?.undo == false) recent = null
+        clipChip.dropOffer()
         strip?.activePanel = Strip.ActivePanel.CLIPBOARD
         refreshClipPanel(resetManage = true)
         k.visibility = View.INVISIBLE
@@ -1571,14 +1552,14 @@ class FrogKeyboardService :
     private fun deleteClip(entry: ClipEntry) {
         localClips.delete(entry)
         CompanionApp.controller(this).history.remove(entry.id)
-        if (recent?.text == entry.text) recent = null
+        clipChip.onDeleted(entry.text)
     }
 
     override fun onClearUnpinned() {
         localClips.clearUnpinned()
         // Mac clips live in Frog's history; hide every unpinned one from before now in the keyboard.
         toolbarPrefs.clipsClearedAt = System.currentTimeMillis()
-        if (recent?.undo == false) recent = null
+        clipChip.dropOffer()
         clipPanel?.setEditing(false)
         refreshClipPanel()
         refreshStrip()
@@ -1765,13 +1746,5 @@ class FrogKeyboardService :
     private companion object {
         const val DOUBLE_SPACE_MS = 1_200L
         const val WORD_DELETE_AFTER = 14
-        /** How long a fresh phone copy is offered in the bar (Gboard: about a minute). */
-        const val CHIP_MS = 60_000L
-        /** Clips from the Mac wait in the bar longer: they were sent to this phone on purpose. */
-        const val MAC_CHIP_MS = 3 * 60_000L
-        /** Gboard's Undo chip after pasting from the bar. */
-        const val UNDO_CHIP_MS = 8_000L
-        const val CHIP_PREVIEW_CHARS = 160
-        val LINK = Regex("^\\s*(https?://|www\\.)", RegexOption.IGNORE_CASE)
     }
 }

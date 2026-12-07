@@ -53,7 +53,11 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     /** What the centred chip offers: a clip (plain, link or from the Mac) or Undo after pasting it. */
     enum class ChipKind { CLIP, LINK, MAC, UNDO }
 
-    data class Chip(val text: String, val caption: String, val kind: ChipKind = ChipKind.CLIP, val masked: Boolean = false)
+    /**
+     * Like Gboard's, the chip is a kind glyph and the text, no caption: a Mac clip is marked by the
+     * green Mac glyph, an Undo chip reads "Undo".
+     */
+    data class Chip(val text: String, val kind: ChipKind = ChipKind.CLIP, val masked: Boolean = false)
     enum class Tone { GOOD, WAITING, OFF }
 
     var suggestions: List<String> = emptyList()
