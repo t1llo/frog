@@ -500,7 +500,7 @@ class FrogKeyboardService :
             finishWord(autocorrect = true, separator = " ")
         } else {
             val before = ic.getTextBeforeCursor(24, 0) ?: ""
-            if (prefs.doubleSpacePeriod && !suggestionsOff && now - lastSpaceAt < DOUBLE_SPACE_MS && TextRules.doubleSpaceMakesPeriod(before)) {
+            if (prefs.doubleSpacePeriod && !suggestionsOff && TouchRules.isDoubleSpace(now, lastSpaceAt) && TextRules.doubleSpaceMakesPeriod(before)) {
                 ic.deleteSurroundingText(1, 0)
                 ic.commitText(". ", 1)
                 doubleSpaceUndo = true
@@ -562,14 +562,14 @@ class FrogKeyboardService :
         autoSpace = false
         lastCommittedWord = null
 
-        // Backspace right after a double-space period restores the space cleanly (Gboard behavior).
+        // Backspace right after a double-space period puts back the two spaces that were typed (Gboard, LatinIME).
         if (repeat == 0 && doubleSpaceUndo) {
             doubleSpaceUndo = false
             lastSpaceAt = 0L
             if (ic.getTextBeforeCursor(2, 0)?.toString() == ". ") {
                 ic.beginBatchEdit()
                 ic.deleteSurroundingText(2, 0)
-                ic.commitText(" ", 1)
+                ic.commitText(TouchRules.DOUBLE_SPACE_REVERT, 1)
                 ic.endBatchEdit()
                 updateAutoShift()
                 refreshStrip()
@@ -1325,7 +1325,6 @@ class FrogKeyboardService :
     // endregion
 
     private companion object {
-        const val DOUBLE_SPACE_MS = 1_200L
         const val CHIP_MS = 3 * 60_000L
         /** Text read once when a swipe-delete starts; enough for every word a swipe across the keyboard can reach. */
         const val SWIPE_DELETE_LOOKBEHIND = 1_000
