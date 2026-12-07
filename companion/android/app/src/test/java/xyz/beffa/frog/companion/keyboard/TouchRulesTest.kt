@@ -2,7 +2,6 @@ package xyz.beffa.frog.companion.keyboard
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -37,13 +36,6 @@ class TouchRulesTest {
         assertEquals(0, TouchRules.clampCursorStep(1, roomBefore = 4, roomAfter = 0))
         assertEquals(-4, TouchRules.clampCursorStep(-9, roomBefore = 4, roomAfter = 0))
         assertEquals(0, TouchRules.clampCursorStep(-1, roomBefore = 0, roomAfter = 5))
-    }
-
-    @Test fun lastCodePointKeepsSurrogatePairsWhole() {
-        assertEquals("o", TouchRules.lastCodePoint("hello"))
-        assertEquals("😀", TouchRules.lastCodePoint("hi 😀"))
-        assertNull(TouchRules.lastCodePoint(""))
-        assertNull(TouchRules.lastCodePoint(null))
     }
 
     @Test fun deleteRemovesWordsAfterTwentyCharacterRepeats() {

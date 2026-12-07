@@ -100,9 +100,11 @@ class FrogKeyboardService :
     private var swipeDeleteBeforeText = ""
     private var swipeDeleteSpan = 0
     private var pendingRecomposeAfterDelete = false
-    /** What the last Delete press removed, put back if that press turns into a swipe, and the cursor before it. */
+    /** What the last Delete press removed from the composing word, put back if that press turns into a swipe, and the cursor before it. */
     private var tapDeleteRestore: String? = null
     private var tapDeleteAnchor = -1
+    /** Where the cursor lands after the last Delete press outside a composing word, until onUpdateSelection reports it; -1 = known. */
+    private var tapDeleteCursor = -1
     /** Characters after the cursor while the space bar is a trackpad, read once per drag; -1 = unknown. */
     private var cursorRoomAfter = -1
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -406,6 +408,7 @@ class FrogKeyboardService :
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         selStart = newSelStart
         selEnd = newSelEnd
+        if (tapDeleteCursor >= 0 && newSelEnd <= tapDeleteCursor) tapDeleteCursor = -1
         val movedAway = composing.isNotEmpty() && (newSelStart != newSelEnd || candidatesEnd != newSelEnd || candidatesStart < 0)
         if (movedAway) {
             currentInputConnection?.finishComposingText()
@@ -558,7 +561,10 @@ class FrogKeyboardService :
     }
 
     override fun onDelete(repeat: Int) {
-        if (repeat == 0) tapDeleteRestore = null
+        if (repeat == 0) {
+            tapDeleteRestore = null
+            tapDeleteCursor = -1
+        }
         if (emojiSearchActive) {
             if (emojiQuery.isNotEmpty()) {
                 if (TouchRules.deletesWord(repeat)) emojiQuery.clear() else emojiQuery.deleteCharAt(emojiQuery.lastIndex)
@@ -619,6 +625,7 @@ class FrogKeyboardService :
             return
         }
         if (selEnd > selStart) {
+            if (repeat == 0) tapDeleteCursor = selStart
             ic.commitText("", 1)
         } else if (TouchRules.deletesWord(repeat)) {
             val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
@@ -627,9 +634,9 @@ class FrogKeyboardService :
             val count = (before.length - trimmed.length) + word.length
             if (count > 0) ic.deleteSurroundingText(count, 0) else ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
         } else {
-            // A tap remembers the character it removes, so a swipe that starts from this press can put it
-            // back. One short read, only on the first delete of a press and only when there is text before.
-            if (repeat == 0 && selStart > 0) rememberTapDelete(TouchRules.lastCodePoint(ic.getTextBeforeCursor(2, 0)))
+            // No read on the key path: a swipe that starts from this press anchors where this delete
+            // leaves the cursor (one code point back; a surrogate pair is corrected by onUpdateSelection).
+            if (repeat == 0 && selStart > 0) tapDeleteCursor = selStart - 1
             // Synchronous code-point deletion keeps cursor/selection in sync (avoids async KEYCODE_DEL race).
             if (!ic.deleteSurroundingTextInCodePoints(1, 0)) {
                 sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
@@ -651,11 +658,15 @@ class FrogKeyboardService :
     override fun onDeleteSwipeUpdate(wordCount: Int) {
         val ic = currentInputConnection ?: return
         if (swipeDeleteAnchorEnd < 0) {
-            // The press that started this swipe already deleted a character on touch-down. Put it back,
-            // so the swipe removes exactly the highlighted words, anchored where the cursor was before.
+            // The press that started this swipe already deleted a character on touch-down. Inside a
+            // composing word it is put back, so the swipe removes exactly the highlighted words, anchored
+            // where the cursor was before. Elsewhere it is not known without a blocking read on the key
+            // path, so the swipe measures words from the text after that delete, which removes the same
+            // words unless the deleted character was a word of its own.
             val restore = tapDeleteRestore
             tapDeleteRestore = null
-            var anchor = selEnd.coerceAtLeast(selStart)
+            var anchor = if (tapDeleteCursor >= 0) tapDeleteCursor else selEnd.coerceAtLeast(selStart)
+            tapDeleteCursor = -1
             ic.beginBatchEdit()
             if (restore != null) {
                 if (composing.isNotEmpty()) {

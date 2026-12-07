@@ -93,14 +93,6 @@ object TouchRules {
         else -> 0
     }
 
-    /** The last code point of [text] (a whole surrogate pair), or null when there is none. */
-    fun lastCodePoint(text: CharSequence?): String? {
-        if (text.isNullOrEmpty()) return null
-        val end = text.length
-        val start = if (end >= 2 && Character.isLowSurrogate(text[end - 1]) && Character.isHighSurrogate(text[end - 2])) end - 2 else end - 1
-        return text.subSequence(start, end).toString()
-    }
-
     /** Whether a space at [now] follows the previous one at [lastSpaceAt] closely enough for "word. " (0 = none). */
     fun isDoubleSpace(now: Long, lastSpaceAt: Long): Boolean =
         lastSpaceAt > 0L && now >= lastSpaceAt && now - lastSpaceAt < TouchConfig.DOUBLE_SPACE_MS
