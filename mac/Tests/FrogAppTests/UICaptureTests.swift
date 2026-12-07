@@ -15,11 +15,13 @@ import FrogPasteboard
 import FrogPower
 import FrogSensors
 import FrogStorage
+import FrogWindows
 @testable import HiddenBarFeature
 @testable import LLMUsageFeature
 @testable import PhoneFeature
 @testable import StayAwakeFeature
 @testable import SystemMonitorFeature
+@testable import WindowSwitcherFeature
 
 // MARK: - Frozen fake services for deterministic UI captures
 
@@ -81,36 +83,21 @@ struct UICaptureTests {
         let folder = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["FROG_UI_SHOTS"]))
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 
+        // Pin UsageClock so limits, reset labels and relative ages stay deterministic.
+        let previousFixedNow = ProcessInfo.processInfo.environment["FROG_FIXED_NOW"]
+        setenv("FROG_FIXED_NOW", "2026-12-07T14:30", 1)
+        defer {
+            if let previousFixedNow {
+                setenv("FROG_FIXED_NOW", previousFixedNow, 1)
+            } else {
+                unsetenv("FROG_FIXED_NOW")
+            }
+        }
+
         // Pin FrogAppearance to minimal default so light & dark renders are clean and reproducible.
         FrogAppearance.shared.apply(Appearance())
 
-        // 1. Main Frog menu bar surface (Round 0: renders the actual StatusMenu NSMenu items)
-        let statusMenu = StatusMenu()
-        statusMenu.runningFeatures = { FeatureCatalog.all.map { $0.info } }
-        statusMenu.rebuild()
-        for dark in [false, true] {
-            try render(
-                NSMenuSnapshotView(menu: statusMenu.menu)
-                    .padding(24)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(dark ? Color(white: 0.14) : Color(white: 0.90)),
-                size: CGSize(width: 340, height: 520),
-                dark: dark,
-                to: folder.appendingPathComponent("menu-frog-\(dark ? "dark" : "light").png")
-            )
-        }
-
-        // 2. Menu bar items strip gallery (Frog, Stay awake, System monitor, LLM usage, Hidden bar)
-        for dark in [false, true] {
-            try render(
-                MenuBarGalleryView(dark: dark, now: Self.fixedNow),
-                size: CGSize(width: 780, height: 500),
-                dark: dark,
-                to: folder.appendingPathComponent("menubar-items-\(dark ? "dark" : "light").png")
-            )
-        }
-
-        // 3. Individual feature models & popups with frozen deterministic data
+        // Shared isolated stores & services for deterministic feature fixtures.
         let settingsStore = SettingsStore(persistence: MemorySettingsPersistence())
         let services = Services()
         let actions = ActionRegistry()
@@ -120,7 +107,7 @@ struct UICaptureTests {
         services.register((any PowerService).self, FakePowerService())
         services.register(StorageProvider.self, frozenStorage)
 
-        // 3a. Stay awake popup
+        // Stay awake fixture
         let stayCtx = FeatureContext(id: StayAwakeFeature.info.id, services: services, actions: actions, settingsStore: settingsStore)
         let stayFeature = StayAwakeFeature(
             context: stayCtx,
@@ -129,29 +116,29 @@ struct UICaptureTests {
             menuBarItem: { _ in NoopStayAwakePresence() }
         )
         stayFeature.update { $0.duration = .hour; $0.menuBarItem = true; $0.menuBarStyle = .ring }
-        for dark in [false, true] {
-            let popup = StayAwakePopup(feature: stayFeature, model: stayFeature.model, settings: stayFeature.settings)
-                .padding(24)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(dark ? Color(white: 0.14) : Color(white: 0.90))
-            try render(popup, size: CGSize(width: 388, height: 320), dark: dark,
-                       to: folder.appendingPathComponent("popup-stay-awake-\(dark ? "dark" : "light").png"))
-        }
 
-        // 3b. System monitor popup (fixed 12-point deterministic history)
-        let cpuSeries: [Double] = [0.18, 0.21, 0.19, 0.23, 0.20, 0.26, 0.34, 0.42, 0.31, 0.25, 0.22, 0.24]
-        let gpuSeries: [Double] = [0.08, 0.10, 0.09, 0.12, 0.11, 0.14, 0.19, 0.28, 0.16, 0.12, 0.10, 0.11]
+        // System monitor fixture: 31 samples spaced 20s apart (<= HistoryBuffer.pause 30s) covering 10 full minutes.
+        let cpuSeries: [Double] = [
+            0.16, 0.18, 0.20, 0.19, 0.22, 0.21, 0.24, 0.27, 0.25, 0.23,
+            0.28, 0.33, 0.38, 0.44, 0.41, 0.36, 0.31, 0.29, 0.34, 0.39,
+            0.42, 0.37, 0.32, 0.28, 0.26, 0.29, 0.27, 0.25, 0.23, 0.22, 0.24,
+        ]
+        let gpuSeries: [Double] = [
+            0.07, 0.08, 0.09, 0.08, 0.10, 0.09, 0.11, 0.13, 0.12, 0.10,
+            0.14, 0.17, 0.21, 0.26, 0.23, 0.19, 0.15, 0.14, 0.18, 0.22,
+            0.25, 0.20, 0.16, 0.13, 0.12, 0.14, 0.12, 0.11, 0.10, 0.10, 0.11,
+        ]
         var snapshots: [SensorSnapshot] = []
         for (i, (c, g)) in zip(cpuSeries, gpuSeries).enumerated() {
-            let t = Self.fixedNow.addingTimeInterval(Double(i - (cpuSeries.count - 1)) * 50)
+            let t = Self.fixedNow.addingTimeInterval(Double(i - (cpuSeries.count - 1)) * 20)
             var snap = SensorSnapshot(
                 kinds: SystemMonitorModel.overviewKinds, time: t,
                 cpu: .value(c), gpu: .value(g),
                 memory: MemoryReading(used: 10_620_000_000, total: 16_000_000_000)
             )
-            snap.storage = StorageReading(available: 182_000_000_000, total: 494_000_000_000)
+            snap.storage = StorageReading(available: 182_000_000_000, total: 494_000_000_000, availableDayAgo: 185_400_000_000)
             snap.network = NetworkReading(received: 120_000, sent: 18_000)
-            snap.power = PowerReading(source: .battery, batteryPercent: 78, systemWatts: 11.2)
+            snap.power = PowerReading(source: .battery, batteryPercent: 78, systemWatts: 11.2, batteryCelsius: 31)
             snapshots.append(snap)
         }
         let fakeSensors = FrozenSensors(snapshots)
@@ -161,82 +148,164 @@ struct UICaptureTests {
         let monitorModel = SystemMonitorModel(sensors: fakeSensors, settings: monitorSettings, now: {
             let idx = min(monitorTick, cpuSeries.count - 1)
             monitorTick += 1
-            return Self.fixedNow.addingTimeInterval(Double(idx - (cpuSeries.count - 1)) * 50)
+            return Self.fixedNow.addingTimeInterval(Double(idx - (cpuSeries.count - 1)) * 20)
         })
         monitorModel.setPresented(true, for: .popup)
-        try await Task.sleep(for: .milliseconds(100))
-        for dark in [false, true] {
-            let popup = MonitorPopup(model: monitorModel, openPage: {}, close: {})
-                .padding(24)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(dark ? Color(white: 0.14) : Color(white: 0.90))
-            try render(popup, size: CGSize(width: 340, height: 610), dark: dark,
-                       to: folder.appendingPathComponent("popup-system-monitor-\(dark ? "dark" : "light").png"))
+        for _ in 0..<40 where monitorModel.history.count < cpuSeries.count {
+            try await Task.sleep(for: .milliseconds(10))
         }
+        defer { monitorModel.stop() }
 
-        // 3c. LLM usage popup (fixed sample readings + 7-day token activity)
+        // LLM usage fixture: Max 20x plan, 66% Session, 42% Weekly, 7-day $14.42 / 2.78M tokens.
         let usageRoot = FileManager.default.temporaryDirectory.appendingPathComponent("ui-capture-usage-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: usageRoot) }
         try FileManager.default.createDirectory(at: usageRoot, withIntermediateDirectories: true)
         let usageLog = try await frozenStorage.usage()
-        let dailyCosts: [Double] = [4.2, 7.8, 3.1, 11.4, 9.6, 6.2, 8.9]
-        let sampleRecords: [UsageRecord] = dailyCosts.enumerated().map { idx, cost in
-            let day = Self.fixedNow.addingTimeInterval(Double(idx - (dailyCosts.count - 1)) * 86400 - 3600)
+        // Sums: costs = $14.42, total tokens = 2,780,000 (2.78M).
+        let dailyFixtures: [(cost: Double, input: Int, output: Int, cacheWrite: Int, cacheRead: Int)] = [
+            (1.18, 18_000, 6_000, 24_000, 182_000),
+            (2.24, 34_000, 12_000, 44_000, 340_000),
+            (0.96, 14_000, 5_000, 20_000, 146_000),
+            (3.12, 48_000, 16_000, 62_000, 474_000),
+            (2.68, 41_000, 14_000, 54_000, 408_000),
+            (1.82, 28_000, 10_000, 36_000, 276_000),
+            (2.42, 37_000, 13_000, 48_000, 370_000),
+        ]
+        let sampleRecords: [UsageRecord] = dailyFixtures.enumerated().map { idx, row in
+            let day = Self.fixedNow.addingTimeInterval(Double(idx - (dailyFixtures.count - 1)) * 86_400 - 3_600)
             return UsageRecord(
                 messageID: "sample-\(idx)",
                 date: day,
                 provider: Provider.claude.rawValue,
                 source: Source.claudeCode.rawValue,
                 model: "claude-sonnet-4-6",
-                inputTokens: Int(cost * 12_000),
-                outputTokens: Int(cost * 4_500),
-                cacheWriteTokens: Int(cost * 18_000),
-                cacheReadTokens: Int(cost * 140_000),
-                cost: cost
+                inputTokens: row.input,
+                outputTokens: row.output,
+                cacheWriteTokens: row.cacheWrite,
+                cacheReadTokens: row.cacheRead,
+                cost: row.cost
             )
         }
         try await usageLog.insert(sampleRecords)
         let usageSettings = settingsStore.box(for: LLMUsageFeature.info.id, LLMUsageSettings.self)
         usageSettings.value.provider = Provider.claude.rawValue
         usageSettings.value.range = "7d"
-        let usageEnv = LLMUsageEnvironment.fixture(usageRoot, log: { try await frozenStorage.usage() })
+        var usageEnv = LLMUsageEnvironment.fixture(usageRoot, log: { try await frozenStorage.usage() })
+        usageEnv.clock = { Self.fixedNow }
         var claudePolling = ClaudePollingState()
-        claudePolling.usage = Usage(limits: [
-            Limit(id: "five_hour", label: "Session", pct: 66, resetsAt: Self.fixedNow.addingTimeInterval(2 * 3600), window: 5 * 3600),
-            Limit(id: "seven_day", label: "Weekly", pct: 42, resetsAt: Self.fixedNow.addingTimeInterval(3 * 86400), window: 7 * 86400),
-        ])
-        claudePolling.lastGoodAt = Self.fixedNow.addingTimeInterval(-15 * 60)
+        claudePolling.selectIdentity(ClaudeAuth(
+            token: "sample-token",
+            source: .claudeCode,
+            identity: "sample-identity",
+            label: "Claude Code",
+            plan: "Max 20\u{00D7}"
+        ))
+        claudePolling.succeeded(
+            Usage(limits: [
+                Limit(id: "five_hour", label: "Session", pct: 66, resetsAt: Self.fixedNow.addingTimeInterval(2 * 3600), window: 5 * 3600),
+                Limit(id: "seven_day", label: "Weekly", pct: 42, resetsAt: Self.fixedNow.addingTimeInterval(3 * 86_400), window: 7 * 86_400),
+            ]),
+            at: Self.fixedNow.addingTimeInterval(-15 * 60)
+        )
         var usageLocalState = UsageLocalState()
         usageLocalState.polling[ClaudePollingState.defaultsKey] = claudePolling
-        let usageModel = LLMUsageModel(settings: usageSettings, local: UsageLocalStore(persistence: FrozenUsageLocal(), state: usageLocalState), environment: usageEnv)
-        usageModel.tokens.refresh()
-        for _ in 0..<40 where !usageModel.tokens.loaded {
+        let usageModel = LLMUsageModel(
+            settings: usageSettings,
+            local: UsageLocalStore(persistence: FrozenUsageLocal(), state: usageLocalState),
+            environment: usageEnv
+        )
+        usageModel.tokens.start()
+        usageModel.tokens.setShown(true)
+        usageModel.tokens.refresh(forceLocal: true)
+        for _ in 0..<80 where !usageModel.tokens.loaded {
             try await Task.sleep(for: .milliseconds(25))
         }
-        for dark in [false, true] {
-            let popup = UsagePopup(model: usageModel, openPage: {}, close: {})
-                .padding(24)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(dark ? Color(white: 0.14) : Color(white: 0.90))
-            try render(popup, size: CGSize(width: 340, height: 540), dark: dark,
-                       to: folder.appendingPathComponent("popup-llm-usage-\(dark ? "dark" : "light").png"))
-        }
+        defer { usageModel.shutdown() }
 
-        // 4. Settings window pages (General default & min, Appearance, Models, Stay awake, Hidden bar, System monitor, Phone)
-        let (env, settingsModel) = makeModel(enabled: true)
-        // Start features needed for rich page previews with isolated data
+        // Phone fixture
         let phoneDir = FileManager.default.temporaryDirectory.appendingPathComponent("ui-capture-phone-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: phoneDir) }
         let phoneStore = PhonePairingStore(fileURL: PhonePairingStore.defaultFile(in: phoneDir), secrets: InMemoryPhoneSecretStore())
         try phoneStore.save(id: UUID(uuidString: "11111111-1111-1111-1111-111111111111")!,
                             name: "OPPO Find X9 Pro",
                             secret: Data(repeating: 0x42, count: CompanionProtocol.secretLength),
-                            at: Self.fixedNow.addingTimeInterval(-86400))
+                            at: Self.fixedNow.addingTimeInterval(-86_400))
         let phoneController = PhoneController(store: phoneStore, pasteboard: FrozenPasteboard(),
                                               downloads: phoneDir, macName: "MacBook Pro",
                                               startsTransports: false, postsNotifications: false)
         let phoneSettings = settingsStore.box(for: PhoneFeature.info.id, PhoneSettings.self)
 
+        // 1. Main Frog tabbed menu bar hub across all 3 tabs (Frog, System, Usage)
+        let menuContent = FrogStatusMenu.Content(
+            stayAwakeRow: { AnyView(StayAwakeMenuRow(feature: stayFeature)) },
+            commandBar: .init(shortcut: CommandBarSettings.defaultShortcut) {},
+            clipboard: .init(shortcut: ClipboardSettings.defaultShortcut) {},
+            phone: LiveFrogStatusMenu.phoneRowState(controller: phoneController) {},
+            systemTab: .init(
+                content: { AnyView(MonitorOverview(model: monitorModel, presenter: .menuTab)) },
+                status: { AnyView(LiveStatus(model: monitorModel)) }
+            ),
+            usageTab: .init(
+                content: { AnyView(UsageMenuTabView(model: usageModel, openPage: {}, close: {})) },
+                status: { AnyView(UsagePopupStatus(model: usageModel)) }
+            )
+        )
+        let menuCaptures: [(String, FrogStatusMenu.Tab, CGSize)] = [
+            ("menu-frog", .frog, CGSize(width: FrogStatusMenu.width + 48, height: 320)),
+            ("menu-frog-system", .system, CGSize(width: FrogStatusMenu.width + 48, height: 590)),
+            ("menu-frog-usage", .usage, CGSize(width: FrogStatusMenu.width + 48, height: 560)),
+        ]
+        for (name, tab, size) in menuCaptures {
+            for dark in [false, true] {
+                let view = FrogStatusMenu(content: menuContent, initialTab: tab)
+                    .padding(24)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(dark ? Color(white: 0.14) : Color(white: 0.90))
+                try render(view, size: size, dark: dark,
+                           to: folder.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png"))
+            }
+        }
+
+        // 2. Menu bar items strip gallery (Frog, LLM usage, System monitor, Stay awake, Hidden bar)
+        for dark in [false, true] {
+            try render(
+                MenuBarGalleryView(dark: dark, now: Self.fixedNow),
+                size: CGSize(width: 780, height: 590),
+                dark: dark,
+                to: folder.appendingPathComponent("menubar-items-\(dark ? "dark" : "light").png")
+            )
+        }
+
+        // 3. Individual standalone feature popups (all unified at 292 pt width)
+        for dark in [false, true] {
+            let popup = StayAwakePopup(feature: stayFeature, model: stayFeature.model, settings: stayFeature.settings)
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(dark ? Color(white: 0.14) : Color(white: 0.90))
+            try render(popup, size: CGSize(width: StayAwakePopup.width + 48, height: 380), dark: dark,
+                       to: folder.appendingPathComponent("popup-stay-awake-\(dark ? "dark" : "light").png"))
+        }
+
+        for dark in [false, true] {
+            let popup = MonitorPopup(model: monitorModel, openPage: {}, close: {})
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(dark ? Color(white: 0.14) : Color(white: 0.90))
+            try render(popup, size: CGSize(width: MonitorPopup.width + 48, height: 610), dark: dark,
+                       to: folder.appendingPathComponent("popup-system-monitor-\(dark ? "dark" : "light").png"))
+        }
+
+        for dark in [false, true] {
+            let popup = UsagePopup(model: usageModel, openPage: {}, close: {})
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(dark ? Color(white: 0.14) : Color(white: 0.90))
+            try render(popup, size: CGSize(width: UsagePopup.width + 48, height: 540), dark: dark,
+                       to: folder.appendingPathComponent("popup-llm-usage-\(dark ? "dark" : "light").png"))
+        }
+
+        // 4. Settings window core & feature pages
+        let (env, settingsModel) = makeModel(enabled: true)
         let windowRoutes: [(String, SettingsRoute, CGSize)] = [
             ("page-general", .general, SettingsRootView.defaultSize),
             ("page-general-min", .general, SettingsRootView.minimumSize),
@@ -251,7 +320,6 @@ struct UICaptureTests {
             }
         }
 
-        // Render feature pages inside the real Settings window shell
         let featurePages: [(String, FeatureID, AnyView)] = [
             ("page-stay-awake", StayAwakeFeature.info.id, AnyView(StayAwakePage(feature: stayFeature, model: stayFeature.model, settings: stayFeature.settings, input: FakeInputService()))),
             ("page-phone", PhoneFeature.info.id, AnyView(PhonePage(phone: phoneController, settings: phoneSettings, setAutoSend: { _ in }))),
@@ -259,6 +327,7 @@ struct UICaptureTests {
             ("page-llm-usage", LLMUsageFeature.info.id, AnyView(UsagePage(model: usageModel))),
         ]
         for (name, id, pageView) in featurePages {
+            settingsModel.route = .feature(id)
             for dark in [false, true] {
                 let shell = FeaturePagePreviewShell(model: settingsModel, featureID: id, page: pageView)
                 try render(shell, size: SettingsRootView.defaultSize, dark: dark,
@@ -266,7 +335,7 @@ struct UICaptureTests {
             }
         }
 
-        // 5. Floating panels: Command bar & Clipboard history
+        // 5. Floating panels: Command bar, Clipboard history, Window switcher
         let cbRegistry = ActionRegistry()
         cbRegistry.register([
             Action(id: "phone.send", title: "Send clipboard to phone", keywords: ["phone"], symbol: "iphone") { _ in },
@@ -299,6 +368,8 @@ struct UICaptureTests {
             report: { _ in }
         )
         let cbModel = CommandBarModel(settings: cbSettings, dependencies: cbDeps)
+        cbModel.warm()
+        await cbModel.settled()
         cbModel.open()
         let cbIcons = CommandIconCache()
         let cbField = CommandFieldHandle()
@@ -310,18 +381,49 @@ struct UICaptureTests {
                        dark: dark, to: folder.appendingPathComponent("panel-command-bar-\(dark ? "dark" : "light").png"))
         }
 
-        // Clipboard history panel with 3 frozen items (relative to open time so labels stay stable)
+        // Clipboard history panel with 5 varied items (pinned link, code snippet, meeting note, email, sample image)
         let clipNow = Date()
         let clipStore = try await frozenStorage.clipboard()
-        _ = try await clipStore.record(ClipboardItem(kind: .text, text: "https://github.com/t1llo/frog/releases/tag/v2.0.1",
-                                                     source: ClipboardSource(bundleID: "net.imput.helium", name: "Helium"),
-                                                     date: clipNow.addingTimeInterval(-3600)))
-        _ = try await clipStore.record(ClipboardItem(kind: .text, text: "swift test -c release --disable-keychain",
-                                                     source: ClipboardSource(bundleID: "com.mitchellh.ghostty", name: "Ghostty"),
-                                                     date: clipNow.addingTimeInterval(-900)))
-        _ = try await clipStore.record(ClipboardItem(kind: .text, text: "Meeting notes: polish menu bar popup tabs and Stay awake controls before shipping.",
-                                                     source: ClipboardSource(bundleID: "md.obsidian", name: "Obsidian"),
-                                                     date: clipNow.addingTimeInterval(-180)))
+        let samplePNG = Self.makeSampleImagePNG()
+        let pinnedResult = try await clipStore.record(ClipboardItem(
+            kind: .link,
+            text: "https://github.com/t1llo/frog/releases/tag/v2.0.1",
+            source: ClipboardSource(bundleID: "net.imput.helium", name: "Helium"),
+            date: clipNow.addingTimeInterval(-3600)
+        ))
+        if let id = pinnedResult.id {
+            try await clipStore.setPinned(true, id: id)
+        }
+        _ = try await clipStore.record(ClipboardItem(
+            kind: .text,
+            text: "swift test -c release --disable-keychain",
+            source: ClipboardSource(bundleID: "com.mitchellh.ghostty", name: "Ghostty"),
+            date: clipNow.addingTimeInterval(-1200)
+        ))
+        _ = try await clipStore.record(ClipboardItem(
+            kind: .text,
+            text: "tillo@beffa.xyz",
+            source: ClipboardSource(bundleID: "com.apple.mail", name: "Mail"),
+            date: clipNow.addingTimeInterval(-600)
+        ))
+        if let samplePNG {
+            _ = try await clipStore.record(ClipboardItem(
+                kind: .image,
+                text: "",
+                payloads: [
+                    ClipboardPayload(type: ClipboardPayload.png, data: samplePNG),
+                    ClipboardPayload(type: ClipboardPayload.thumbnail, data: samplePNG),
+                ],
+                source: ClipboardSource(bundleID: "com.apple.screencaptureui", name: "Screenshot"),
+                date: clipNow.addingTimeInterval(-300)
+            ))
+        }
+        _ = try await clipStore.record(ClipboardItem(
+            kind: .text,
+            text: "Meeting notes: polish menu bar popup tabs and Stay awake controls before shipping.",
+            source: ClipboardSource(bundleID: "md.obsidian", name: "Obsidian"),
+            date: clipNow.addingTimeInterval(-120)
+        ))
         let clipModel = ClipboardModel(pasteboard: FrozenPasteboard())
         clipModel.attach(clipStore)
         try await Task.sleep(for: .milliseconds(100))
@@ -338,8 +440,43 @@ struct UICaptureTests {
                        dark: dark, to: folder.appendingPathComponent("panel-clipboard-\(dark ? "dark" : "light").png"))
         }
         clipModel.detach()
-        monitorModel.stop()
+
+        // Window switcher panel with 5 sample windows
+        let switcherModel = SwitcherModel()
+        switcherModel.mode = .list
+        switcherModel.rows = [
+            SwitcherRow(id: WindowID(rawValue: 1), pid: 101, title: "Frog 2.0 Roadmap — GitHub", appName: "Helium"),
+            SwitcherRow(id: WindowID(rawValue: 2), pid: 102, title: "Frog.xcodeproj — FrogStatusMenu.swift", appName: "Xcode"),
+            SwitcherRow(id: WindowID(rawValue: 3), pid: 103, title: "Release Notes — Personal Vault", appName: "Obsidian"),
+            SwitcherRow(id: WindowID(rawValue: 4), pid: 104, title: "zsh — ~/Documents/Personal/Repositories/frog", appName: "Ghostty", isOnOtherSpace: true),
+            SwitcherRow(id: WindowID(rawValue: 5), pid: 105, title: "Downloads", appName: "Finder", isMinimized: true),
+        ]
+        switcherModel.selected = WindowID(rawValue: 2)
+        let switcherSize = SwitcherLayout.size(rowCount: switcherModel.rows.count)
+        for dark in [false, true] {
+            let view = SwitcherPanelView(model: switcherModel, interactive: false)
+                .frame(width: switcherSize.width, height: switcherSize.height)
+                .padding(24)
+                .background(dark ? Color(white: 0.14) : Color(white: 0.90))
+            try render(view, size: CGSize(width: switcherSize.width + 48, height: switcherSize.height + 48),
+                       dark: dark, to: folder.appendingPathComponent("panel-window-switcher-\(dark ? "dark" : "light").png"))
+        }
+
         _ = env
+    }
+
+    private static func makeSampleImagePNG() -> Data? {
+        let size = NSSize(width: 240, height: 140)
+        let image = NSImage(size: size, flipped: false) { rect in
+            let gradient = NSGradient(starting: NSColor(srgbRed: 0.20, green: 0.68, blue: 0.44, alpha: 1),
+                                      ending: NSColor(srgbRed: 0.16, green: 0.46, blue: 0.78, alpha: 1))
+            gradient?.draw(in: rect, angle: 35)
+            NSColor.white.withAlphaComponent(0.22).setFill()
+            NSBezierPath(roundedRect: rect.insetBy(dx: 22, dy: 24), xRadius: 12, yRadius: 12).fill()
+            return true
+        }
+        guard let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return nil }
+        return rep.representation(using: .png, properties: [:])
     }
 
     private func render(_ view: some View, size: CGSize, dark: Bool, to url: URL) throws {
@@ -359,46 +496,8 @@ private final class NoopStayAwakePresence: StayAwakeMenuBarPresence {
     var isVisible = false
 }
 
-/// Visual rendering of the actual `NSMenu` that `StatusItemController` opens in Round 0.
-private struct NSMenuSnapshotView: View {
-    let menu: NSMenu
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            ForEach(Array(menu.items.enumerated()), id: \.offset) { _, item in
-                if item.isSeparatorItem {
-                    Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 1).padding(.vertical, 4).padding(.horizontal, 10)
-                } else if item.isSectionHeader {
-                    Text(item.title)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 2)
-                } else {
-                    HStack(spacing: 8) {
-                        if let img = item.image {
-                            Image(nsImage: img).renderingMode(.template).frame(width: 16)
-                                .foregroundStyle(item.isEnabled ? .primary : .secondary)
-                        }
-                        Text(item.title).font(.system(size: 13))
-                            .foregroundStyle(item.isEnabled ? .primary : .secondary)
-                        Spacer()
-                        if !item.keyEquivalent.isEmpty {
-                            Text("⌘\(item.keyEquivalent.uppercased())")
-                                .font(.system(size: 12)).foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.horizontal, 12).frame(height: 22)
-                }
-            }
-        }
-        .padding(.vertical, 6)
-        .frame(width: 240)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
-    }
-}
-
-/// Renders a single feature's page inside the real `SettingsRootView` sidebar & toolbar chrome.
+/// Renders a single feature's page inside the real `SettingsRootView` sidebar & toolbar chrome, including
+/// `FrogPageActionsKey` so page header actions (such as `Pair a phone` and `Refresh`) match the live window.
 private struct FeaturePagePreviewShell: View {
     let model: SettingsModel
     let featureID: FeatureID
@@ -422,7 +521,7 @@ private struct FeaturePagePreviewShell: View {
                     .onPreferenceChange(FrogPageSubtitleKey.self) { pageSubtitle = $0 }
                     .onPreferenceChange(FrogPageWidthKey.self) { pageWidth = $0 ?? FrogStyle.pageWidth }
             }
-            .overlay(alignment: .top) {
+            .overlayPreferenceValue(FrogPageActionsKey.self, alignment: .top) { actions in
                 HStack(alignment: .top, spacing: FrogStyle.space16) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(pageTitle ?? info?.name ?? "").font(FrogType.pageTitle).tracking(-0.3).foregroundStyle(FrogStyle.ink).lineLimit(1)
@@ -431,7 +530,12 @@ private struct FeaturePagePreviewShell: View {
                         }
                     }
                     Spacer(minLength: 0)
-                    if let info { FeatureSwitch(model: model, info: info).fixedSize().frame(height: 24) }
+                    HStack(spacing: FrogStyle.space8) {
+                        if let view = actions?.view { view }
+                        if let info { FeatureSwitch(model: model, info: info) }
+                    }
+                    .fixedSize()
+                    .frame(height: SettingsRootView.titleLineHeight)
                 }
                 .frame(maxWidth: pageWidth, alignment: .leading)
                 .padding(.top, SettingsRootView.windowButtonsMidline - SettingsRootView.titleLineHeight / 2)
@@ -486,6 +590,12 @@ private struct MenuBarGalleryView: View {
                 tile("Ring", strip: strip) { StayAwakeIcon(face: StayAwakeFace(style: .ring, on: true, startedAt: start, deadline: end, now: now)) }
                 tile("Time left", strip: strip) { StayAwakeIcon(face: StayAwakeFace(style: .time, on: true, startedAt: start, deadline: end, now: now)) }
             }
+            group("Hidden bar") {
+                tile("Shown", strip: strip) { mark(HelperMarks.arrowImage(expanded: true)) }
+                tile("Hidden", strip: strip) { mark(HelperMarks.arrowImage(expanded: false)) }
+                tile("Divider", strip: strip) { mark(HelperMarks.dividerImage(double: false)) }
+                tile("Always hidden", strip: strip) { mark(HelperMarks.dividerImage(double: true)) }
+            }
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -514,5 +624,12 @@ private struct MenuBarGalleryView: View {
             .renderingMode(image.isTemplate ? .template : .original)
             .foregroundStyle(.primary)
             .frame(width: image.size.width, height: 22)
+    }
+
+    private func mark(_ image: NSImage) -> some View {
+        Image(nsImage: image)
+            .renderingMode(.template)
+            .foregroundStyle(.primary)
+            .frame(width: max(image.size.width, 12), height: 18)
     }
 }

@@ -4,68 +4,81 @@ import FrogKit
 import ServiceManagement
 import SwiftUI
 
-/// Frog's own settings: opening at login, every feature with its switch, and where Frog keeps its files.
+/// Frog's own settings: identity and version at a glance, startup and settings folder, software updates, and every
+/// feature with its on/off switch.
 struct GeneralPage: View {
     let model: SettingsModel
     @State private var login = LoginItem()
 
     var body: some View {
+        let updates = UpdateService.shared
         FrogPage {
-            FrogSection("Startup", footer: login.problem) {
+            FrogPageHeader("General", subtitle: "Frog and its features")
+            FrogSection {
+                HStack(spacing: FrogStyle.space12) {
+                    FrogMark(size: 40)
+                    VStack(alignment: .leading, spacing: FrogStyle.space2) {
+                        Text("Frog").font(FrogType.title).foregroundStyle(FrogStyle.ink).lineLimit(1)
+                        Text("Version \(Self.version)").font(FrogType.small).foregroundStyle(FrogStyle.muted).lineLimit(1)
+                    }
+                    Spacer(minLength: FrogStyle.space8)
+                    if let version = updates.readyVersion {
+                        HStack(spacing: FrogStyle.space8) {
+                            FrogStatusLabel("Version \(version) ready", tone: .warning)
+                            Button("Install…") { updates.check() }.buttonStyle(.frog(.primary))
+                        }
+                    } else {
+                        FrogStatusLabel("Up to date", tone: .good)
+                    }
+                }
+                .padding(.vertical, FrogStyle.space10)
+            }
+            FrogSection("Startup & files", footer: login.problem) {
                 FrogRow("Open at login", caption: "Frog starts in the menu bar when you log in.") {
                     Toggle("Open at login", isOn: Binding(get: { login.enabled }, set: { login.set($0) }))
+                }
+                FrogRow("Settings folder", caption: (AppDirectories.support.path as NSString).abbreviatingWithTildeInPath) {
+                    Button("Show in Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([AppDirectories.support])
+                    }
+                }
+            }
+            FrogSection("Updates") {
+                if let version = updates.readyVersion {
+                    FrogRow("Version \(version) is ready", caption: "Frog installs it when it quits.") {
+                        Button("Install and Relaunch…") { updates.check() }
+                            .buttonStyle(.frog(.primary))
+                    }
+                }
+                FrogRow("Check automatically", caption: "Check for new Frog releases in the background.") {
+                    Toggle("Check automatically", isOn: Binding(
+                        get: { updates.automaticChecks },
+                        set: { updates.setAutomaticChecks($0) }
+                    ))
+                    .disabled(!updates.isStarted)
+                }
+                FrogRow("Download updates automatically", caption: "Prepare updates in the background and install on quit.") {
+                    Toggle("Download updates automatically", isOn: Binding(
+                        get: { updates.automaticDownloads },
+                        set: { updates.setAutomaticDownloads($0) }
+                    ))
+                    .disabled(!updates.isStarted || !updates.automaticChecks)
+                }
+                FrogRow("Software updates", caption: updates.isStarted ? "Current version: \(Self.version)" : "Automatic updates run in the signed Frog app.") {
+                    Button("Check for Updates") { updates.check() }
+                        .frogDisabledShowingReason(updates.canCheck ? nil : (updates.isStarted ? "Checking…" : "Signed app only"))
                 }
             }
             FrogSection("Features", count: model.features.count) {
                 ForEach(model.features, id: \.id) { info in
                     FrogRow(info.name, caption: info.summary) {
-                        Button { model.route = .feature(info.id) } label: {
+                        Button { model.navigate(to: .feature(info.id)) } label: {
                             FrogIconTile(symbol: info.symbol, tint: FeatureTints.tint(for: info.id), size: .list,
                                          dimmed: !model.isEnabled(info.id))
                         }
                         .buttonStyle(.plain).help("Open \(info.name)")
                     } control: {
                         FeatureSwitch(model: model, info: info)
-                    }
-                }
-            }
-            FrogSection("Updates") {
-                if let version = UpdateService.shared.readyVersion {
-                    FrogRow("Version \(version) is ready", caption: "Frog installs it when it quits.") {
-                        Button("Install and Relaunch…") {
-                            UpdateService.shared.check()
-                        }
-                        .buttonStyle(.frog(.primary))
-                    }
-                }
-                FrogRow("Check automatically", caption: "Check for new Frog releases in the background.") {
-                    Toggle("Check automatically", isOn: Binding(
-                        get: { UpdateService.shared.automaticChecks },
-                        set: { UpdateService.shared.setAutomaticChecks($0) }
-                    ))
-                    .disabled(!UpdateService.shared.isStarted)
-                }
-                FrogRow("Download updates automatically", caption: "Prepare updates in the background and install on quit.") {
-                    Toggle("Download updates automatically", isOn: Binding(
-                        get: { UpdateService.shared.automaticDownloads },
-                        set: { UpdateService.shared.setAutomaticDownloads($0) }
-                    ))
-                    .disabled(!UpdateService.shared.isStarted || !UpdateService.shared.automaticChecks)
-                }
-                FrogRow("Software updates", caption: "Current version: \(Self.version)") {
-                    Button("Check for Updates") {
-                        UpdateService.shared.check()
-                    }
-                    .disabled(!UpdateService.shared.canCheck)
-                }
-            }
-            FrogSection("About") {
-                FrogRow("Version", caption: Self.version) {
-                    FrogMark(size: 24)
-                }
-                FrogRow("Settings", caption: (AppDirectories.support.path as NSString).abbreviatingWithTildeInPath) {
-                    Button("Show in Finder") {
-                        NSWorkspace.shared.activateFileViewerSelecting([AppDirectories.support])
                     }
                 }
             }

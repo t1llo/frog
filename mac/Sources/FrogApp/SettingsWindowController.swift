@@ -49,7 +49,13 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     /// Shows the window on `route` (or where it was), in front, with Frog active.
     func show(_ route: SettingsRoute? = nil) {
-        if let route { model.route = route }
+        if let route {
+            if window.isVisible {
+                model.navigate(to: route)
+            } else {
+                model.route = route
+            }
+        }
         if window.contentViewController == nil { attachContent() }
         if let app = NSApp, app.activationPolicy() != .regular { app.setActivationPolicy(.regular) }
         if window.isMiniaturized { window.deminiaturize(nil) }

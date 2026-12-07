@@ -1,20 +1,53 @@
 import AppKit
 import FrogCore
 import FrogKit
+import FrogMenuBar
+import SwiftUI
 
-/// Frog's menu bar item: its face, and the `StatusMenu`. Installed before anything else is built.
+@MainActor
+private final class WeakStatusControllerBox {
+    weak var value: StatusItemController?
+}
+
+/// Frog's main menu bar item: installed immediately at launch before `AppEnvironment` is built so the icon appears
+/// in the menu bar within milliseconds. Left-click opens the tabbed `FrogStatusMenu` popover (constructed lazily on
+/// first click); right-click opens the lightweight `StatusMenu` context menu.
 @MainActor
 final class StatusItemController {
-    let item: NSStatusItem
+    let menuBarItem: MenuBarItem
     let menu = StatusMenu()
+    weak var environment: AppEnvironment?
+    var openSettings: (SettingsRoute?) -> Void = { _ in } {
+        didSet { menu.openSettings = openSettings }
+    }
+    var installReadyUpdate: () -> Void = {} {
+        didSet { menu.installReadyUpdate = installReadyUpdate }
+    }
 
     init() {
-        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.autosaveName = "xyz.beffa.frog.main"
-        item.button?.image = FrogMenuIcon.image
-        item.button?.toolTip = "Frog"
-        item.button?.setAccessibilityLabel("Frog")
-        item.menu = menu.menu
+        let box = WeakStatusControllerBox()
+        let item = MenuBarItem(id: "main") {
+            Image(nsImage: FrogMenuIcon.image)
+                .renderingMode(.template)
+                .foregroundStyle(.primary)
+        } popup: {
+            LiveFrogStatusMenu(
+                environment: box.value?.environment,
+                openSettings: { route in box.value?.openSettings(route) },
+                installUpdate: { box.value?.installReadyUpdate() },
+                close: { box.value?.menuBarItem.closePopup() }
+            )
+        }
+        item.toolTip = "Frog"
+        item.accessibilityLabel = "Frog"
+        self.menuBarItem = item
+        box.value = self
+        item.secondaryMenu = { [weak self] in
+            guard let self else { return nil }
+            self.menu.rebuild()
+            return self.menu.menu
+        }
+        item.isVisible = true
     }
 }
 

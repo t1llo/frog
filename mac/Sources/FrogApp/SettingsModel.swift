@@ -19,12 +19,37 @@ enum SettingsRoute: Hashable {
 final class SettingsModel {
     var route: SettingsRoute = .general
     var query = ""
+    private(set) var backStack: [SettingsRoute] = []
+    private(set) var forwardStack: [SettingsRoute] = []
     @ObservationIgnored let host: FeatureHost
     @ObservationIgnored let settings: SettingsStore
     @ObservationIgnored let modelManager: ModelManager?
     @ObservationIgnored private let log = Log(category: "settings-window")
     @ObservationIgnored private var toggleTasks: [FeatureID: Task<Void, Never>] = [:]
     @ObservationIgnored private var toggleGenerations: [FeatureID: UInt64] = [:]
+
+    var canGoBack: Bool { !backStack.isEmpty }
+    var canGoForward: Bool { !forwardStack.isEmpty }
+
+    /// Moves to `next`, recording the current page on the back stack and clearing forward history.
+    func navigate(to next: SettingsRoute) {
+        guard next != route else { return }
+        backStack.append(route)
+        forwardStack.removeAll()
+        route = next
+    }
+
+    func goBack() {
+        guard let previous = backStack.popLast() else { return }
+        forwardStack.append(route)
+        route = previous
+    }
+
+    func goForward() {
+        guard let next = forwardStack.popLast() else { return }
+        backStack.append(route)
+        route = next
+    }
 
     init(host: FeatureHost, settings: SettingsStore, modelManager: ModelManager? = nil) {
         self.host = host
@@ -103,10 +128,10 @@ final class SettingsModel {
     func openFirstMatch() {
         let query = query.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return }
-        if Self.matches("General", query) { route = .general }
-        else if Self.matches("Appearance", query) { route = .appearance }
-        else if Self.matches("Models", query) { route = .models }
-        else if let first = groups(matching: query).first?.features.first { route = .feature(first.id) }
+        if Self.matches("General", query) { navigate(to: .general) }
+        else if Self.matches("Appearance", query) { navigate(to: .appearance) }
+        else if Self.matches("Models", query) { navigate(to: .models) }
+        else if let first = groups(matching: query).first?.features.first { navigate(to: .feature(first.id)) }
         else { return }
         self.query = ""
     }

@@ -148,8 +148,8 @@ struct OverviewContent: View {
                   ?? "Memory in use as Activity Monitor counts it: app memory, wired and compressed.")
     }
 
-    /// Free space on the startup disk, as Finder counts it: what is free, its share of the disk, a meter filled with
-    /// that free share, and how free space changed since about this time yesterday.
+    /// Free space on the startup disk, as Finder counts it: what is free, what share of the disk is used (matching
+    /// Memory's used-space bar directly above), and how free space changed since yesterday once available.
     private var storage: some View {
         let storage = snapshot.storage
         return VStack(alignment: .leading, spacing: 6) {
@@ -157,18 +157,20 @@ struct OverviewContent: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 if let storage {
                     Text(MonitorFormat.diskBytes(storage.available)).font(GraphStyle.figure).monospacedDigit()
-                    Text("free · \(Int((storage.freeFraction * 100).rounded()))% of \(MonitorFormat.diskBytes(storage.total))")
+                    Text("free · \(Int((storage.usedFraction * 100).rounded()))% used of \(MonitorFormat.diskBytes(storage.total))")
                         .font(FrogType.small).foregroundStyle(FrogStyle.muted).monospacedDigit().lineLimit(1)
                 } else {
                     SkeletonText(font: GraphStyle.figure, width: 64, height: 12)
                 }
             }
-            // It fills with the free share the headline names, and turns warning under 15% free, critical under 5%.
-            FrogMeter(storage?.freeFraction ?? 0,
+            // Fills with the used share (matching Memory above), turning warning at 85% used and critical at 95%.
+            FrogMeter(storage?.usedFraction ?? 0,
                       tint: storage.map { FrogStyle.level($0.usedFraction, warning: 0.85, critical: 0.95) } ?? FrogStyle.accent)
             if let storage {
-                Text(MonitorFormat.storageChange(storage.changeSinceDayAgo))
-                    .font(FrogType.small).foregroundStyle(FrogStyle.muted).monospacedDigit().lineLimit(1)
+                if let change = storage.changeSinceDayAgo {
+                    Text(MonitorFormat.storageChange(change))
+                        .font(FrogType.small).foregroundStyle(FrogStyle.muted).monospacedDigit().lineLimit(1)
+                }
             } else {
                 SkeletonText(font: FrogType.small, width: 120, height: 10)
             }

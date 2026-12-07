@@ -19,15 +19,16 @@ struct StayAwakeStatusCard: View {
     var body: some View {
         let on = model.isEnabled
         HStack(spacing: FrogStyle.space12) {
-            FrogIconTile(symbol: on ? "cup.and.saucer.fill" : "cup.and.saucer", tint: stayAwakeTint,
-                         size: compact ? .list : .header)
+            if !compact {
+                FrogIconTile(symbol: on ? "cup.and.saucer.fill" : "cup.and.saucer", tint: stayAwakeTint, size: .header)
+            }
             VStack(alignment: .leading, spacing: FrogStyle.space2) {
                 Text(model.title).font(compact ? FrogType.rowMedium : FrogType.title).foregroundStyle(FrogStyle.ink)
                     .lineLimit(1)
                 // The time left counts down by the minute while a session with an end runs.
                 TimelineView(.periodic(from: .now, by: 30)) { _ in
                     Text(model.caption(at: model.now)).font(FrogType.small).foregroundStyle(FrogStyle.muted)
-                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(3).fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: FrogStyle.space8)
@@ -155,7 +156,8 @@ struct StayAwakeScreenRow: View {
     var body: some View {
         FrogRow("Keep the screen on", caption: !model.isEnabled ? "Available while this Mac is kept awake."
                 : settings.keepScreenOn ? "The display stays lit as well." : "The display can sleep while apps keep running.") {
-            Toggle("Keep the screen on", isOn: Binding(get: { settings.keepScreenOn },
+            // While no session runs, rest the disabled knob on the off side so it never looks active.
+            Toggle("Keep the screen on", isOn: Binding(get: { model.isEnabled && settings.keepScreenOn },
                                                        set: { on in feature.update { $0.keepScreenOn = on } }))
                 .labelsHidden().toggleStyle(.frogSwitch).controlSize(.small).disabled(!model.isEnabled)
         }
@@ -330,40 +332,132 @@ struct StayAwakePage: View {
     }
 }
 
-/// The menu bar cup's popup: the status card, how long, and the session's settings.
-struct StayAwakePopup: View {
+/// Stay awake row inside Frog's main menu bar popover: orange cup tile, title, inline duration picker while off
+/// (or session end time while on), and a trailing switch aligned to the menu's two edges.
+struct StayAwakeMenuRow: View {
     let feature: StayAwakeFeature
     let model: StayAwakeModel
     let settings: SettingsBox<StayAwakeSettings>
 
+    init(feature: StayAwakeFeature) {
+        self.feature = feature
+        self.model = feature.model
+        self.settings = feature.settings
+    }
+
     var body: some View {
         let value = settings.value
-        VStack(alignment: .leading, spacing: FrogStyle.panelCardGap) {
-            StayAwakeStatusCard(feature: feature, model: model, compact: true)
-                .padding(.horizontal, FrogStyle.rowInset)
-                .frogCardSurface()
-            VStack(alignment: .leading, spacing: 0) {
-                FrogRow("Duration") { StayAwakeDurationPicker(feature: feature, settings: value, compact: true) }
-                if value.duration == .custom {
-                    FrogRow("Custom length") {
-                        StayAwakeCustomDuration(current: value.customMinutes) { minutes in feature.chooseCustom(minutes) }
+        VStack(alignment: .leading, spacing: FrogStyle.space2) {
+            HStack(spacing: FrogStyle.space10) {
+                FrogIconTile(symbol: model.isEnabled ? "cup.and.saucer.fill" : "cup.and.saucer",
+                             tint: stayAwakeTint, size: .sidebar)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(StayAwakeFeature.info.name).font(FrogType.row).foregroundStyle(FrogStyle.ink).lineLimit(1)
+                    if model.isEnabled {
+                        Text(model.deadline.map { "Until \($0.formatted(date: .omitted, time: .shortened))" } ?? "Until turned off")
+                            .font(FrogType.small).foregroundStyle(FrogStyle.muted).lineLimit(1)
+                            .frame(height: FrogStyle.compactHeight - FrogStyle.space4, alignment: .leading)
+                    } else {
+                        FrogDropdown(selected: value.duration,
+                                     sections: [FrogDropdownSection(values: StayAwakeDurationPicker.options(value.duration))],
+                                     width: 112, compact: true,
+                                     item: { FrogDropdownItem(StayAwakeDurationPicker.title(of: $0, settings: value, short: true)) }) { choice in
+                            feature.update { $0.duration = choice }
+                        }
+                        .fitToContent()
+                        .accessibilityLabel("Stay-awake duration")
+                        // Align the value text with "Stay awake" above; only the hover fill reaches past.
+                        .padding(.leading, -7)
+                        .frame(height: FrogStyle.compactHeight - FrogStyle.space4)
                     }
                 }
-                if value.duration == .untilTime {
-                    FrogRow("Until") { StayAwakeUntilPicker(feature: feature, settings: value, compact: true) }
-                }
-                StayAwakeScreenRow(feature: feature, model: model, settings: value)
-                StayAwakeLidRows(feature: feature, model: model, on: value.lidClosed, showsAccess: false)
-                if let notice = model.notice {
-                    FrogRowNote(String(notice.prefix(300)), tone: FrogStyle.warning)
-                }
+                Spacer(minLength: FrogStyle.space6)
+                Toggle("Stay awake", isOn: Binding(get: { model.isEnabled }, set: { feature.setEnabled($0) }))
+                    .labelsHidden().toggleStyle(.frogSwitch).controlSize(.small)
+                    .accessibilityHint("Keep this Mac awake")
             }
-            .padding(.horizontal, FrogStyle.rowInset)
-            .frogCardSurface()
+            .padding(.horizontal, FrogStyle.rowPadding).padding(.vertical, FrogStyle.space6)
+            if let notice = model.notice {
+                Text(String(notice.prefix(300))).font(FrogType.caption)
+                    .foregroundStyle(FrogStyle.warning).lineLimit(2)
+                    .padding(.horizontal, FrogStyle.rowPadding).padding(.bottom, FrogStyle.space6)
+                    .help("Open Stay awake for details.")
+            }
         }
-        .padding(FrogStyle.panelCardInset)
-        .frame(width: 340)
+        .task { await model.refresh() }
+    }
+}
+
+/// The menu bar cup's popup: unified with MonitorPopup and UsagePopup (292 pt wide, 40 pt header with open-page
+/// action, cards inset by `panelCardInset`, and `FrogFooter` on `frogFooterBand()`).
+struct StayAwakePopup: View {
+    static let width: CGFloat = 292
+    let feature: StayAwakeFeature
+    let model: StayAwakeModel
+    let settings: SettingsBox<StayAwakeSettings>
+    var openPage: () -> Void = {}
+    var close: () -> Void = {}
+
+    var body: some View {
+        let value = settings.value
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: FrogStyle.space8) {
+                    FrogIconTile(symbol: model.isEnabled ? "cup.and.saucer.fill" : "cup.and.saucer",
+                                 tint: stayAwakeTint, size: .sidebar)
+                    Text(StayAwakeFeature.info.name).font(FrogType.section).lineLimit(1).fixedSize()
+                    Spacer(minLength: FrogStyle.space6)
+                    IconAction("Open Stay awake", symbol: "arrow.up.forward.app", bordered: true) {
+                        close()
+                        openPage()
+                    }
+                }
+                .padding(.horizontal, FrogStyle.cardPadding).frame(height: 40)
+                VStack(alignment: .leading, spacing: FrogStyle.panelCardGap) {
+                    StayAwakeStatusCard(feature: feature, model: model, compact: true)
+                        .padding(.horizontal, FrogStyle.rowInset)
+                        .frogCardSurface()
+                    VStack(alignment: .leading, spacing: 0) {
+                        FrogRow("Duration") { StayAwakeDurationPicker(feature: feature, settings: value, compact: true) }
+                        if value.duration == .custom {
+                            FrogRow("Custom length") {
+                                StayAwakeCustomDuration(current: value.customMinutes) { minutes in feature.chooseCustom(minutes) }
+                            }
+                        }
+                        if value.duration == .untilTime {
+                            FrogRow("Until") { StayAwakeUntilPicker(feature: feature, settings: value, compact: true) }
+                        }
+                        StayAwakeScreenRow(feature: feature, model: model, settings: value)
+                        StayAwakeLidRows(feature: feature, model: model, on: value.lidClosed, showsAccess: false)
+                        if let notice = model.notice {
+                            FrogRowNote(String(notice.prefix(300)), tone: FrogStyle.warning)
+                        }
+                    }
+                    .padding(.horizontal, FrogStyle.rowInset)
+                    .frogCardSurface()
+                }
+                .padding(.bottom, FrogStyle.space8)
+            }
+            .padding([.horizontal, .top], FrogStyle.panelCardInset)
+            FrogFooter {
+                TimelineView(.periodic(from: .now, by: 30)) { _ in
+                    FrogFooterStatus(footerStatusText, tone: model.isEnabled ? .good : .off)
+                }
+            } actions: {
+                FrogFooterHint("Close", keys: "esc", action: close)
+            }
+        }
+        .frame(width: Self.width).fixedSize(horizontal: false, vertical: true)
+        .font(FrogType.body).foregroundStyle(FrogStyle.ink).tint(FrogStyle.accent).controlSize(.small)
         .frogPanel()
         .task { await model.refresh() }
+    }
+
+    private var footerStatusText: String {
+        guard model.isEnabled else { return "Off" }
+        if let deadline = model.deadline {
+            return "Until \(deadline.formatted(date: .omitted, time: .shortened))"
+        }
+        return "Active"
     }
 }

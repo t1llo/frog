@@ -12,6 +12,11 @@ public import SwiftUI
 @MainActor
 public protocol StayAwakeMenuBarPresence: AnyObject {
     var isVisible: Bool { get set }
+    func closePopup()
+}
+
+public extension StayAwakeMenuBarPresence {
+    func closePopup() {}
 }
 
 extension MenuBarItem: StayAwakeMenuBarPresence {}
@@ -64,7 +69,13 @@ public final class StayAwakeFeature: Feature {
                            label: { StayAwakeItemLabel(model: model, settings: settings) },
                            popup: { [weak feature] in
                                if let feature {
-                                   StayAwakePopup(feature: feature, model: model, settings: settings)
+                                   StayAwakePopup(
+                                       feature: feature,
+                                       model: model,
+                                       settings: settings,
+                                       openPage: { [weak feature] in feature?.context.showOwnPage() },
+                                       close: { [weak feature] in feature?.menuBarItem?.closePopup() }
+                                   )
                                }
                            })
     }
@@ -113,6 +124,11 @@ public final class StayAwakeFeature: Feature {
 
     public func settingsView() -> AnyView {
         AnyView(StayAwakePage(feature: self, model: model, settings: settings, input: input))
+    }
+
+    /// Compact row for Frog's main menu bar popover.
+    public func menuRow() -> AnyView {
+        AnyView(StayAwakeMenuRow(feature: self))
     }
 
     // MARK: Changes from the page, the popup and actions

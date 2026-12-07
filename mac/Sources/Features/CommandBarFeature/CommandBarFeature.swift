@@ -92,7 +92,7 @@ public final class CommandBarFeature: Feature {
     // MARK: Showing
 
     /// The shortcut: opens the bar, or closes it when it is open.
-    func toggle() {
+    public func toggle() {
         guard let panel, let model else { return }
         if panel.isShown { panel.hide(); return }
         Perf.measureSync("shortcut to command bar") {
@@ -103,6 +103,9 @@ public final class CommandBarFeature: Feature {
             field.focus(text: model.query)
         }
     }
+
+    /// Configured global shortcut shown in Frog's main menu bar popover.
+    public var activeShortcut: KeyCombo? { settings.value.shortcut }
 
     var isShown: Bool { panel?.isShown ?? false }
     /// Why the shortcut is not registered, as the page shows it.

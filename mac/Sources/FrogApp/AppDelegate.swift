@@ -216,13 +216,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.environment = environment
         environment.connectShortcutDirectory()
         FrogAppearance.shared.attach(environment.settings)
+        statusItem.environment = environment
         statusItem.menu.runningFeatures = { [weak environment] in
             guard let host = environment?.features else { return [] }
             return host.catalog.map { $0.info }.filter { host.running[$0.id] != nil }
         }
-        statusItem.menu.openSettings = { [weak self] route in self?.showSettings(route) }
+        statusItem.openSettings = { [weak self] route in self?.showSettings(route) }
         statusItem.menu.readyUpdateVersion = { UpdateService.shared.readyVersion }
-        statusItem.menu.installReadyUpdate = { UpdateService.shared.installReadyUpdate() }
+        statusItem.installReadyUpdate = { UpdateService.shared.installReadyUpdate() }
         environment.services.register((any AppNavigation).self, WeakAppNavigation(self))
         installOpenFeatureObserver()
         NSApp.mainMenu = MainMenu.build(target: self)

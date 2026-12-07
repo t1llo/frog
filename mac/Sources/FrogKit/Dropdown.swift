@@ -38,6 +38,7 @@ public struct FrogDropdown<Value: Hashable>: View {
     var searchPrompt: String?
     var placeholder: String?
     var warning: String?
+    private var fitsContent = false
 
     @State private var showing = false
     @Environment(\.frogRowTitle) private var rowTitle
@@ -72,7 +73,7 @@ public struct FrogDropdown<Value: Hashable>: View {
         let current = listed || placeholder == nil ? item(selected) : nil
         let value = current?.title ?? placeholder ?? ""
         Button { showing.toggle() } label: {
-            FrogDropdownLabel(value: value, symbol: current?.symbol, width: width,
+            FrogDropdownLabel(value: value, symbol: current?.symbol, width: fitsContent ? nil : width,
                               height: compact ? FrogStyle.compactHeight : FrogStyle.controlHeight,
                               pressed: showing, warning: warning != nil)
                 .opacity(enabled ? 1 : FrogStyle.disabledOpacity)
@@ -90,6 +91,13 @@ public struct FrogDropdown<Value: Hashable>: View {
                 .environment(\.frogRowTitle, nil)
         }
         .onChange(of: enabled) { _, on in if !on { showing = false } }
+    }
+
+    /// Hugs the current value rather than filling `width`, for inline rows such as Stay awake's menu row.
+    public func fitToContent() -> Self {
+        var copy = self
+        copy.fitsContent = true
+        return copy
     }
 }
 

@@ -93,4 +93,21 @@ struct ResizingHostingViewTests {
         try await Task.sleep(for: .milliseconds(20))
         #expect(deferredSizes.last?.height == 120)
     }
+
+    @Test func mutualExclusionClosesSiblingWithoutClosingSender() {
+        let frog = MenuBarItem(id: "main", label: { Text("Frog") }, popup: { Text("Frog") })
+        let monitor = MenuBarItem(id: "system-monitor", label: { Text("Sys") }, popup: { Text("Sys") })
+        var frogClosed = 0
+        var monitorClosed = 0
+        frog.onClosePopup = { frogClosed += 1 }
+        monitor.onClosePopup = { monitorClosed += 1 }
+
+        NotificationCenter.default.post(name: .frogMenuPopupWillOpen, object: "main")
+        #expect(frogClosed == 0)
+        #expect(monitorClosed == 1)
+
+        NotificationCenter.default.post(name: .frogMenuPopupWillOpen, object: "system-monitor")
+        #expect(frogClosed == 1)
+        #expect(monitorClosed == 1)
+    }
 }

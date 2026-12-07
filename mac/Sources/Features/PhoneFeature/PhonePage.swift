@@ -18,7 +18,7 @@ struct PhonePage: View {
         FrogPage {
             FrogPageHeader("Phone", subtitle: "Clipboard and files, shared with Frog Companion on Android") {
                 if phone.pairing == nil, !phone.phones.isEmpty {
-                    Button("Pair a phone", action: pair).buttonStyle(.frog())
+                    FrogAddButton("Pair a phone", action: pair)
                 }
             }
             if let pairing = phone.pairing {
@@ -137,9 +137,9 @@ private struct PhoneRow: View {
 
     var body: some View {
         FrogRow(paired.name, icon: { FrogIconTile(symbol: "iphone", tint: .green, size: .list) }) {
-            HStack(spacing: 8) {
+            HStack(spacing: FrogStyle.space8) {
                 FrogStatusLabel(connection.label, tone: connection == .offline ? .off : .good)
-                IconAction("Unpair", symbol: "xmark", destructive: true, action: unpair)
+                Button("Unpair", action: unpair).buttonStyle(.frog(.destructive))
             }
         }
     }
@@ -153,6 +153,7 @@ private struct PhoneSendSection: View {
     var body: some View {
         FrogSection("Send") {
             let paired = !phone.phones.isEmpty
+            let offline = paired && phone.overall == .offline
             FrogRow("Send copies automatically", caption: paired ? "Text and images. Never passwords or keys." : "Pair a phone first.") {
                 Toggle("Send copies automatically", isOn: $autoSend)
                     .labelsHidden().toggleStyle(.frogSwitch).disabled(!paired)
@@ -161,10 +162,17 @@ private struct PhoneSendSection: View {
                 FrogRow("Clipboard", caption: "Also files copied in Finder") {
                     Button("Send") {
                         Task { notice = await phone.sendClipboard() }
-                    }.buttonStyle(.frog())
+                    }
+                    .buttonStyle(.frog())
+                    .frogDisabled(offline ? "Phone is offline" : nil)
                 }
                 FrogRow("Files", caption: "Up to 200 MB each") {
-                    Button("Choose…", action: chooseFiles).buttonStyle(.frog())
+                    Button("Choose…", action: chooseFiles)
+                        .buttonStyle(.frog())
+                        .frogDisabled(offline ? "Phone is offline" : nil)
+                }
+                if offline {
+                    FrogRowNote("Your phone is offline. Open Frog Companion on the same Wi-Fi or nearby Bluetooth to send.")
                 }
             }
             if let notice { FrogRowNote(notice) }

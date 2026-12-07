@@ -164,8 +164,11 @@ public final class ClipboardFeature: Feature {
         if panel?.isShown == true { panel?.hide() } else { openPanel() }
     }
 
+    /// Configured global shortcut shown in Frog's main menu bar popover.
+    public var activeShortcut: KeyCombo? { settings.value.shortcut }
+
     /// Captures the app in front first, then shows the panel, so Return pastes there.
-    func openPanel() {
+    public func openPanel() {
         guard running, let panel, !panel.isShown, opening == nil else { return }
         let generation = generation
         opening = Task { [weak self] in
