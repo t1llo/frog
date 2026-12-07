@@ -24,8 +24,18 @@ class GlideInput(private val host: Host) {
         /** Letter keys as laid out now, or null when this layout can't be glided on. */
         fun glideKeyboard(): GlideKeyboard?
 
-        /** Touch [pointerId] just became a glide: drop its press highlight, preview and long-press. */
+        /**
+         * Touch [pointerId] just became a glide: drop its press highlight, preview and long-press, and
+         * mark it done so nothing else types its key.
+         */
         fun onGlideStarted(pointerId: Int)
+
+        /**
+         * The glide on [pointerId] typed nothing, so its touch is a key press again, released at ([x], [y]):
+         * undo [onGlideStarted]'s done mark and, when [retarget], move it to the letter under ([x], [y]).
+         * Called just before [up] returns false, while the view still holds the touch.
+         */
+        fun onGlideReverted(pointerId: Int, x: Float, y: Float, retarget: Boolean)
 
         /** The trail to draw into, writing the key-area → trail offset into [offset]; null for none. */
         fun glideTrail(offset: FloatArray): GlideTrail?
@@ -42,7 +52,8 @@ class GlideInput(private val host: Host) {
         /** The glide so far, about every 100 ms while it grows, for live suggestions. */
         fun onGlideUpdate(stroke: GlideStroke)
 
-        fun onGlideEnd(stroke: GlideStroke)
+        /** The glide lifted; returns true when it typed a word, false when it found none (the key is typed instead). */
+        fun onGlideEnd(stroke: GlideStroke): Boolean
 
         fun onGlideCancel()
     }
@@ -84,10 +95,12 @@ class GlideInput(private val host: Host) {
 
     /** A new touch went down; [letterKey] says whether it landed on a letter of a letters layout. */
     fun down(pointerId: Int, x: Float, y: Float, time: Long, letterKey: Boolean) {
+        // A glide in progress keeps its finger; other fingers are ignored until it lifts.
+        if (isGliding) return
         // A letter still held when the next key goes down is two-thumb rollover: fast typing.
-        if (this.pointerId != NO_POINTER && !isGliding) lastLetterUpTime = time
+        if (this.pointerId != NO_POINTER) lastLetterUpTime = time
         this.pointerId = NO_POINTER
-        if (isGliding || !enabled || !letterKey) return
+        if (!enabled || !letterKey) return
         val kb = host.glideKeyboard() ?: return
         keyboard = kb
         this.pointerId = pointerId
@@ -109,37 +122,45 @@ class GlideInput(private val host: Host) {
      * something else (a long-press popup, a committed key), which rules out a glide.
      */
     fun move(event: MotionEvent, index: Int, blocked: Boolean): Boolean {
-        if (event.getPointerId(index) != pointerId) return false
+        if (!startMove(event.getPointerId(index), blocked)) return false
+        val history = event.historySize
+        for (h in 0 until history) {
+            sample(event.getHistoricalX(index, h), event.getHistoricalY(index, h), event.getHistoricalEventTime(h))
+        }
+        sample(event.getX(index), event.getY(index), event.eventTime)
+        return finishMove(event.eventTime)
+    }
+
+    /**
+     * [move] without a [MotionEvent]: [startMove], then [sample] for every sample oldest first, then
+     * [finishMove]. [startMove] returns false when [pointerId] isn't a possible glide (skip the rest).
+     */
+    fun startMove(pointerId: Int, blocked: Boolean): Boolean {
+        if (pointerId != this.pointerId || pointerId == NO_POINTER) return false
         if (blocked && !isGliding) {
-            pointerId = NO_POINTER
+            this.pointerId = NO_POINTER
             return false
         }
-        val history = event.historySize
-        for (h in 0..history) {
-            val x: Float
-            val y: Float
-            val t: Long
-            if (h < history) {
-                x = event.getHistoricalX(index, h)
-                y = event.getHistoricalY(index, h)
-                t = event.getHistoricalEventTime(h)
-            } else {
-                x = event.getX(index)
-                y = event.getY(index)
-                t = event.eventTime
-            }
-            record(x, y, t, force = false)
-            if (isGliding) {
-                trail?.add(x + trailOffset[0], y + trailOffset[1], t)
-            } else if (detector.move(x, y, t)) {
-                begin(t)
-            }
+        return true
+    }
+
+    /** One sample of the current move; see [startMove]. */
+    fun sample(x: Float, y: Float, time: Long) {
+        record(x, y, time, force = false)
+        if (isGliding) {
+            trail?.add(x + trailOffset[0], y + trailOffset[1], time)
+        } else if (detector.move(x, y, time)) {
+            begin(time)
         }
+    }
+
+    /** Ends the current move at [eventTime]; returns true when the pointer is gliding (the view leaves the move alone). */
+    fun finishMove(eventTime: Long): Boolean {
         if (isGliding) {
             host.invalidateTrail()
             val kb = keyboard
-            if (kb != null && event.eventTime - lastUpdateTime >= UPDATE_MS && pathLength - lastUpdateLength >= kb.keyWidth * 0.5f) {
-                lastUpdateTime = event.eventTime
+            if (kb != null && eventTime - lastUpdateTime >= UPDATE_MS && pathLength - lastUpdateLength >= kb.keyWidth * 0.5f) {
+                lastUpdateTime = eventTime
                 lastUpdateLength = pathLength
                 listener?.onGlideUpdate(snapshot(kb))
             }
@@ -148,12 +169,14 @@ class GlideInput(private val host: Host) {
     }
 
     /**
-     * The pointer lifted. Returns true when it was a glide and has been handed to the listener; false
-     * when the view should treat the touch as usual (including a "glide" that never left its key,
-     * which is just a tap with a rolling finger).
+     * The pointer lifted. Call it while the view still holds the touch. Returns true when it was a
+     * glide that typed a word; false when the view should treat the touch as a key press: no glide, a
+     * "glide" that never left its key (a tap with a rolling finger: its key), or a short one that
+     * decoded to no word (the letter under the finger, like a slide to the neighbour).
+     * [Host.onGlideReverted] has handed such a touch back by then.
      */
     fun up(pointerId: Int, x: Float, y: Float, time: Long): Boolean {
-        if (pointerId != this.pointerId) return false
+        if (pointerId != this.pointerId || pointerId == NO_POINTER) return false
         this.pointerId = NO_POINTER
         if (!isGliding) {
             lastLetterUpTime = time
@@ -166,12 +189,23 @@ class GlideInput(private val host: Host) {
             trail?.clear()
             host.invalidateTrail()
             listener?.onGlideCancel()
+            host.onGlideReverted(pointerId, x, y, retarget = false)
             lastLetterUpTime = time
+            return false
+        }
+        val typed = listener?.onGlideEnd(snapshot(kb)) ?: false
+        if (!typed) {
+            trail?.clear()
+            host.invalidateTrail()
+            lastLetterUpTime = time
+            // A short slide with no word for it types the letter it ended on, as a slide to the
+            // neighbour would; a long stroke with no word types nothing (no stray letter).
+            if (pathLength > kb.keyWidth * SHORT_SLIDE_KEYS) return true
+            host.onGlideReverted(pointerId, x, y, retarget = true)
             return false
         }
         trail?.lift(time)
         host.invalidateTrail()
-        listener?.onGlideEnd(snapshot(kb))
         return true
     }
 
@@ -233,5 +267,7 @@ class GlideInput(private val host: Host) {
         const val UPDATE_MS = 100L
         /** How far from the start key's centre (in key widths / rows) counts as having left it. */
         const val LEAVE_KEYS = 0.65f
+        /** Up to this path length (key widths) a glide that found no word falls back to typing a key. */
+        const val SHORT_SLIDE_KEYS = 2.5f
     }
 }

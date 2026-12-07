@@ -1360,8 +1360,8 @@ class FrogKeyboardService :
         }
     }
 
-    override fun onGlideEnd(stroke: GlideStroke) {
-        val engine = glideEngine ?: return
+    override fun onGlideEnd(stroke: GlideStroke): Boolean {
+        val engine = glideEngine ?: return false
         engine.cancelLive()
         glideLive = emptyList()
         val locale = primaryLanguage.locale
@@ -1371,25 +1371,26 @@ class FrogKeyboardService :
         glideContext = null
         val word = candidates.firstOrNull()
         if (word == null) {
+            // No word: the view types the key under the finger instead (a short slide) or nothing.
             refreshStrip()
-            return
+            return false
         }
         if (emojiSearchActive) {
             if (emojiQuery.isNotEmpty() && !emojiQuery.endsWith(' ')) emojiQuery.append(' ')
             emojiQuery.append(word.lowercase(locale))
             refreshEmojiSearch()
-            return
+            return true
         }
-        val ic = currentInputConnection ?: return
+        val ic = currentInputConnection ?: return false
         // What precedes the glided word once the word before it is finished (a composing word ends in a letter).
         val before: CharSequence = if (composing.isNotEmpty()) composing.toString() else ic.getTextBeforeCursor(2, 0) ?: ""
         ic.beginBatchEdit()
         val previous = glideSession.word
+        if (previous != null) learn(previous)
         if (glideSession.composing && composing.isNotEmpty() && previous != null) {
             // The previous glided word stays exactly as glided.
             ic.finishComposingText()
             composing.clear()
-            learn(previous)
         } else if (composing.isNotEmpty()) {
             finishWord(autocorrect = true, separator = "")
         }
@@ -1411,6 +1412,7 @@ class FrogKeyboardService :
         lastCommittedWord = null
         if (!shiftHeld && keys?.shift == ShiftState.ON) keys?.shift = ShiftState.OFF
         refreshStrip()
+        return true
     }
 
     /** Next-word knowledge for the decoder: words that often follow the word before the cursor. */

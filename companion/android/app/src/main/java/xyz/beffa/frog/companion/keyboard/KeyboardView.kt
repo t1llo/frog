@@ -412,10 +412,9 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 val i = event.actionIndex
                 val id = event.getPointerId(i)
-                touches.remove(id)?.let { t ->
-                    // Glide: a finished glide types its word, not the key it ends on.
-                    if (!glide.up(id, event.getX(i), event.getY(i), event.eventTime)) up(t, event.getX(i), event.getY(i))
-                }
+                // Glide: a finished glide types its word, not the key it ends on (or hands the touch back as a key).
+                val glided = touches.containsKey(id) && glide.up(id, event.getX(i), event.getY(i), event.eventTime)
+                touches.remove(id)?.let { t -> if (!glided) up(t, event.getX(i), event.getY(i)) }
             }
             MotionEvent.ACTION_CANCEL -> cancelAll()
         }
@@ -808,12 +807,20 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
 
         override fun onGlideStarted(pointerId: Int) {
             val t = touches[pointerId] ?: return
-            // The key lets go silently: Gboard gives no haptic, sound or preview while gliding.
+            // The key lets go silently: Gboard gives no haptic, sound or preview while gliding. Done, so
+            // nothing else (a Shift or ?123 chord let go first, rollover) types the key under the glide.
+            t.done = true
             handler.removeCallbacks(t.longPress)
             pressed.remove(t.slot.key)
             releaseFade.remove(t.slot.key)
             overlay?.hidePreview(pointerId, linger = false)
             postInvalidateOnAnimation()
+        }
+
+        override fun onGlideReverted(pointerId: Int, x: Float, y: Float, retarget: Boolean) {
+            val t = touches[pointerId] ?: return
+            t.done = false
+            if (retarget) slotAt(x, y)?.takeIf { isGlideLetter(it.key) }?.let { t.slot = it }
         }
 
         override fun glideTrail(offset: FloatArray): GlideTrail? {
