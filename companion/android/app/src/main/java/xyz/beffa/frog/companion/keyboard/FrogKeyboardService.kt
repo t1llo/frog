@@ -907,6 +907,7 @@ class FrogKeyboardService :
         val s = strip ?: return
         s.suggestions = slots.words
         s.autoIndex = slots.autoIndex
+        s.emojiSuggestions = slots.emoji
     }
 
     /** Predictions follow Shift like Gboard's: "The" with Shift on, "THE" with caps lock. */
@@ -939,6 +940,28 @@ class FrogKeyboardService :
         lastSpaceAt = 0
         if (!shiftHeld && keys?.shift == ShiftState.ON) keys?.shift = ShiftState.OFF
         updateAutoShift()
+        refreshStrip()
+    }
+
+    /** An emoji from the strip follows the word being typed (corrected as on Space): "pizza 🍕". */
+    override fun onPickEmojiSuggestion(emoji: String) {
+        val ic = currentInputConnection ?: return
+        ic.beginBatchEdit()
+        if (composing.isNotEmpty()) finishWord(autocorrect = true, separator = " ")
+        ic.commitText(emoji, 1)
+        ic.endBatchEdit()
+        if (learning()) prefs.recordEmoji(emoji)
+        lastCommittedWord = null
+        correction = null
+        doubleSpaceUndo = false
+        autoSpace = false
+        if (!shiftHeld && keys?.shift == ShiftState.ON) keys?.shift = ShiftState.OFF
+        updateAutoShift()
+        refreshStrip()
+    }
+
+    override fun onRemoveSuggestion(word: String) {
+        suggestionEngine.block(word)
         refreshStrip()
     }
 
