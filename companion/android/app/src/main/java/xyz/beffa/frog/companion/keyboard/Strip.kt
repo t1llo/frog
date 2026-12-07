@@ -11,6 +11,7 @@ import android.text.TextUtils
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import androidx.core.graphics.ColorUtils
 import kotlin.math.round
 
@@ -18,9 +19,9 @@ import kotlin.math.round
  * 1:1 Gboard-style top bar:
  * - Left anchor: Gboard 4-square features icon (24dp at 22.3dp) — flips to Back arrow while
  *   revealing the toolbar mid-word, or when a panel is open.
- * - Center: 3 equal Gboard-proportioned suggestion columns (30dp..width-31.6dp) with opaque
- *   1.15dp x 24dp hairlines drawn ONLY between non-empty adjacent slots, a content-sized Gboard
- *   paste pill when a fresh clip waits, or 4 evenly spaced 24dp toolbar icons.
+ * - Center: Gboard's 3 suggestion slots (48.3dp..width-52.5dp, the centre one 36% wide; the typed
+ *   word left, the best word centre, bold when Space commits it) with 1dp dividers between filled
+ *   slots, a content-sized Gboard paste pill when a fresh clip waits, or 4 evenly spaced 24dp toolbar icons.
  * - Right anchor: Gboard's circular surface pill (`theme.key`) at `width - 23.2dp` for instant
  *   one-tap Clipboard access with a discreet Mac link indicator dot.
  */
@@ -29,6 +30,10 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
 
     interface Listener {
         fun onPick(index: Int, word: String)
+        /** An emoji suggested for the word being typed (the right slot) was tapped. */
+        fun onPickEmojiSuggestion(emoji: String)
+        /** The person long-pressed [word] and confirmed "Remove suggestion". */
+        fun onRemoveSuggestion(word: String)
         fun onMenuButton()
         fun onClipboardButton()
         fun onEmojiButton()
@@ -43,11 +48,16 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     data class Chip(val text: String, val caption: String)
     enum class Tone { GOOD, WAITING, OFF }
 
+    /** The three suggestion slots (left, centre, right); "" leaves a slot empty. */
     var suggestions: List<String> = emptyList()
+        set(value) { if (field != value) { field = value; removing = null; invalidate() } }
+
+    /** Which suggestion replaces the typed word on space; drawn bold like Gboard. -1 for none. */
+    var autoIndex = -1
         set(value) { if (field != value) { field = value; invalidate() } }
 
-    /** Which suggestion replaces the typed word on space; drawn medium-bold with subtle tonal pill. -1 for none. */
-    var autoIndex = -1
+    /** Up to two emoji shown instead of the right slot's word (the service leaves out ones it cannot draw). */
+    var emojiSuggestions: List<String> = emptyList()
         set(value) { if (field != value) { field = value; invalidate() } }
 
     var chip: Chip? = null
@@ -58,14 +68,14 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
 
     /** True while password-manager chips cover the center of the strip. */
     var autofillShowing = false
-        set(value) { if (field != value) { field = value; invalidate() } }
+        set(value) { if (field != value) { field = value; removing = null; invalidate() } }
 
     /** True when the user tapped the 4-square icon while typing to reveal the toolbar. */
     var toolbarForced = false
-        set(value) { if (field != value) { field = value; invalidate() } }
+        set(value) { if (field != value) { field = value; removing = null; invalidate() } }
 
     var activePanel: ActivePanel = ActivePanel.NONE
-        set(value) { if (field != value) { field = value; invalidate() } }
+        set(value) { if (field != value) { field = value; removing = null; invalidate() } }
 
     val panelOpen: Boolean get() = activePanel != ActivePanel.NONE
 
@@ -74,15 +84,60 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private var pressedArea: Area? = null
 
-    private enum class Area { BACK, MENU, CLIP, EMOJI, LANGUAGE, APPEARANCE, GEAR, S0, S1, S2, CHIP }
+    private enum class Area { BACK, MENU, CLIP, EMOJI, LANGUAGE, APPEARANCE, GEAR, S0, S1, S2, CHIP, E0, E1, REMOVE }
+
+    // Suggestion drawing state, reused so onDraw allocates nothing.
+    private val boldFace: Typeface = Typeface.create(theme.keyFace, 700, false)
+    private val fontMetrics = Paint.FontMetrics()
+    private val slotRect = RectF()
+    private val fitSource = arrayOfNulls<String>(3)
+    private val fitWidth = FloatArray(3)
+    private val fitBold = BooleanArray(3)
+    private val fitShown = arrayOfNulls<String>(3)
+    private val fitScale = FloatArray(3)
+
+    /** A suggestion the person long-pressed: the strip offers "Remove suggestion" for it. */
+    private var removing: String? = null
+        set(value) { if (field != value) { field = value; invalidate() } }
+    private var longPressSlot = -1
+    private var longPressFired = false
+    private val longPress = Runnable {
+        val word = suggestions.getOrNull(longPressSlot)?.takeIf { it.isNotEmpty() } ?: return@Runnable
+        longPressFired = true
+        pressedArea = null
+        removing = word
+        if (theme.vibrateEnabled) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+    }
 
     private val s get() = theme.widthScale
     private val leftAnchorX get() = theme.dp(22.3f * s)
     private val rightAnchorX get() = width - theme.dp(23.2f * s)
     private val sideHit get() = theme.dp(46f * s)
-    // Exact Gboard suggestion column span (width-scaled so 360dp and 411dp screens match Gboard 1:1).
-    private val sugLeft get() = theme.dp(30f * s)
-    private val sugRight get() = width - theme.dp(31.6f * s)
+    // Gboard's suggestion span (width-scaled so 360dp and 411dp screens match it 1:1): dividers at
+    // 391 and 684 px of 1080, outer slot centres at 259 and 813 px, the centre slot 36% of the span.
+    private val sugLeft get() = theme.dp(48.3f * s)
+    private val sugRight get() = width - theme.dp(52.5f * s)
+
+    /** Left edge of suggestion slot [i] (0..2); [i] = 3 gives the right edge of the last slot. */
+    private fun slotEdge(i: Int): Float {
+        val span = sugRight - sugLeft
+        val side = span * (1f - CENTRE_SHARE) / 2f
+        return when (i) {
+            0 -> sugLeft
+            1 -> sugLeft + side
+            2 -> sugRight - side
+            else -> sugRight
+        }
+    }
+
+    /** Where the "Remove suggestion" pill sits: centred over the suggestion span. */
+    private fun removeBounds(out: RectF) {
+        val h = theme.dp(34f * s)
+        val w = minOf(theme.dp(220f * s), sugRight - sugLeft)
+        val cx = (sugLeft + sugRight) / 2f
+        val cy = theme.stripRowCenter
+        out.set(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f)
+    }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) =
         setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), theme.stripHeight.toInt())
@@ -122,9 +177,20 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         if (x > width - sideHit) return Area.CLIP
         if (autofillShowing) return null
         if (showingSuggestions()) {
-            val w = (sugRight - sugLeft) / 3f
-            if (w <= 0f) return null
-            val idx = ((x - sugLeft) / w).toInt().coerceIn(0, 2)
+            if (removing != null) {
+                removeBounds(slotRect)
+                return if (x >= slotRect.left && x <= slotRect.right) Area.REMOVE else null
+            }
+            if (sugRight <= sugLeft) return null
+            val idx = when {
+                x < slotEdge(1) -> 0
+                x < slotEdge(2) -> 1
+                else -> 2
+            }
+            if (idx == 2 && emojiSuggestions.isNotEmpty()) {
+                val mid = (slotEdge(2) + slotEdge(3)) / 2f
+                return if (emojiSuggestions.size > 1 && x >= mid) Area.E1 else Area.E0
+            }
             if (suggestions.getOrNull(idx).isNullOrEmpty()) return null
             return when (idx) {
                 0 -> Area.S0
@@ -161,18 +227,37 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 pressedArea = areaAt(event.x, event.y)
+                longPressFired = false
+                longPressSlot = when (pressedArea) {
+                    Area.S0 -> 0
+                    Area.S1 -> 1
+                    Area.S2 -> 2
+                    else -> -1
+                }
+                if (longPressSlot >= 0) postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
                 if (pressedArea != null && theme.vibrateEnabled) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                 invalidate()
             }
             MotionEvent.ACTION_MOVE -> {
                 val now = areaAt(event.x, event.y)
                 if (pressedArea != null && now != pressedArea) {
+                    removeCallbacks(longPress)
                     pressedArea = null
                     invalidate()
                 }
             }
             MotionEvent.ACTION_UP -> {
+                removeCallbacks(longPress)
+                if (longPressFired) {
+                    // The finger that long-pressed lifts; the strip now waits for a tap on "Remove suggestion".
+                    longPressFired = false
+                    pressedArea = null
+                    invalidate()
+                    return true
+                }
                 val area = areaAt(event.x, event.y)
+                val offered = removing
+                if (offered != null && area != Area.REMOVE) removing = null
                 if (area != null && area == pressedArea) {
                     when (area) {
                         Area.BACK -> listener.onBackFromPanel()
@@ -193,12 +278,22 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
                             val i = area.ordinal - Area.S0.ordinal
                             suggestions.getOrNull(i)?.takeIf { it.isNotEmpty() }?.let { listener.onPick(i, it) }
                         }
+                        Area.E0, Area.E1 -> emojiSuggestions.getOrNull(area.ordinal - Area.E0.ordinal)?.let(listener::onPickEmojiSuggestion)
+                        Area.REMOVE -> offered?.let {
+                            removing = null
+                            listener.onRemoveSuggestion(it)
+                        }
                     }
                 }
                 pressedArea = null
                 invalidate()
             }
-            MotionEvent.ACTION_CANCEL -> { pressedArea = null; invalidate() }
+            MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(longPress)
+                longPressFired = false
+                pressedArea = null
+                invalidate()
+            }
         }
         return true
     }
@@ -320,48 +415,109 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     }
 
     private fun drawSuggestions(canvas: Canvas, cy: Float) {
-        val w = (sugRight - sugLeft) / 3f
-        val sepW = theme.dp(1.15f)
-        val sepHalfH = theme.dp(12f)
+        if (removing != null) {
+            drawRemoveOffer(canvas, cy)
+            return
+        }
+        val sepW = theme.dp(1.1f * s)
+        val sepHalfH = theme.dp(13.7f * s)
+        val showEmoji = emojiSuggestions.isNotEmpty()
+        textPaint.textSize = theme.dp(SUGGESTION_TEXT_DP * s)
+        textPaint.color = theme.ink
         for (i in 0 until 3) {
-            val left = sugLeft + i * w
-            val area = Area.entries[Area.S0.ordinal + i]
+            val left = slotEdge(i)
+            val right = slotEdge(i + 1)
             val word = suggestions.getOrNull(i).orEmpty()
-            val prevWord = if (i > 0) suggestions.getOrNull(i - 1).orEmpty() else ""
-
-            if (pressedArea == area && word.isNotEmpty()) {
-                paint.color = theme.pressedKey
-                canvas.drawRoundRect(
-                    RectF(round(left + theme.dp(3f)), round(theme.dp(5f)), round(left + w - theme.dp(3f)), round(cy * 2f - theme.dp(5f))),
-                    theme.dp(14f),
-                    theme.dp(14f),
-                    paint,
-                )
-            } else if (i == autoIndex && word.isNotEmpty()) {
-                paint.color = theme.specialKey
-                canvas.drawRoundRect(
-                    RectF(round(left + theme.dp(4f)), round(theme.dp(6f)), round(left + w - theme.dp(4f)), round(cy * 2f - theme.dp(6f))),
-                    theme.dp(16f),
-                    theme.dp(16f),
-                    paint,
-                )
-            }
-            if (word.isNotEmpty()) {
-                textPaint.typeface = if (i == autoIndex) theme.keyMediumFace else theme.keyFace
-                textPaint.textSize = theme.sp(17.4f)
-                textPaint.color = if (i == autoIndex) theme.onSpecialKey else theme.ink
-                val shown = TextUtils.ellipsize(word, textPaint, w - theme.dp(14f), TextUtils.TruncateAt.MIDDLE).toString()
-                val tw = textPaint.measureText(shown)
-                val fm = textPaint.fontMetrics
-                canvas.drawText(shown, left + (w - tw) / 2f, cy - (fm.ascent + fm.descent) / 2f, textPaint)
-            }
-            // Only draw vertical separator when BOTH adjacent slots have words (no dangling dividers).
-            if (i > 0 && word.isNotEmpty() && prevWord.isNotEmpty() && i != autoIndex && i - 1 != autoIndex) {
+            val filled = word.isNotEmpty() || (i == 2 && showEmoji)
+            // Gboard draws a 1dp divider between every two slots that both hold something.
+            if (i > 0 && filled && suggestions.getOrNull(i - 1)?.isNotEmpty() == true) {
                 paint.color = theme.separator
-                val sx = round(left)
-                canvas.drawRect(sx, round(cy - sepHalfH), sx + sepW, round(cy + sepHalfH), paint)
+                canvas.drawRect(round(left - sepW / 2f), round(cy - sepHalfH), round(left + sepW / 2f), round(cy + sepHalfH), paint)
+            }
+            if (i == 2 && showEmoji) {
+                drawEmojiSuggestions(canvas, left, right, cy, sepW, sepHalfH)
+                continue
+            }
+            if (word.isEmpty()) continue
+            if (pressedArea == Area.entries[Area.S0.ordinal + i]) drawPressed(canvas, left, right)
+            val bold = i == autoIndex
+            textPaint.typeface = if (bold) boldFace else theme.keyFace
+            val shown = fitText(i, word, right - left - theme.dp(12f * s), bold)
+            textPaint.textScaleX = fitScale[i]
+            val tw = textPaint.measureText(shown)
+            textPaint.getFontMetrics(fontMetrics)
+            canvas.drawText(shown, (left + right - tw) / 2f, cy - (fontMetrics.ascent + fontMetrics.descent) / 2f, textPaint)
+            textPaint.textScaleX = 1f
+        }
+        textPaint.typeface = theme.keyFace
+    }
+
+    /** One or two emoji in the right slot, each in half of it with a divider between, like Gboard. */
+    private fun drawEmojiSuggestions(canvas: Canvas, left: Float, right: Float, cy: Float, sepW: Float, sepHalfH: Float) {
+        val count = emojiSuggestions.size
+        val w = (right - left) / count
+        textPaint.typeface = theme.keyFace
+        textPaint.getFontMetrics(fontMetrics)
+        val baseline = cy - (fontMetrics.ascent + fontMetrics.descent) / 2f
+        for (k in 0 until count) {
+            val l = left + k * w
+            if (k > 0) {
+                paint.color = theme.separator
+                canvas.drawRect(round(l - sepW / 2f), round(cy - sepHalfH), round(l + sepW / 2f), round(cy + sepHalfH), paint)
+            }
+            if (pressedArea == Area.entries[Area.E0.ordinal + k]) drawPressed(canvas, l, l + w)
+            val emoji = emojiSuggestions[k]
+            canvas.drawText(emoji, l + (w - textPaint.measureText(emoji)) / 2f, baseline, textPaint)
+        }
+    }
+
+    private fun drawPressed(canvas: Canvas, left: Float, right: Float) {
+        paint.color = theme.pressedKey
+        slotRect.set(round(left + theme.dp(3f)), round(theme.dp(5f)), round(right - theme.dp(3f)), round(theme.stripRowCenter * 2f - theme.dp(5f)))
+        canvas.drawRoundRect(slotRect, theme.dp(14f), theme.dp(14f), paint)
+    }
+
+    /** The pill a long-press offers: tap it to stop suggesting the word, anywhere else to keep it. */
+    private fun drawRemoveOffer(canvas: Canvas, cy: Float) {
+        removeBounds(slotRect)
+        val r = slotRect.height() / 2f
+        paint.color = if (pressedArea == Area.REMOVE) theme.pressedKey else theme.key
+        canvas.drawRoundRect(slotRect, r, r, paint)
+        textPaint.typeface = theme.keyFace
+        textPaint.textSize = theme.dp(15f * s)
+        textPaint.color = theme.ink
+        val iconSize = theme.dp(18f * s)
+        val gap = theme.dp(8f * s)
+        val tw = textPaint.measureText(REMOVE_LABEL)
+        val startX = slotRect.centerX() - (iconSize + gap + tw) / 2f
+        Icons.draw(canvas, Icons.Kind.TRASH, startX + iconSize / 2f, cy, iconSize, theme.ink, iconPaint, theme.dp(1.8f * s))
+        textPaint.getFontMetrics(fontMetrics)
+        canvas.drawText(REMOVE_LABEL, startX + iconSize + gap, cy - (fontMetrics.ascent + fontMetrics.descent) / 2f, textPaint)
+    }
+
+    /**
+     * Fits [word] into [avail] px of slot [i]: Gboard condenses a long word down to 70% width first and
+     * only then cuts its middle. The result is cached per slot so drawing does not allocate.
+     */
+    private fun fitText(i: Int, word: String, avail: Float, bold: Boolean): String {
+        if (fitSource[i] == word && fitWidth[i] == avail && fitBold[i] == bold) return fitShown[i] ?: word
+        val full = textPaint.measureText(word)
+        var shown = word
+        var scale = 1f
+        if (full > avail && avail > 0f) {
+            scale = maxOf(MIN_SCALE_X, avail / full)
+            if (full * scale > avail) {
+                textPaint.textScaleX = scale
+                shown = TextUtils.ellipsize(word, textPaint, avail, TextUtils.TruncateAt.MIDDLE).toString()
+                textPaint.textScaleX = 1f
             }
         }
+        fitSource[i] = word
+        fitWidth[i] = avail
+        fitBold[i] = bold
+        fitShown[i] = shown
+        fitScale[i] = scale
+        return shown
     }
 
     private fun drawText(canvas: Canvas, text: String, x: Float, cy: Float, maxWidth: Float) {
@@ -370,5 +526,15 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         val shown = TextUtils.ellipsize(oneLine, textPaint, maxWidth, TextUtils.TruncateAt.END).toString()
         val fm = textPaint.fontMetrics
         canvas.drawText(shown, x, cy - (fm.ascent + fm.descent) / 2f, textPaint)
+    }
+
+    private companion object {
+        /** Gboard's suggestion text size, about 7% above what Frog drew before. */
+        const val SUGGESTION_TEXT_DP = 18.6f
+        /** Share of the suggestion span the centre slot takes (Gboard: 293 of 815 px). */
+        const val CENTRE_SHARE = 0.36f
+        /** How far a long word is condensed before its middle is cut. */
+        const val MIN_SCALE_X = 0.7f
+        const val REMOVE_LABEL = "Remove suggestion"
     }
 }

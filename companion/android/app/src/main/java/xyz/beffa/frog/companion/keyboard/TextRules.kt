@@ -30,78 +30,77 @@ object TextRules {
     /** Punctuation that attaches to the word before it, swallowing a space the keyboard added. */
     fun attachesToWord(text: String): Boolean = text.length == 1 && text[0] in ".,!?;:)…"
 
-    /** Spelling-check verdict for one word, as reported by Android's spell checker. */
-    data class Check(val word: String, val inDictionary: Boolean, val looksLikeTypo: Boolean, val recommended: Boolean, val suggestions: List<String>)
-
     /**
-     * Whether to replace [typed] with the checker's first suggestion when the word ends. Only words the
-     * checker is confident about, never a word the user typed and kept before.
+     * The words a new word follows, read from the text before it (without the word being typed):
+     * "how are " gives previous "are" and "how". The field start, a new line or ". ", "! ", "? " start a
+     * sentence; other punctuation, numbers and glued tokens ("me@mail") give no context.
      */
-    fun autocorrection(typed: String, check: Check?, learnedCount: Int, locale: Locale = Locale.getDefault()): String? {
-        if (check == null || check.word != typed || typed.length < 2) return null
-        if (check.inDictionary || !check.recommended || learnedCount >= 2) return null
-        if (typed.any { it.isDigit() }) return null
-        val best = check.suggestions.firstOrNull { it.isNotBlank() && !it.equals(typed, ignoreCase = true) } ?: return null
-        return matchCase(best, typed, locale)
+    fun typingContext(before: CharSequence): TypingContext {
+        var i = skipSpaces(before, before.length)
+        if (i <= 0 || before[i - 1] in SENTENCE_END) return TypingContext.START
+        val previous = wordEndingAt(before, i) ?: return TypingContext.NONE
+        i -= previous.length
+        val j = skipSpaces(before, i)
+        val beforePrevious = if (j in 1 until i) wordEndingAt(before, j) else null
+        return TypingContext(previous.trim('\'', '’'), beforePrevious?.trim('\'', '’'), sentenceStart = false)
+    }
+
+    /** Index after the last non-space char at or before [end], or -1 when a new line comes first. */
+    private fun skipSpaces(text: CharSequence, end: Int): Int {
+        var i = end
+        while (i > 0 && text[i - 1].isWhitespace()) {
+            if (text[i - 1] == '\n') return -1
+            i--
+        }
+        return i
+    }
+
+    /** The plain word (letters and apostrophes) that ends at [end] and stands on its own, or null. */
+    private fun wordEndingAt(text: CharSequence, end: Int): String? {
+        var i = end
+        while (i > 0 && isWordChar(text[i - 1])) i--
+        if (i == end || (i > 0 && !text[i - 1].isWhitespace() && text[i - 1] !in OPENERS)) return null
+        val word = text.subSequence(i, end).toString()
+        return word.takeIf { w -> w.none { it.isDigit() } && w.any { it.isLetter() } }
     }
 
     /**
-     * The three strip slots for [typed]: what you typed on the left, the best guess in the middle, another on
-     * the right. Empty slots are "".
+     * True when the word being typed is glued to the text before it ("me@gmail", "example.com",
+     * "#tag", "a/b"): part of an address or code that autocorrect must leave alone.
      */
-    fun stripSuggestions(typed: String, check: Check?, completions: List<String>, locale: Locale = Locale.getDefault()): List<String> {
-        if (typed.isEmpty()) return emptyList()
-        val corrections = check?.takeIf { it.word == typed && !it.inDictionary }?.suggestions.orEmpty()
-            .map { matchCase(it, typed, locale) }
-        val pool = (corrections + completions.map { matchCase(it, typed, locale) })
-            .filter { it.isNotBlank() && it != typed }
-            .distinct()
-        return listOf(typed, pool.getOrElse(0) { "" }, pool.getOrElse(1) { "" })
+    fun inhibitsAutocorrect(before: CharSequence): Boolean {
+        val c = before.lastOrNull() ?: return false
+        return !c.isWhitespace() && c !in OPENERS
     }
-}
 
-/**
- * Words this person typed, with how often, for completions ("frog" after "fr") and so autocorrect leaves
- * them alone. Kept on the phone only; [encode] / [decode] are its storage format.
- */
-class LearnedWords(private val max: Int = 3_000) {
-    private val counts = HashMap<String, Int>()
-
-    fun count(word: String): Int = counts[word.lowercase()] ?: 0
-
-    fun learn(word: String) {
-        if (word.length < 2 || word.length > 40 || word.any { it.isDigit() }) return
-        val key = word.lowercase()
-        counts[key] = (counts[key] ?: 0) + 1
-        if (counts.size > max) {
-            // Drop the rarest tenth so a long-lived keyboard doesn't grow forever.
-            counts.entries.sortedBy { it.value }.take(max / 10).forEach { counts.remove(it.key) }
+    /** What the three strip slots show: words, the slot drawn bold (or -1) and emoji for the right slot. */
+    data class StripSlots(val words: List<String>, val autoIndex: Int = -1, val emoji: List<String> = emptyList()) {
+        companion object {
+            val EMPTY = StripSlots(emptyList())
         }
     }
 
-    fun forget(word: String) {
-        counts.remove(word.lowercase())
+    /**
+     * The strip while a word is typed, like Gboard: the typed word on the left, the best candidate in the
+     * centre (bold when Space will commit it), then the next candidate, or up to two emoji, on the right.
+     */
+    fun arrangeStrip(typed: String, suggestions: List<String>, autoCorrection: String?, emoji: List<String>): StripSlots {
+        if (typed.isEmpty()) return StripSlots.EMPTY
+        val centre = autoCorrection ?: suggestions.firstOrNull { it != typed }
+            ?: return StripSlots(listOf("", typed, ""))
+        val shownEmoji = emoji.take(MAX_STRIP_EMOJI)
+        val right = if (shownEmoji.isNotEmpty()) "" else suggestions.firstOrNull { it != centre && it != typed }.orEmpty()
+        return StripSlots(listOf(typed, centre, right), if (autoCorrection != null) 1 else -1, shownEmoji)
     }
 
-    /** Known words that start with [prefix] and are longer than it, most used first. */
-    fun completions(prefix: String, limit: Int = 2): List<String> {
-        if (prefix.length < 2) return emptyList()
-        val p = prefix.lowercase()
-        return counts.entries
-            .filter { it.key.length > p.length && it.key.startsWith(p) && it.value >= 2 }
-            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key.length })
-            .take(limit)
-            .map { it.key }
+    /** Next-word predictions, best first, laid out best in the centre, second left, third right. */
+    fun arrangePredictions(predictions: List<String>): StripSlots {
+        if (predictions.isEmpty()) return StripSlots.EMPTY
+        return StripSlots(listOf(predictions.getOrElse(1) { "" }, predictions[0], predictions.getOrElse(2) { "" }))
     }
 
-    fun encode(): String = counts.entries.joinToString("\n") { "${it.key}\t${it.value}" }
-
-    companion object {
-        fun decode(text: String?, max: Int = 3_000): LearnedWords = LearnedWords(max).apply {
-            text?.lineSequence()?.forEach { line ->
-                val tab = line.lastIndexOf('\t')
-                if (tab > 0) line.substring(tab + 1).toIntOrNull()?.let { counts[line.substring(0, tab)] = it }
-            }
-        }
-    }
+    private const val MAX_STRIP_EMOJI = 2
+    private const val SENTENCE_END = ".!?…"
+    /** Chars a word may follow without a space and still stand on its own. */
+    private const val OPENERS = "([{\"'“‘«¿¡-–—"
 }

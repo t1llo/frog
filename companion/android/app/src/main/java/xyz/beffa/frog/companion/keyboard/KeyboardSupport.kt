@@ -6,18 +6,12 @@ import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
-import android.view.textservice.SentenceSuggestionsInfo
-import android.view.textservice.SpellCheckerSession
-import android.view.textservice.SuggestionsInfo
-import android.view.textservice.TextInfo
-import android.view.textservice.TextServicesManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import xyz.beffa.frog.companion.CompanionApp
 import xyz.beffa.frog.companion.clipboard.ContentReader
-import java.util.Locale
 
 /** The keyboard's switches, shared by the keyboard and the app's Settings screen. */
 class KeyboardPrefs(context: Context) {
@@ -64,9 +58,16 @@ class KeyboardPrefs(context: Context) {
         return usage
     }
 
+    /** The person's words, word pairs and removed suggestions ([UserHistory]'s storage format). */
     var learnedWords: String?
         get() = prefs.getString("learned_words", null)
         set(v) = prefs.edit().putString("learned_words", v).apply()
+    var learnedPairs: String?
+        get() = prefs.getString("learned_pairs", null)
+        set(v) = prefs.edit().putString("learned_pairs", v).apply()
+    var blockedWords: String?
+        get() = prefs.getString("blocked_words", null)
+        set(v) = prefs.edit().putString("blocked_words", v).apply()
 
     /** Physical key layout, independent of [suggestionLanguages]. */
     var keyLayout: KeyLayout
@@ -123,6 +124,17 @@ class KeyboardPrefs(context: Context) {
     var bottomLift: KeyboardLift
         get() = KeyboardLift.byId(prefs.getString("bottom_lift", null))
         set(v) = prefs.edit().putString("bottom_lift", v.id).apply()
+}
+
+/** Keeps the keyboard's [UserHistory] in [KeyboardPrefs]; called on the suggestion thread. */
+class PrefsHistoryStore(private val prefs: KeyboardPrefs) : SuggestionEngine.HistoryStore {
+    override fun load(): UserHistory = UserHistory.decode(prefs.learnedWords, prefs.learnedPairs, prefs.blockedWords)
+
+    override fun save(history: UserHistory) {
+        prefs.learnedWords = history.encodeWords()
+        prefs.learnedPairs = history.encodePairs()
+        prefs.blockedWords = history.encodeBlocked()
+    }
 }
 
 /** Whether Frog Keyboard is turned on and chosen, and the system screens that change it. */
@@ -203,62 +215,4 @@ object ClipRules {
 
     /** "123456", "123 456", "1234-5678": a verification code, fine to send even when marked sensitive. */
     fun isOneTimeCode(text: String): Boolean = code.matches(text.trim())
-}
-
-/** Asks Android's spell checker about words as they are typed; answers arrive on the main thread. */
-class Speller(context: Context, locale: Locale, private val onResult: (TextRules.Check) -> Unit) :
-    SpellCheckerSession.SpellCheckerSessionListener {
-
-    private val session: SpellCheckerSession? = runCatching {
-        val tsm = context.getSystemService(TextServicesManager::class.java)
-        @Suppress("DEPRECATION")
-        tsm?.newSpellCheckerSession(null, locale, this, true)
-    }.getOrNull()
-
-    private val asked = HashMap<Int, String>()
-    private var sequence = 0
-
-    val available get() = session != null
-
-    fun check(word: String) {
-        val s = session ?: return
-        val seq = ++sequence
-        asked[seq] = word
-        if (asked.size > 64) asked.keys.sorted().take(32).forEach(asked::remove)
-        runCatching { s.getSentenceSuggestions(arrayOf(TextInfo(word, 0, word.length, 0, seq)), MAX_SUGGESTIONS) }
-    }
-
-    fun close() = runCatching { session?.close() }
-
-    override fun onGetSuggestions(results: Array<out SuggestionsInfo>?) {
-        results?.forEach { deliver(it, it.sequence) }
-    }
-
-    override fun onGetSentenceSuggestions(results: Array<out SentenceSuggestionsInfo>?) {
-        results?.forEach { sentence ->
-            if (sentence.suggestionsCount == 0) return@forEach
-            val info = sentence.getSuggestionsInfoAt(0)
-            deliver(info, info.sequence)
-        }
-    }
-
-    private fun deliver(info: SuggestionsInfo, seq: Int) {
-        val word = asked.remove(seq) ?: return
-        val attrs = info.suggestionsAttributes
-        val suggestions = (0 until info.suggestionsCount.coerceAtLeast(0)).map { info.getSuggestionAt(it) }
-        onResult(
-            TextRules.Check(
-                word = word,
-                inDictionary = attrs and SuggestionsInfo.RESULT_ATTR_IN_THE_DICTIONARY != 0 ||
-                    (attrs and SuggestionsInfo.RESULT_ATTR_LOOKS_LIKE_TYPO == 0 && suggestions.isEmpty()),
-                looksLikeTypo = attrs and SuggestionsInfo.RESULT_ATTR_LOOKS_LIKE_TYPO != 0,
-                recommended = attrs and SuggestionsInfo.RESULT_ATTR_HAS_RECOMMENDED_SUGGESTIONS != 0,
-                suggestions = suggestions,
-            ),
-        )
-    }
-
-    private companion object {
-        const val MAX_SUGGESTIONS = 4
-    }
 }

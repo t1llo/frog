@@ -2,15 +2,11 @@ package xyz.beffa.frog.companion.keyboard
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Locale
 
 class TextRulesTest {
-    private fun check(word: String, inDict: Boolean = false, typo: Boolean = true, recommended: Boolean = true, vararg s: String) =
-        TextRules.Check(word, inDict, typo, recommended, s.toList())
-
     @Test fun wordBeforeStopsAtSpacesAndPunctuation() {
         assertEquals("wor", TextRules.wordBefore("hello wor"))
         assertEquals("", TextRules.wordBefore("hello "))
@@ -32,40 +28,57 @@ class TextRulesTest {
         assertFalse(TextRules.doubleSpaceMakesPeriod("hello"))
     }
 
-    @Test fun autocorrectsOnlyConfidentTypos() {
-        assertEquals("the", TextRules.autocorrection("teh", check("teh", s = arrayOf("the")), 0))
-        assertEquals("The", TextRules.autocorrection("Teh", check("Teh", s = arrayOf("the")), 0))
-        // In the dictionary, not recommended, learned, stale or a number: leave it.
-        assertNull(TextRules.autocorrection("teh", check("teh", inDict = true, s = arrayOf("the")), 0))
-        assertNull(TextRules.autocorrection("teh", check("teh", recommended = false, s = arrayOf("the")), 0))
-        assertNull(TextRules.autocorrection("teh", check("teh", s = arrayOf("the")), 2))
-        assertNull(TextRules.autocorrection("teh", check("te", s = arrayOf("the")), 0))
-        assertNull(TextRules.autocorrection("4u", check("4u", s = arrayOf("you")), 0))
-        assertNull(TextRules.autocorrection("teh", null, 0))
+    @Test fun typingContextReadsTheTwoWordsBefore() {
+        assertEquals(TypingContext("are", "how"), TextRules.typingContext("how are "))
+        assertEquals(TypingContext("are", "How"), TextRules.typingContext("Hi! How are "))
+        assertEquals(TypingContext("don't", "I"), TextRules.typingContext("I don't "))
+        assertEquals(TypingContext("you", null), TextRules.typingContext("Thank (you "))
+        // Sentence starts: field start, new line, end punctuation.
+        assertEquals(TypingContext.START, TextRules.typingContext(""))
+        assertEquals(TypingContext.START, TextRules.typingContext("   "))
+        assertEquals(TypingContext.START, TextRules.typingContext("Done.\n"))
+        assertEquals(TypingContext.START, TextRules.typingContext("Really? "))
+        // A new line ends the context, as does a comma; numbers and glued tokens are not words.
+        assertEquals(TypingContext("hi", null), TextRules.typingContext("bye\nhi "))
+        assertEquals(TypingContext.NONE, TextRules.typingContext("well, "))
+        assertEquals(TypingContext.NONE, TextRules.typingContext("at 5 "))
+        assertEquals(TypingContext.NONE, TextRules.typingContext("me@mail "))
+        assertEquals(TypingContext("see", null), TextRules.typingContext("3 see "))
     }
 
-    @Test fun stripKeepsTypedWordFirst() {
-        assertEquals(listOf("teh", "the", "tea"), TextRules.stripSuggestions("teh", check("teh", s = arrayOf("the", "tea")), emptyList()))
-        assertEquals(listOf("fr", "frog", ""), TextRules.stripSuggestions("fr", null, listOf("frog")))
-        assertEquals(emptyList<String>(), TextRules.stripSuggestions("", null, listOf("frog")))
+    @Test fun gluedWordsInhibitAutocorrect() {
+        assertTrue(TextRules.inhibitsAutocorrect("me@"))
+        assertTrue(TextRules.inhibitsAutocorrect("www.example."))
+        assertTrue(TextRules.inhibitsAutocorrect("https://"))
+        assertTrue(TextRules.inhibitsAutocorrect("#"))
+        assertFalse(TextRules.inhibitsAutocorrect(""))
+        assertFalse(TextRules.inhibitsAutocorrect("hello "))
+        assertFalse(TextRules.inhibitsAutocorrect("say \""))
+        assertFalse(TextRules.inhibitsAutocorrect("("))
     }
 
-    @Test fun learnedWordsCompleteAndRoundTrip() {
-        val words = LearnedWords()
-        repeat(3) { words.learn("Frogger") }
-        repeat(2) { words.learn("frog") }
-        words.learn("from") // once: not offered yet
-        assertEquals(listOf("frogger", "frog"), words.completions("fr"))
-        assertEquals(listOf("frogger"), words.completions("frog"))
-        val back = LearnedWords.decode(words.encode())
-        assertEquals(3, back.count("frogger"))
-        assertEquals(1, back.count("FROM"))
+    @Test fun stripPutsTypedLeftBestCentreAndEmojiRight() {
+        // helo -> [helo | **hello** | 👋 🤗], as in Gboard.
+        val helo = TextRules.arrangeStrip("helo", listOf("hello", "help", "hell"), "hello", listOf("👋", "🤗", "😊"))
+        assertEquals(listOf("helo", "hello", ""), helo.words)
+        assertEquals(1, helo.autoIndex)
+        assertEquals(listOf("👋", "🤗"), helo.emoji)
+        // A valid word: no bold, the best other word in the centre, the next on the right.
+        val th = TextRules.arrangeStrip("th", listOf("the", "thanks", "that"), null, emptyList())
+        assertEquals(TextRules.StripSlots(listOf("th", "the", "thanks")), th)
+        // A valid word with no correction stays left, plain, as Gboard draws it: [pizza | Pizza | 🍕]
+        // (captured on Gboard; Space commits "pizza", and nothing is bold).
+        val pizza = TextRules.arrangeStrip("pizza", listOf("Pizza", "pizzas"), null, listOf("🍕"))
+        assertEquals(TextRules.StripSlots(listOf("pizza", "Pizza", ""), -1, listOf("🍕")), pizza)
+        // Nothing to offer: the typed word sits alone in the centre.
+        assertEquals(TextRules.StripSlots(listOf("", "xq", "")), TextRules.arrangeStrip("xq", emptyList(), null, emptyList()))
+        assertEquals(TextRules.StripSlots.EMPTY, TextRules.arrangeStrip("", listOf("a"), null, emptyList()))
     }
 
-    @Test fun learnedWordsStayBounded() {
-        val words = LearnedWords(max = 100)
-        repeat(150) { words.learn("word${'a' + it % 26}${'a' + it / 26}") }
-        assertTrue(words.encode().lines().size <= 100)
+    @Test fun predictionsPutTheBestInTheCentre() {
+        assertEquals(listOf("things", "you", "the"), TextRules.arrangePredictions(listOf("you", "things", "the")).words)
+        assertEquals(listOf("", "you", ""), TextRules.arrangePredictions(listOf("you")).words)
+        assertEquals(TextRules.StripSlots.EMPTY, TextRules.arrangePredictions(emptyList()))
     }
 
     @Test fun layoutsAddUpToTheirUnitsAcrossAllKeyLayouts() {
@@ -134,56 +147,6 @@ class TextRulesTest {
         assertEquals(listOf(SuggestionLanguage.FR, SuggestionLanguage.EN), SuggestionLanguage.defaultsFor(Locale.FRANCE))
         assertEquals("", SuggestionLanguage.spaceLabel(listOf(SuggestionLanguage.EN)))
         assertEquals("EN · DE", SuggestionLanguage.spaceLabel(listOf(SuggestionLanguage.EN, SuggestionLanguage.DE)))
-    }
-}
-
-class WordPredictorTest {
-    private val predictor = WordPredictor(
-        mapOf(
-            "en" to WordPredictor.LanguageDict(
-                listOf("the", "to", "this", "that", "tomorrow", "today", "thanks", "hello", "help", "world", "work"),
-            ),
-            "de" to WordPredictor.LanguageDict(
-                listOf("und", "für", "über", "danke", "dann", "Zürich", "Haus", "heute", "morgen"),
-            ),
-        ),
-    )
-
-    @Test fun predictsPrefixCompletionsByFrequencyWithoutTruncating() {
-        val res = predictor.suggest("tom", listOf("en"), Locale.US)
-        assertEquals("tomorrow", res.suggestions.first())
-        assertFalse(res.suggestions.contains("to"))
-        assertNull(res.autoCorrection)
-    }
-
-    @Test fun correctsSingleTranspositionTypos() {
-        val res = predictor.suggest("teh", listOf("en"), Locale.US)
-        assertEquals("the", res.autoCorrection)
-        assertTrue(res.suggestions.contains("the"))
-
-        val cap = predictor.suggest("Teh", listOf("en"), Locale.US)
-        assertEquals("The", cap.autoCorrection)
-    }
-
-    @Test fun restoresGermanUmlauts() {
-        val fuer = predictor.suggest("fuer", listOf("de"), Locale.GERMANY)
-        assertEquals("für", fuer.autoCorrection)
-        val uber = predictor.suggest("uber", listOf("de"), Locale.GERMANY)
-        assertEquals("über", uber.autoCorrection)
-        val zurich = predictor.suggest("zuerich", listOf("de"), Locale.GERMANY)
-        assertEquals("Zürich", zurich.autoCorrection)
-    }
-
-    @Test fun predictsAcrossMultipleLanguages() {
-        val enRes = predictor.suggest("tom", listOf("en", "de"), Locale.US)
-        assertTrue(enRes.suggestions.contains("tomorrow"))
-        val deRes = predictor.suggest("dan", listOf("en", "de"), Locale.US)
-        assertTrue(deRes.suggestions.contains("danke"))
-    }
-
-    @Test fun predictsNextWordsFromBigrams() {
-        assertEquals(listOf("are", "to", "much"), predictor.nextWords("how", listOf("en")))
-        assertEquals(listOf("bin", "habe", "kann"), predictor.nextWords("ich", listOf("de", "en")))
     }
 }
 
