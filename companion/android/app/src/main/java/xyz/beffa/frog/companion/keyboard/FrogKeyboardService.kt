@@ -1408,12 +1408,11 @@ class FrogKeyboardService :
     }
 
     override fun onSendClipboardToMac() {
-        val snapshot = runCatching { ContentReader.primaryClip(this) }.getOrNull()
-        if (snapshot == null) {
-            Toast.makeText(this, "The clipboard is empty", Toast.LENGTH_SHORT).show()
-            return
+        // The whole read runs on IO: a URI clip means a ContentResolver binder call and maybe a
+        // stream read (coerceToText). The focused IME may read the clipboard from any thread.
+        sendToMac {
+            ContentReader.primaryClip(this)?.let { ContentReader.fromSnapshot(this, it) }
         }
-        sendToMac { ContentReader.fromSnapshot(this, snapshot) }
     }
 
     override fun onSendClipToMac(entry: ClipEntry) {
@@ -1421,13 +1420,16 @@ class FrogKeyboardService :
         sendToMac { OutgoingItem.text(text) }
     }
 
-    private fun sendToMac(read: () -> OutgoingItem) {
+    /** Reads the item on IO ([read] returns null for an empty clipboard), sends it and says how it went. */
+    private fun sendToMac(read: () -> OutgoingItem?) {
         val controller = CompanionApp.controller(this)
         scope.launch {
-            val result = runCatching {
-                val item = withContext(Dispatchers.IO) { read() }
-                controller.send(item)
-            }.getOrNull()
+            val item = runCatching { withContext(Dispatchers.IO) { read() } }
+            if (item.isSuccess && item.getOrNull() == null) {
+                Toast.makeText(this@FrogKeyboardService, "The clipboard is empty", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val result = item.getOrNull()?.let { runCatching { controller.send(it) }.getOrNull() }
             val message = when (result) {
                 SendResult.Sending, SendResult.AlreadyOnMac -> "Sent to your Mac"
                 SendResult.Queued -> "Will send when your Mac is back"
