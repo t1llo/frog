@@ -10,8 +10,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.util.ArrayMap
-import android.util.ArraySet
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
@@ -97,11 +95,14 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         if (vibrateEnabled) performHapticFeedback(constant)
     }
 
-    private class Slot(val key: Key, val hit: RectF, val face: RectF)
+    private class Slot(val key: Key, val hit: RectF, val face: RectF) {
+        /** Press state lives on the slot, so touches and frames never box, hash or look up keys. */
+        var pressed = false
+        /** When the key was let go, for its fade back; 0 = not fading. */
+        var releasedAt = 0L
+    }
 
     private var slots: List<List<Slot>> = emptyList()
-    private val pressed = ArraySet<Key>()
-    private val releaseFade = ArrayMap<Key, Long>()
     private var preserveTouchesOnLayoutSwap = false
     private var spaceTrackpadActive = false
 
@@ -200,7 +201,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         val isShiftLocked = key.type == KeyType.SHIFT && shift == ShiftState.LOCKED
         val special = isSpecial(key, rowIndex)
         val radius = if (isPill(key)) face.height() / 2f else theme.radius
-        val isPressed = key in pressed
+        val isPressed = slot.pressed
         val restColor = when {
             isEnter -> theme.enterKey
             isShiftLocked -> theme.accent
@@ -212,15 +213,15 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         keyPaint.color = if (isPressed) {
             pressColor
         } else {
-            val releasedAt = releaseFade[key]
-            if (releasedAt != null) {
+            val releasedAt = slot.releasedAt
+            if (releasedAt != 0L) {
                 val elapsed = now - releasedAt
                 if (elapsed in 0 until PRESS_FADE_MS) {
                     fadeActive = true
                     val frac = 1f - (elapsed.toFloat() / PRESS_FADE_MS)
                     ColorUtils.blendARGB(restColor, pressColor, frac)
                 } else {
-                    releaseFade.remove(key)
+                    slot.releasedAt = 0L
                     restColor
                 }
             } else {
@@ -382,7 +383,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
 
     /** Turns the touch machine's decisions into listener calls, previews and haptics. */
     private val output = object : TouchOutput<Slot> {
-        override fun press(slot: Slot, down: Boolean) = press(slot.key, down)
+        override fun press(slot: Slot, down: Boolean) = this@KeyboardView.press(slot, down)
         override fun showPreview(pointer: Int, slot: Slot) {
             overlay?.showPreview(pointer, faceInOverlay(slot), display(slot.key.text))
         }
@@ -565,8 +566,10 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         // The machine is empty now, so a layout swap it triggered while cancelling has nothing left to cancel.
         pendingReset = RESET_NONE
         pendingCursor = 0
-        pressed.clear()
-        releaseFade.clear()
+        for (row in slots) for (slot in row) {
+            slot.pressed = false
+            slot.releasedAt = 0L
+        }
         spaceTrackpadActive = false
         if (keepLingeringPreviews) overlay?.hideChoices() else overlay?.clearAll()
         handler.removeCallbacks(timerTick)
@@ -579,12 +582,13 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         super.onDetachedFromWindow()
     }
 
-    private fun press(key: Key, down: Boolean) {
+    private fun press(slot: Slot, down: Boolean) {
         if (down) {
-            releaseFade.remove(key)
-            pressed.add(key)
-        } else if (pressed.remove(key)) {
-            releaseFade[key] = SystemClock.uptimeMillis()
+            slot.releasedAt = 0L
+            slot.pressed = true
+        } else if (slot.pressed) {
+            slot.pressed = false
+            slot.releasedAt = SystemClock.uptimeMillis()
         }
         postInvalidateOnAnimation()
     }
