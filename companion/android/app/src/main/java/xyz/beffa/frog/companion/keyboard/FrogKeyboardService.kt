@@ -80,6 +80,11 @@ class FrogKeyboardService :
 
     private var emojiSearchActive = false
     private val emojiQuery = StringBuilder()
+    /** Snapshot taken when emoji search starts, so each keystroke only runs the search itself. */
+    private var emojiSearchUsage: EmojiUsage = EmojiUsage()
+    private var emojiSearchCounts: Map<String, Int> = emptyMap()
+    private var emojiSearchChoices: EmojiVariantChoices = EmojiVariantChoices()
+    private var emojiSearchTone = SkinTone.NONE
 
     // Editor state ---------------------------------------------------------------------------------
     private var field = FieldKind.TEXT
@@ -106,6 +111,8 @@ class FrogKeyboardService :
     private var tapDeleteAnchor = -1
     /** Where the cursor lands after the last Delete press outside a composing word, until onUpdateSelection reports it; -1 = known. */
     private var tapDeleteCursor = -1
+    /** The text before the cursor from the keyboard's own reads, so Delete can remove a whole emoji without a read. */
+    private val beforeCursor = BeforeCursorMirror()
     /** Characters after the cursor while the space bar is a trackpad, read once per drag; -1 = unknown. */
     private var cursorRoomAfter = -1
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -221,6 +228,7 @@ class FrogKeyboardService :
         clipPanel = clips
         quickPanel = quick
         emoji = emojiPanel
+        EmojiData.prepare(this) // the emoji catalog loads in the background, once per process
         autofill = autofillRow
 
         val body = FrameLayout(this).apply {
@@ -389,6 +397,7 @@ class FrogKeyboardService :
         }
         selStart = info.initialSelStart
         selEnd = info.initialSelEnd
+        beforeCursor.clear()
         composing.clear()
         lastCommittedWord = null
         correction = null
@@ -461,6 +470,7 @@ class FrogKeyboardService :
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         selStart = newSelStart
         selEnd = newSelEnd
+        beforeCursor.onSelection(newSelStart, newSelEnd)
         if (tapDeleteCursor >= 0 && newSelEnd <= tapDeleteCursor) tapDeleteCursor = -1
         val movedAway = composing.isNotEmpty() && (newSelStart != newSelEnd || candidatesEnd != newSelEnd || candidatesStart < 0)
         if (movedAway) {
@@ -621,7 +631,13 @@ class FrogKeyboardService :
         }
         if (emojiSearchActive) {
             if (emojiQuery.isNotEmpty()) {
-                if (TouchRules.deletesWord(repeat)) emojiQuery.clear() else emojiQuery.deleteCharAt(emojiQuery.lastIndex)
+                val cut = if (TouchRules.deletesWord(repeat)) {
+                    val trimmed = emojiQuery.trimEnd()
+                    emojiQuery.length - trimmed.length + (TextRules.wordBefore(trimmed).length.takeIf { it > 0 } ?: Graphemes.lastLength(trimmed))
+                } else {
+                    Graphemes.lastLength(emojiQuery)
+                }
+                emojiQuery.setLength((emojiQuery.length - cut).coerceAtLeast(0))
                 refreshEmojiSearch()
             }
             return
@@ -674,9 +690,9 @@ class FrogKeyboardService :
                 composing.clear()
             } else {
                 val end = composing.length
-                val cut = Character.offsetByCodePoints(composing, end, -1)
+                val cut = end - Graphemes.lastLength(composing)
                 if (repeat == 0) rememberTapDelete(composing.substring(cut, end))
-                composing.delete(cut, end)
+                composing.setLength(cut)
             }
             ic.setComposingText(composing, 1)
             if (composing.isEmpty()) updateAutoShift()
@@ -689,16 +705,24 @@ class FrogKeyboardService :
         } else if (TouchRules.deletesWord(repeat)) {
             val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
             val trimmed = before.trimEnd()
-            val word = TextRules.wordBefore(trimmed).ifEmpty { trimmed.takeLast(1) }
-            val count = (before.length - trimmed.length) + word.length
+            val wordLength = TextRules.wordBefore(trimmed).length.takeIf { it > 0 } ?: Graphemes.lastLength(trimmed)
+            val count = (before.length - trimmed.length) + wordLength
             if (count > 0) ic.deleteSurroundingText(count, 0) else ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
         } else {
-            // No read on the key path: a swipe that starts from this press anchors where this delete
-            // leaves the cursor (one code point back; a surrogate pair is corrected by onUpdateSelection).
-            if (repeat == 0 && selStart > 0) tapDeleteCursor = selStart - 1
-            // Synchronous code-point deletion keeps cursor/selection in sync (avoids async KEYCODE_DEL race).
-            if (!ic.deleteSurroundingTextInCodePoints(1, 0)) {
+            // One whole emoji (👍🏽, 🇨🇭, 👨‍👩‍👧‍👦) or one character, deleted synchronously so the cursor and
+            // selection stay in sync (no async KEYCODE_DEL race). The text before the cursor comes from
+            // the mirror of the keyboard's own earlier reads while it is current, so a Delete tap rarely
+            // waits on an editor read; otherwise it is read once here.
+            val mirrored = beforeCursor.at(selStart, selEnd)
+            val before = mirrored ?: ic.getTextBeforeCursor(GRAPHEME_LOOKBACK, 0)
+            val count = if (before != null) Graphemes.lastLength(before) else 0
+            // A swipe that starts from this press anchors where this delete leaves the cursor.
+            if (repeat == 0 && selStart > 0) tapDeleteCursor = (selStart - count.coerceAtLeast(1)).coerceAtLeast(0)
+            if (before == null || count == 0 || !ic.deleteSurroundingText(count, 0)) {
+                beforeCursor.clear()
                 sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+            } else {
+                beforeCursor.deleted(before, count, selStart, complete = mirrored == null && before.length < GRAPHEME_LOOKBACK)
             }
         }
         updateAutoShift()
@@ -798,7 +822,8 @@ class FrogKeyboardService :
 
     override fun onEnter() {
         if (emojiSearchActive) {
-            exitEmojiSearch(restoreEmojiPanel = false)
+            // Like Gboard's search key: leave the letters and go back to the emoji panel.
+            exitEmojiSearch(restoreEmojiPanel = true)
             return
         }
         val ic = currentInputConnection ?: return
@@ -986,6 +1011,7 @@ class FrogKeyboardService :
      */
     private fun recheckNextWordContext(selStart: Int, selEnd: Int) {
         val before = if (selStart == selEnd) currentInputConnection?.getTextBeforeCursor(CONTEXT_CHARS, 0) else null
+        if (before != null) beforeCursor.remember(before, CONTEXT_CHARS, selStart)
         val context = before?.takeIf { it.isEmpty() || it.last().isWhitespace() }?.let(TextRules::typingContext)
         if (context != lastCommittedWord) {
             lastCommittedWord = context
@@ -1372,6 +1398,12 @@ class FrogKeyboardService :
     }
 
     private fun openEmoji(animate: Boolean = true) {
+        if (emojiSearchActive) {
+            // The emoji key on the search keyboard goes back to the panel, like Gboard; this hides the
+            // search bar and shows the strip again before reopening the panel.
+            exitEmojiSearch(restoreEmojiPanel = true)
+            return
+        }
         val k = keys ?: return
         val e = emoji ?: return
         hideSubPanels()
@@ -1400,6 +1432,10 @@ class FrogKeyboardService :
     override fun onEmojiSearchStart() {
         emojiSearchActive = true
         emojiQuery.clear()
+        emojiSearchUsage = prefs.loadEmojiUsage()
+        emojiSearchCounts = emojiSearchUsage.countsByBase()
+        emojiSearchChoices = prefs.loadEmojiChoices()
+        emojiSearchTone = prefs.emojiSkinTone
         closePanel(animate = false)
         keys?.apply {
             if (layout.name != "letters") {
@@ -1413,7 +1449,7 @@ class FrogKeyboardService :
     }
 
     override fun onPickSearchEmoji(emoji: String) {
-        prefs.recordEmoji(emoji)
+        emojiSearchUsage = prefs.recordEmoji(emoji)
         onEmoji(emoji)
     }
 
@@ -1435,10 +1471,20 @@ class FrogKeyboardService :
 
     private fun refreshEmojiSearch() {
         val q = emojiQuery.toString()
+        val catalog = EmojiData.catalogOrNull()
+        val index = EmojiData.searchOrNull(suggestionLanguages)
+        if (catalog == null || index == null) {
+            emojiSearchBar?.update(q, emptyList())
+            EmojiData.prepare(this, suggestionLanguages) { if (emojiSearchActive) refreshEmojiSearch() }
+            return
+        }
         val matches = if (q.isBlank()) {
-            prefs.loadEmojiUsage().recentStrip(24)
+            emojiSearchUsage.recent(EMOJI_SEARCH_RESULTS).filter { catalog.cellOf(it) != null }
         } else {
-            EmojiData.search(q, limit = 40)
+            index.search(q, limit = EMOJI_SEARCH_RESULTS) { emojiSearchCounts[it] ?: 0 }.map { e ->
+                val cell = catalog.cellOf(e)
+                if (cell == null) e else emojiSearchChoices.displayForm(cell, e, emojiSearchTone)
+            }
         }
         emojiSearchBar?.update(q, matches)
     }
@@ -1707,6 +1753,9 @@ class FrogKeyboardService :
         const val GLIDE_CONTEXT_BONUS = 1.5f
         /** Typed this often before a word the dictionary lacks glides too. */
         const val GLIDE_LEARNED_MIN = 3
+        const val EMOJI_SEARCH_RESULTS = 60
+        /** Enough text before the cursor to hold the longest emoji sequence (a 16-unit tag flag). */
+        const val GRAPHEME_LOOKBACK = 64
         const val CHIP_MS = 3 * 60_000L
         /** Text read once when a swipe-delete starts; enough for every word a swipe across the keyboard can reach. */
         const val SWIPE_DELETE_LOOKBEHIND = 1_000

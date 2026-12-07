@@ -51,7 +51,7 @@ class KeyboardPrefs(context: Context) {
         get() = prefs.getString("recent_emoji", null)?.split(' ')?.filter { it.isNotEmpty() }.orEmpty()
         set(v) = prefs.edit().putString("recent_emoji", v.joinToString(" ")).apply()
 
-    /** Frequency + recency emoji usage table. */
+    /** Emoji usage: recently used order and use counts. */
     var emojiUsageRaw: String?
         get() = prefs.getString("emoji_usage", null)
         set(v) = prefs.edit().putString("emoji_usage", v).apply()
@@ -64,6 +64,21 @@ class KeyboardPrefs(context: Context) {
         emojiUsageRaw = usage.encode()
         return usage
     }
+
+    /** Skin tone or gender last picked per emoji (long-press popup), sticky like Gboard. */
+    fun loadEmojiChoices(): EmojiVariantChoices = EmojiVariantChoices.decode(prefs.getString("emoji_variants", null))
+
+    fun saveEmojiChoices(choices: EmojiVariantChoices) = prefs.edit().putString("emoji_variants", choices.encode()).apply()
+
+    /** Default skin tone for emoji without a sticky choice: 0 = default yellow, 1..5 = light..dark. */
+    var emojiSkinTone: Int
+        get() = prefs.getInt("emoji_skin_tone", SkinTone.NONE).coerceIn(SkinTone.NONE, SkinTone.COUNT)
+        set(v) = prefs.edit().putInt("emoji_skin_tone", v.coerceIn(SkinTone.NONE, SkinTone.COUNT)).apply()
+
+    /** Recently used emoticons (:-) tab), newest first. */
+    var recentEmoticons: List<String>
+        get() = prefs.getString("recent_emoticons", null)?.split('\n')?.filter { it.isNotEmpty() }.orEmpty()
+        set(v) = prefs.edit().putString("recent_emoticons", v.joinToString("\n")).apply()
 
     /** The person's words, word pairs and removed suggestions ([UserHistory]'s storage format). */
     var learnedWords: String?
