@@ -78,6 +78,11 @@ class FrogKeyboardService :
 
     private var emojiSearchActive = false
     private val emojiQuery = StringBuilder()
+    /** Snapshot taken when emoji search starts, so each keystroke only runs the search itself. */
+    private var emojiSearchUsage: EmojiUsage = EmojiUsage()
+    private var emojiSearchCounts: Map<String, Int> = emptyMap()
+    private var emojiSearchChoices: EmojiVariantChoices = EmojiVariantChoices()
+    private var emojiSearchTone = SkinTone.NONE
 
     // Editor state ---------------------------------------------------------------------------------
     private var field = FieldKind.TEXT
@@ -184,6 +189,7 @@ class FrogKeyboardService :
         clipPanel = clips
         quickPanel = quick
         emoji = emojiPanel
+        EmojiData.prepare(this) // the emoji catalog loads in the background, once per process
         autofill = autofillRow
 
         val body = FrameLayout(this).apply {
@@ -707,7 +713,8 @@ class FrogKeyboardService :
 
     override fun onEnter() {
         if (emojiSearchActive) {
-            exitEmojiSearch(restoreEmojiPanel = false)
+            // Like Gboard's search key: leave the letters and go back to the emoji panel.
+            exitEmojiSearch(restoreEmojiPanel = true)
             return
         }
         val ic = currentInputConnection ?: return
@@ -1245,6 +1252,10 @@ class FrogKeyboardService :
     override fun onEmojiSearchStart() {
         emojiSearchActive = true
         emojiQuery.clear()
+        emojiSearchUsage = prefs.loadEmojiUsage()
+        emojiSearchCounts = emojiSearchUsage.countsByBase()
+        emojiSearchChoices = prefs.loadEmojiChoices()
+        emojiSearchTone = prefs.emojiSkinTone
         closePanel(animate = false)
         keys?.apply {
             if (layout.name != "letters") {
@@ -1258,7 +1269,7 @@ class FrogKeyboardService :
     }
 
     override fun onPickSearchEmoji(emoji: String) {
-        prefs.recordEmoji(emoji)
+        emojiSearchUsage = prefs.recordEmoji(emoji)
         onEmoji(emoji)
     }
 
@@ -1280,10 +1291,20 @@ class FrogKeyboardService :
 
     private fun refreshEmojiSearch() {
         val q = emojiQuery.toString()
+        val catalog = EmojiData.catalogOrNull()
+        val index = EmojiData.searchOrNull(suggestionLanguages)
+        if (catalog == null || index == null) {
+            emojiSearchBar?.update(q, emptyList())
+            EmojiData.prepare(this, suggestionLanguages) { if (emojiSearchActive) refreshEmojiSearch() }
+            return
+        }
         val matches = if (q.isBlank()) {
-            prefs.loadEmojiUsage().recentStrip(24)
+            emojiSearchUsage.recent(EMOJI_SEARCH_RESULTS).filter { catalog.cellOf(it) != null }
         } else {
-            EmojiData.search(q, limit = 40)
+            index.search(q, limit = EMOJI_SEARCH_RESULTS) { emojiSearchCounts[it] ?: 0 }.map { e ->
+                val cell = catalog.cellOf(e)
+                if (cell == null) e else emojiSearchChoices.displayForm(cell, e, emojiSearchTone)
+            }
         }
         emojiSearchBar?.update(q, matches)
     }
@@ -1322,6 +1343,7 @@ class FrogKeyboardService :
     private companion object {
         const val DOUBLE_SPACE_MS = 1_200L
         const val WORD_DELETE_AFTER = 14
+        const val EMOJI_SEARCH_RESULTS = 60
         /** Enough text before the cursor to hold the longest emoji sequence (a 16-unit tag flag). */
         const val GRAPHEME_LOOKBACK = 64
         const val CHIP_MS = 3 * 60_000L
