@@ -67,11 +67,6 @@ class TextEditState {
         }
     }
 
-    /** Called when the editor's selection collapses on its own (the user tapped in the text). */
-    fun onSelectionCollapsed() {
-        selecting = false
-    }
-
     fun reset() {
         selecting = false
     }

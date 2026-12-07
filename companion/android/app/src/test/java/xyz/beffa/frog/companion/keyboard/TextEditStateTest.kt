@@ -40,7 +40,7 @@ class TextEditStateTest {
         s.apply(TextEditAction.SELECT, false)
         s.apply(TextEditAction.BACKSPACE, false)
         assertTrue(s.selecting)
-        s.onSelectionCollapsed()
+        s.reset()
         assertFalse(s.selecting)
     }
 

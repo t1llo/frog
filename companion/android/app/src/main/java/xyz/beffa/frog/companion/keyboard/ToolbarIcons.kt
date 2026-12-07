@@ -1,0 +1,303 @@
+package xyz.beffa.frog.companion.keyboard
+
+import android.graphics.Canvas
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import java.util.EnumMap
+
+/**
+ * Glyphs for the top bar, the features menu and its panels. Drawn by Frog (no third-party artwork),
+ * sized to Gboard's measurements: a toolbar glyph spans 20 of the 24 box units, so a 22.4 dp box
+ * gives Gboard's 18.7 dp glyph with a 2 unit (about 1.9 dp) stroke.
+ *
+ * Each glyph is built once, in 24-unit space, as a fill path and a stroke path; drawing only
+ * scales the canvas, so nothing is allocated per frame.
+ */
+object ToolbarIcons {
+    enum class Kind {
+        GRID, CLIPBOARD, CLIP_PLAIN, CLIP_LINK, GEAR, PALETTE, ONE_HANDED, TEXT_EDITING, RESIZE, EMOJI,
+        UNDO, GLOBE, MAC, BACK, PENCIL, PIN, PIN_FILLED, TRASH, CHECK, CHEVRON_UP, CHEVRON_DOWN,
+        CHEVRON_LEFT, CHEVRON_RIGHT, HOME, END, BACKSPACE, EXPAND, COPY, SELECT_ALL, CLOSE, KEYBOARD,
+    }
+
+    fun forTool(tool: ToolbarTool): Kind = when (tool) {
+        ToolbarTool.ONE_HANDED -> Kind.ONE_HANDED
+        ToolbarTool.TEXT_EDITING -> Kind.TEXT_EDITING
+        ToolbarTool.RESIZE -> Kind.RESIZE
+        ToolbarTool.EMOJI -> Kind.EMOJI
+        ToolbarTool.UNDO -> Kind.UNDO
+        ToolbarTool.LANGUAGES -> Kind.GLOBE
+        ToolbarTool.MAC -> Kind.MAC
+        ToolbarTool.CLIPBOARD -> Kind.CLIPBOARD
+        ToolbarTool.SETTINGS -> Kind.GEAR
+        ToolbarTool.THEME -> Kind.PALETTE
+    }
+
+    private class Glyph(val fill: Path?, val stroke: Path?, val strokeUnits: Float)
+
+    private val glyphs = EnumMap<Kind, Glyph>(Kind::class.java)
+
+    /** Draws [kind] centred on ([cx], [cy]) in a [boxPx] square, tinted [color]. */
+    fun draw(canvas: Canvas, kind: Kind, cx: Float, cy: Float, boxPx: Float, color: Int, paint: Paint) {
+        val g = glyphs.getOrPut(kind) { build(kind) }
+        val s = boxPx / 24f
+        canvas.save()
+        canvas.translate(cx - boxPx / 2f, cy - boxPx / 2f)
+        canvas.scale(s, s)
+        paint.color = color
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.strokeJoin = Paint.Join.ROUND
+        if (g.fill != null) {
+            paint.style = Paint.Style.FILL
+            canvas.drawPath(g.fill, paint)
+        }
+        if (g.stroke != null) {
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = g.strokeUnits
+            canvas.drawPath(g.stroke, paint)
+        }
+        canvas.restore()
+        paint.style = Paint.Style.FILL
+    }
+
+    private fun build(kind: Kind): Glyph {
+        val fill = Path()
+        val stroke = Path()
+        var units = 2f
+        val r = RectF()
+        fun rr(l: Float, t: Float, rt: Float, b: Float, rad: Float, p: Path = stroke) {
+            r.set(l, t, rt, b)
+            p.addRoundRect(r, rad, rad, Path.Direction.CW)
+        }
+        fun line(vararg pts: Float, p: Path = stroke) {
+            p.moveTo(pts[0], pts[1])
+            var i = 2
+            while (i < pts.size) {
+                p.lineTo(pts[i], pts[i + 1])
+                i += 2
+            }
+        }
+        when (kind) {
+            Kind.GRID -> {
+                val a = 2f
+                val b = 10.93f
+                val c = 13.07f
+                val d = 22f
+                rr(a, a, b, b, 2.2f, fill); rr(c, a, d, b, 2.2f, fill)
+                rr(a, c, b, d, 2.2f, fill); rr(c, c, d, d, 2.2f, fill)
+            }
+            Kind.CLIPBOARD -> {
+                rr(4f, 4.4f, 20f, 21f, 1.6f)
+                clipTab(fill, r)
+                line(8.6f, 10.6f, 15.4f, 10.6f)
+                line(8.6f, 14f, 15.4f, 14f)
+                line(8.6f, 17.4f, 12.6f, 17.4f)
+            }
+            Kind.CLIP_PLAIN -> {
+                rr(4f, 4.4f, 20f, 21f, 1.6f)
+                clipTab(fill, r)
+            }
+            Kind.CLIP_LINK -> {
+                line(8.4f, 21f, 5.2f, 21f, 4f, 19.8f, 4f, 5.6f, 5.2f, 4.4f, 18.8f, 4.4f, 20f, 5.6f, 20f, 10.6f)
+                clipTab(fill, r)
+                rr(9.4f, 13.6f, 16.2f, 18.8f, 2.6f)
+                rr(13.8f, 13.6f, 20.6f, 18.8f, 2.6f)
+                units = 1.8f
+            }
+            Kind.GEAR -> {
+                // Six rounded teeth around a disc with a round hole, like the Material cog.
+                val body = Path().apply { addCircle(12f, 12f, 7.4f, Path.Direction.CW) }
+                val tooth = Path()
+                val m = Matrix()
+                for (i in 0 until 6) {
+                    tooth.reset()
+                    r.set(9.5f, 1.6f, 14.5f, 7f)
+                    tooth.addRoundRect(r, 1.5f, 1.5f, Path.Direction.CW)
+                    m.setRotate(i * 60f, 12f, 12f)
+                    tooth.transform(m)
+                    body.op(tooth, Path.Op.UNION)
+                }
+                val hole = Path().apply { addCircle(12f, 12f, 3.3f, Path.Direction.CW) }
+                body.op(hole, Path.Op.DIFFERENCE)
+                fill.set(body)
+                return Glyph(fill, null, units)
+            }
+            Kind.PALETTE -> {
+                val body = Path().apply { addCircle(12f, 12f, 10f, Path.Direction.CW) }
+                val notch = Path().apply { addCircle(19.4f, 18.6f, 4.6f, Path.Direction.CW) }
+                body.op(notch, Path.Op.DIFFERENCE)
+                val wells = Path().apply {
+                    addCircle(6.9f, 11.9f, 1.65f, Path.Direction.CW)
+                    addCircle(9.3f, 7.3f, 1.65f, Path.Direction.CW)
+                    addCircle(14.7f, 7.3f, 1.65f, Path.Direction.CW)
+                    addCircle(17.3f, 11.6f, 1.65f, Path.Direction.CW)
+                }
+                body.op(wells, Path.Op.DIFFERENCE)
+                fill.set(body)
+                return Glyph(fill, null, units)
+            }
+            Kind.ONE_HANDED -> {
+                // A keyboard frame with a thumb resting on its right edge.
+                line(13.5f, 20.6f, 5f, 20.6f, 3.4f, 19f, 3.4f, 5f, 5f, 3.4f, 19f, 3.4f, 20.6f, 5f, 20.6f, 8f)
+                fill.moveTo(9.6f, 10.4f)
+                fill.lineTo(13.2f, 7.6f)
+                fill.quadTo(14.4f, 6.8f, 15.6f, 7.2f)
+                fill.lineTo(20.4f, 8.6f)
+                fill.quadTo(21.6f, 9f, 21.6f, 10.4f)
+                fill.lineTo(21.6f, 20.2f)
+                fill.quadTo(21.6f, 21.6f, 20.2f, 21.6f)
+                fill.lineTo(16.6f, 21.6f)
+                fill.quadTo(15.2f, 21.6f, 14.8f, 20.2f)
+                fill.lineTo(13.6f, 15.6f)
+                fill.close()
+            }
+            Kind.TEXT_EDITING -> {
+                line(12f, 4f, 12f, 20f)
+                line(9.2f, 4f, 14.8f, 4f)
+                line(9.2f, 20f, 14.8f, 20f)
+                fill.moveTo(2.2f, 12f); fill.lineTo(6.2f, 8.4f); fill.lineTo(6.2f, 15.6f); fill.close()
+                fill.moveTo(21.8f, 12f); fill.lineTo(17.8f, 8.4f); fill.lineTo(17.8f, 15.6f); fill.close()
+            }
+            Kind.RESIZE -> {
+                corners(stroke)
+                fill.addCircle(12f, 4f, 1.1f, Path.Direction.CW)
+                fill.addCircle(12f, 20f, 1.1f, Path.Direction.CW)
+                fill.addCircle(4f, 12f, 1.1f, Path.Direction.CW)
+                fill.addCircle(20f, 12f, 1.1f, Path.Direction.CW)
+            }
+            Kind.SELECT_ALL -> {
+                corners(stroke)
+                fill.addCircle(12f, 4f, 1.1f, Path.Direction.CW)
+                fill.addCircle(12f, 20f, 1.1f, Path.Direction.CW)
+                fill.addCircle(4f, 12f, 1.1f, Path.Direction.CW)
+                fill.addCircle(20f, 12f, 1.1f, Path.Direction.CW)
+                rr(8.5f, 8.5f, 15.5f, 15.5f, 0.8f, fill)
+            }
+            Kind.EMOJI -> {
+                stroke.addCircle(12f, 12f, 9.4f, Path.Direction.CW)
+                fill.addCircle(8.9f, 9.8f, 1.45f, Path.Direction.CW)
+                fill.addCircle(15.1f, 9.8f, 1.45f, Path.Direction.CW)
+                r.set(7.4f, 9.4f, 16.6f, 17.4f)
+                stroke.arcTo(r, 25f, 130f, true)
+            }
+            Kind.UNDO -> {
+                line(8.6f, 5.8f, 4.6f, 9.8f, 8.6f, 13.8f)
+                stroke.moveTo(5f, 9.8f)
+                stroke.lineTo(14.6f, 9.8f)
+                stroke.cubicTo(17.9f, 9.8f, 20.4f, 12.3f, 20.4f, 15.1f)
+                stroke.cubicTo(20.4f, 17.9f, 17.9f, 20.2f, 14.6f, 20.2f)
+                stroke.lineTo(9f, 20.2f)
+            }
+            Kind.GLOBE -> {
+                stroke.addCircle(12f, 12f, 9.4f, Path.Direction.CW)
+                r.set(8f, 2.6f, 16f, 21.4f)
+                stroke.addOval(r, Path.Direction.CW)
+                line(3f, 9f, 21f, 9f)
+                line(3f, 15f, 21f, 15f)
+                units = 1.8f
+            }
+            Kind.MAC -> {
+                rr(4.6f, 5f, 19.4f, 15.8f, 1.6f)
+                line(2.2f, 19.2f, 21.8f, 19.2f)
+            }
+            Kind.BACK -> {
+                line(19.6f, 12f, 4.8f, 12f)
+                line(11f, 5.6f, 4.6f, 12f, 11f, 18.4f)
+            }
+            Kind.PENCIL -> {
+                line(4f, 20f, 4f, 16.4f, 15.6f, 4.8f, 19.2f, 8.4f, 7.6f, 20f)
+                stroke.close()
+                line(13.2f, 7.2f, 16.8f, 10.8f)
+            }
+            Kind.PIN, Kind.PIN_FILLED -> {
+                val target = if (kind == Kind.PIN_FILLED) fill else stroke
+                target.moveTo(9.4f, 4f)
+                target.lineTo(14.6f, 4f)
+                target.lineTo(14.6f, 10.2f)
+                target.lineTo(17.2f, 13.6f)
+                target.lineTo(6.8f, 13.6f)
+                target.lineTo(9.4f, 10.2f)
+                target.close()
+                if (kind == Kind.PIN_FILLED) {
+                    // Keep the outline too so filled and empty pins have the same footprint.
+                    stroke.addPath(fill)
+                }
+                line(7.6f, 4f, 16.4f, 4f)
+                line(12f, 13.6f, 12f, 20.6f)
+            }
+            Kind.TRASH -> {
+                line(4.4f, 6.4f, 19.6f, 6.4f)
+                line(9.4f, 6.4f, 9.4f, 3.8f, 14.6f, 3.8f, 14.6f, 6.4f)
+                line(6.4f, 6.4f, 7.4f, 20.2f, 16.6f, 20.2f, 17.6f, 6.4f)
+                line(10.2f, 10.2f, 10.2f, 16.4f)
+                line(13.8f, 10.2f, 13.8f, 16.4f)
+            }
+            Kind.CHECK -> line(4.8f, 12.6f, 9.6f, 17.4f, 19.4f, 7.2f)
+            Kind.CLOSE -> {
+                line(6f, 6f, 18f, 18f)
+                line(18f, 6f, 6f, 18f)
+            }
+            Kind.CHEVRON_UP -> line(5.6f, 15f, 12f, 8.6f, 18.4f, 15f)
+            Kind.CHEVRON_DOWN -> line(5.6f, 9f, 12f, 15.4f, 18.4f, 9f)
+            Kind.CHEVRON_LEFT -> line(15f, 5.6f, 8.6f, 12f, 15f, 18.4f)
+            Kind.CHEVRON_RIGHT -> line(9f, 5.6f, 15.4f, 12f, 9f, 18.4f)
+            Kind.HOME -> {
+                line(5.6f, 5.6f, 5.6f, 18.4f)
+                line(17.4f, 5.6f, 11f, 12f, 17.4f, 18.4f)
+            }
+            Kind.END -> {
+                line(18.4f, 5.6f, 18.4f, 18.4f)
+                line(6.6f, 5.6f, 13f, 12f, 6.6f, 18.4f)
+            }
+            Kind.BACKSPACE -> {
+                line(8f, 5f, 19.2f, 5f)
+                stroke.quadTo(21.2f, 5f, 21.2f, 7f)
+                stroke.lineTo(21.2f, 17f)
+                stroke.quadTo(21.2f, 19f, 19.2f, 19f)
+                stroke.lineTo(8f, 19f)
+                stroke.lineTo(2.6f, 12f)
+                stroke.close()
+                line(11.4f, 9f, 16.6f, 15f)
+                line(16.6f, 9f, 11.4f, 15f)
+            }
+            Kind.EXPAND -> {
+                line(14f, 4f, 20f, 4f, 20f, 10f)
+                line(19.6f, 4.4f, 13.6f, 10.4f)
+                line(10f, 20f, 4f, 20f, 4f, 14f)
+                line(4.4f, 19.6f, 10.4f, 13.6f)
+            }
+            Kind.COPY -> {
+                rr(8.4f, 3.4f, 19.6f, 16.6f, 1.6f)
+                line(15.6f, 20.6f, 6f, 20.6f, 4.4f, 19f, 4.4f, 7.4f)
+            }
+            Kind.KEYBOARD -> {
+                rr(2.6f, 5.4f, 21.4f, 18.6f, 2f)
+                for (row in 0 until 2) {
+                    for (col in 0 until 5) {
+                        fill.addCircle(6.2f + col * 2.9f, 9f + row * 2.9f, 0.95f, Path.Direction.CW)
+                    }
+                }
+                line(8.4f, 15.4f, 15.6f, 15.4f)
+                units = 1.8f
+            }
+        }
+        return Glyph(fill.takeUnless { it.isEmpty }, stroke.takeUnless { it.isEmpty }, units)
+    }
+
+    /** Gboard's clipboard clasp: a filled tab with a ring on top. */
+    private fun clipTab(fill: Path, r: RectF) {
+        r.set(8.2f, 2.8f, 15.8f, 6.6f)
+        fill.addRoundRect(r, 1.2f, 1.2f, Path.Direction.CW)
+        fill.addCircle(12f, 2.4f, 1.5f, Path.Direction.CW)
+    }
+
+    /** The four corner brackets of a dashed selection frame. */
+    private fun corners(p: Path) {
+        p.moveTo(4f, 8f); p.lineTo(4f, 4f); p.lineTo(8f, 4f)
+        p.moveTo(16f, 4f); p.lineTo(20f, 4f); p.lineTo(20f, 8f)
+        p.moveTo(20f, 16f); p.lineTo(20f, 20f); p.lineTo(16f, 20f)
+        p.moveTo(8f, 20f); p.lineTo(4f, 20f); p.lineTo(4f, 16f)
+    }
+}
