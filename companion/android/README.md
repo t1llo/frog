@@ -82,3 +82,7 @@ app/src/test/ protocol tests, including the cross-platform vector
 ```
 
 The application ID is `com.tillo.frogcompanion`; the Kotlin package is `xyz.beffa.frog.companion`.
+
+## Third-party code
+
+- **AOSP LatinIME** (Copyright (C) 2011 The Android Open Source Project, Apache License 2.0): the column placement of Frog Keyboard's long-press panel (`keyboard/MoreKeysPanel.kt`) is derived from LatinIME's `MoreKeysKeyboard.java`. The notice and the license text ship in the app as `app/src/main/assets/licenses/aosp-latinime.txt`.

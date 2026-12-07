@@ -1,3 +1,12 @@
+/*
+ * Portions of this file (the column placement in MoreKeysPanel.layout: the left/right column
+ * split and its edge adjustment, the top-row offset, columnPos and optimizedColumns) are derived
+ * from AOSP LatinIME, com.android.inputmethod.keyboard.MoreKeysKeyboard (MoreKeysKeyboardParams),
+ * Copyright (C) 2011 The Android Open Source Project, licensed under the Apache License,
+ * Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0). Modified for Frog Keyboard: ported to
+ * Kotlin, allocation-free, with Gboard's cell sizes and a fixed two-row grid for long sets.
+ * See app/src/main/assets/licenses/aosp-latinime.txt.
+ */
 package xyz.beffa.frog.companion.keyboard
 
 import kotlin.math.floor
