@@ -882,7 +882,9 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
             override fun run() {
                 repeats++
                 listener.onDelete(repeats)
-                handler.postDelayed(this, REPEAT_MS)
+                // The wait before the next repeat matches what it deletes, as on the keys (TouchConfig).
+                val next = if (TouchRules.deletesWord(repeats + 1)) TouchConfig.REPEAT_WORD_INTERVAL_MS else TouchConfig.REPEAT_INTERVAL_MS
+                handler.postDelayed(this, next)
             }
         }
 
@@ -944,7 +946,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
                     if (pressed == DELETE) {
                         repeats = 0
                         listener.onDelete(0)
-                        handler.postDelayed(repeat, REPEAT_START_MS)
+                        handler.postDelayed(repeat, TouchConfig.REPEAT_START_MS)
                     }
                     invalidate()
                 }
@@ -1158,8 +1160,5 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         const val RECENT_ROWS = 3
         const val EMOTICON_RECENTS = 12
         const val LONG_PRESS_MS = 300L
-        /** Same timing as the keyboard's own delete key. */
-        const val REPEAT_START_MS = 340L
-        const val REPEAT_MS = 55L
     }
 }
