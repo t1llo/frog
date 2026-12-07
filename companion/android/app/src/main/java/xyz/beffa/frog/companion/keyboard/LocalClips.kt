@@ -98,6 +98,13 @@ class LocalClipHistory(private val maxUnpinned: Int = 30) {
         return before - records.size
     }
 
+    /** Gboard's retention: unpinned phone clips older than [maxAgeMs] go; pinned ones stay. */
+    fun expireUnpinned(now: Long, maxAgeMs: Long): Int {
+        val before = records.size
+        records.removeAll { !it.pinned && now - it.timeMillis > maxAgeMs }
+        return before - records.size
+    }
+
     private fun trim() {
         var unpinned = 0
         val it = records.iterator()
@@ -113,12 +120,29 @@ class LocalClipHistory(private val maxUnpinned: Int = 30) {
     /**
      * Merges local phone clips with synced Mac [history], deduplicating matching texts while
      * preserving pinned state and Mac origin metadata. Pinned clips come first, then newest first.
+     *
+     * [retention] hides what the keyboard should no longer list: phone copies (local records and
+     * clips this phone sent) older than its max age, as Gboard's one-hour clipboard does, and every
+     * unpinned clip from before the last "Clear". Clips received from the Mac keep Frog's own
+     * history rules and never age out here.
      */
-    fun mergedWith(history: List<HistoryItem>): List<ClipEntry> {
+    fun mergedWith(
+        history: List<HistoryItem>,
+        now: Long = System.currentTimeMillis(),
+        retention: ClipRetention = ClipRetention.KEEP_ALL,
+    ): List<ClipEntry> {
         val byText = LinkedHashMap<String, ClipEntry>()
         val images = ArrayList<ClipEntry>()
+        val pinnedTexts = records.filter { it.pinned }.mapTo(HashSet()) { it.text }
+        fun hidden(time: Long, phoneCopy: Boolean, text: String?): Boolean {
+            if (text != null && text in pinnedTexts) return false
+            if (time <= retention.clearedBefore) return true
+            val maxAge = retention.phoneMaxAgeMs ?: return false
+            return phoneCopy && now - time > maxAge
+        }
 
         for (r in records) {
+            if (hidden(r.timeMillis, phoneCopy = true, text = r.text)) continue
             byText[r.text] = ClipEntry(
                 id = r.id,
                 text = r.text,
@@ -128,6 +152,8 @@ class LocalClipHistory(private val maxUnpinned: Int = 30) {
             )
         }
         for (item in history) {
+            val text = if (item.kind == ClipKind.TEXT) item.text else null
+            if (hidden(item.timeMillis, phoneCopy = item.direction == Direction.SENT, text = text)) continue
             if (item.kind == ClipKind.IMAGE && item.uri != null) {
                 images.add(
                     ClipEntry(
@@ -201,6 +227,18 @@ class LocalClipHistory(private val maxUnpinned: Int = 30) {
     }
 }
 
+/**
+ * What the clipboard panel still lists. [phoneMaxAgeMs] ages out unpinned phone copies (null keeps
+ * them); [clearedBefore] hides every unpinned clip at or before that time (the last "Clear").
+ */
+data class ClipRetention(val phoneMaxAgeMs: Long?, val clearedBefore: Long) {
+    companion object {
+        /** Gboard deletes unpinned clipboard items after one hour. */
+        const val GBOARD_MAX_AGE_MS = 60 * 60_000L
+        val KEEP_ALL = ClipRetention(phoneMaxAgeMs = null, clearedBefore = Long.MIN_VALUE)
+    }
+}
+
 /** Persists [LocalClipHistory] to `local_clips.json` in the app's private files directory. */
 class LocalClipStore(context: Context) {
     private val file = File(context.applicationContext.filesDir, "local_clips.json")
@@ -221,6 +259,21 @@ class LocalClipStore(context: Context) {
 
     fun clearUnpinned() {
         if (history.clearUnpinned() > 0) save()
+    }
+
+    fun expire(now: Long, maxAgeMs: Long) {
+        if (history.expireUnpinned(now, maxAgeMs) > 0) save()
+    }
+
+    /** Pins or unpins every entry in [entries] the same way: all pinned unless all already are. */
+    fun setPinned(entries: List<ClipEntry>, pinned: Boolean) {
+        var changed = false
+        for (e in entries) {
+            if (e.isImage || e.pinned == pinned) continue
+            history.togglePin(e.localId, e.text)
+            changed = true
+        }
+        if (changed) save()
     }
 
     private fun save() {
