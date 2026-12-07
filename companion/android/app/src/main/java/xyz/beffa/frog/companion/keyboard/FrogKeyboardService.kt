@@ -1225,6 +1225,12 @@ class FrogKeyboardService :
     }
 
     private fun openEmoji(animate: Boolean = true) {
+        if (emojiSearchActive) {
+            // The emoji key on the search keyboard goes back to the panel, like Gboard; this hides the
+            // search bar and shows the strip again before reopening the panel.
+            exitEmojiSearch(restoreEmojiPanel = true)
+            return
+        }
         val k = keys ?: return
         val e = emoji ?: return
         hideSubPanels()
