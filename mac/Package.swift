@@ -136,7 +136,10 @@ let package = Package(
         tests("FrogApps"),
         tests("FrogIntelligence"),
     ] + features.map { tests($0, ["FrogInput", "FrogPasteboard", "FrogSelection", "FrogIntelligence", "FrogStorage", "FrogWindows"]) } + [
-        tests("FrogApp"),
+        tests("FrogApp", ["FrogCore", "FrogKit", "FrogStorage", "FrogIntelligence", "FrogInput", "FrogPasteboard",
+                          "FrogPower", "FrogSensors", "FrogApps", "FrogMenuBar",
+                          "StayAwakeFeature", "SystemMonitorFeature", "LLMUsageFeature", "HiddenBarFeature",
+                          "PhoneFeature", "CommandBarFeature", "ClipboardFeature", "WindowSwitcherFeature"]),
         .testTarget(name: "FrogPerfTests", dependencies: ["FrogApp", "FrogCore"], path: "Tests/FrogPerfTests",
                     swiftSettings: strict),
     ]
