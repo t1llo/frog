@@ -83,8 +83,6 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     // Exact Gboard suggestion column span (width-scaled so 360dp and 411dp screens match Gboard 1:1).
     private val sugLeft get() = theme.dp(30f * s)
     private val sugRight get() = width - theme.dp(31.6f * s)
-    private var topShadowShader: android.graphics.LinearGradient? = null
-    private var topShadowWidth = 0
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) =
         setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), theme.stripHeight.toInt())
@@ -101,7 +99,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     private fun chipBounds(): RectF? {
         val c = chip ?: return null
         val h = theme.dp(34f)
-        val top = (height - h) / 2f
+        val top = theme.stripRowCenter - h / 2f
         val left = sideHit + theme.dp(4f)
         val maxRight = width - sideHit - theme.dp(6f)
         if (maxRight <= left + theme.dp(64f)) return null
@@ -207,22 +205,10 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(theme.stripBackground)
-        // Subtle 2.6dp Gboard top-edge shadow in Light mode so the tray separates softly from the app.
-        if (!theme.dark) {
-            val shadowH = theme.dp(2.6f)
-            if (topShadowShader == null || topShadowWidth != width) {
-                topShadowWidth = width
-                topShadowShader = android.graphics.LinearGradient(
-                    0f, 0f, 0f, shadowH,
-                    0x12000000, 0x00000000,
-                    android.graphics.Shader.TileMode.CLAMP,
-                )
-            }
-            paint.shader = topShadowShader
-            canvas.drawRect(0f, 0f, width.toFloat(), shadowH, paint)
-            paint.shader = null
-        }
-        val cy = height / 2f
+        // Gboard's top-edge shadow is drawn above the keyboard by KeyboardFrame, not inside the strip.
+        // Gboard's strip content sits above the strip's middle (65.5 of 156 px), leaving more air
+        // between the icons and the first key row.
+        val cy = theme.stripRowCenter
 
         if (panelOpen) {
             drawPanelHeader(canvas, cy)
@@ -346,7 +332,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
             if (pressedArea == area && word.isNotEmpty()) {
                 paint.color = theme.pressedKey
                 canvas.drawRoundRect(
-                    RectF(round(left + theme.dp(3f)), round(theme.dp(5f)), round(left + w - theme.dp(3f)), round(height - theme.dp(5f))),
+                    RectF(round(left + theme.dp(3f)), round(theme.dp(5f)), round(left + w - theme.dp(3f)), round(cy * 2f - theme.dp(5f))),
                     theme.dp(14f),
                     theme.dp(14f),
                     paint,
@@ -354,7 +340,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
             } else if (i == autoIndex && word.isNotEmpty()) {
                 paint.color = theme.specialKey
                 canvas.drawRoundRect(
-                    RectF(round(left + theme.dp(4f)), round(theme.dp(6f)), round(left + w - theme.dp(4f)), round(height - theme.dp(6f))),
+                    RectF(round(left + theme.dp(4f)), round(theme.dp(6f)), round(left + w - theme.dp(4f)), round(cy * 2f - theme.dp(6f))),
                     theme.dp(16f),
                     theme.dp(16f),
                     paint,

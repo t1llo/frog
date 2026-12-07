@@ -71,7 +71,8 @@ class TextRulesTest {
     @Test fun layoutsAddUpToTheirUnitsAcrossAllKeyLayouts() {
         for (keyLayout in KeyLayout.entries) {
             val expectedUnits = maxOf(keyLayout.row1.length, keyLayout.row2.length).toFloat()
-            for (field in FieldKind.entries) {
+            // Phone fields get the 4-column phone pad instead (see KeyboardGeometryTest).
+            for (field in FieldKind.entries.filter { it != FieldKind.PHONE }) {
                 for (showLang in listOf(false, true)) {
                     for (numberRow in listOf(false, true)) {
                         val layout = Layouts.letters(field, numberRow, keyLayout, listOf(SuggestionLanguage.EN), showLang)

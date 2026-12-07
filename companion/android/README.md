@@ -82,3 +82,7 @@ app/src/test/ protocol tests, including the cross-platform vector
 ```
 
 The application ID is `com.tillo.frogcompanion`; the Kotlin package is `xyz.beffa.frog.companion`.
+
+## Third-party assets
+
+- **Google Sans Flex** (`app/src/main/res/font/google_sans_flex_regular.ttf`, `google_sans_flex_medium.ttf`), the key label font of Frog Keyboard. Copyright 2015 The Google Sans Flex Authors, licensed under the SIL Open Font License 1.1 (no Reserved Font Name). The bundled files are static instances of the variable font from [google/fonts](https://github.com/google/fonts/tree/main/ofl/googlesansflex) (weights 400 and 500, optical size 12, ROND 0), subset to Latin, punctuation, currency and math characters. Full licence: `app/src/main/assets/licenses/GoogleSansFlex-OFL.txt`. When the device ships Google Sans Text, the keyboard uses that instead.

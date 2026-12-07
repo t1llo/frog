@@ -1,0 +1,231 @@
+package xyz.beffa.frog.companion.keyboard
+
+import kotlin.math.floor
+import kotlin.math.min
+
+/** A rectangle in view pixels. Plain Kotlin so the geometry can be unit-tested on the JVM. */
+data class PxRect(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+    val width: Float get() = right - left
+    val height: Float get() = bottom - top
+    val centerX: Float get() = (left + right) / 2f
+    val centerY: Float get() = (top + bottom) / 2f
+}
+
+/** One laid-out key: [face] is what gets drawn (pixel-snapped), [hit] the touch area (gap-free). */
+data class KeyBox(val face: PxRect, val hit: PxRect)
+
+/** All key rects of one layout plus the height the key view must have to show them. */
+data class KeyGrid(val rows: List<List<KeyBox>>, val height: Int)
+
+/**
+ * Gboard's key-area geometry, measured on Gboard at 360 dp (1080 x 2412 px at 480 dpi) and expressed
+ * in dp at that width. Every length scales with the screen width ([KeyboardMetrics.scale]), so a
+ * 1080 px wide phone gets the same pixels at 360 dp (density 3) and at 411 dp (density 2.625), as
+ * Gboard does. Vertical lengths are additionally capped on short or landscape windows so the
+ * keyboard never covers more than [KeyboardMetrics.maxBodyFraction] of the window.
+ *
+ * Reference pixels at 1080 px: strip 156 tall, letter rows 121 tall with 30 px gaps (151.33 px
+ * pitch), bottom row 4 px taller, 18 px below it; side margin 13 px, 14 px between keys; numpad keys
+ * 131 tall with 18 px gaps, 24 px above the first row.
+ */
+object KeyboardGeometry {
+    const val REF_WIDTH_DP = 360f
+    const val MIN_WIDTH_DP = 320f
+    const val MAX_WIDTH_DP = 440f
+
+    const val STRIP_DP = 52f
+    /** Centre of the strip's icon/suggestion row below the strip top (65.5 of 156 px at 1080 px). */
+    const val STRIP_ROW_CENTER_DP = 65.5f / 3f
+
+    // Letter, symbol and in-keyboard numpad rows.
+    const val KEY_FACE_DP = 121.3333f / 3f
+    const val KEY_GAP_DP = 10f
+    const val KEY_TOP_PAD_DP = 0f
+    const val KEY_BOTTOM_EXTRA_DP = 4f / 3f
+    const val KEY_BOTTOM_PAD_DP = 6f
+
+    // Stand-alone numpad / phone pad (no strip).
+    const val PAD_FACE_DP = 131f / 3f
+    const val PAD_GAP_DP = 6f
+    const val PAD_TOP_PAD_DP = 8f
+    const val PAD_BOTTOM_EXTRA_DP = 1f / 3f
+    const val PAD_BOTTOM_PAD_DP = 6f
+
+    /** Outer margin left and right of the key faces is SIDE_PAD + HALF_GAP (13 px at 1080 px). */
+    const val SIDE_PAD_DP = 2f
+    const val HALF_GAP_DP = 7f / 3f
+    /** Rows with 11 keys (QWERTZ with umlauts) keep a little more face width. */
+    const val HALF_GAP_DENSE_DP = 1.75f
+
+    const val KEY_RADIUS_DP = 5.85f
+
+    /** The number row is shorter than a letter row. */
+    const val NUMBER_ROW_WEIGHT = 0.8f
+
+    /** Elevation shadow drawn above the keyboard's top edge (11 px at 1080 px). */
+    const val TOP_SHADOW_DP = 11f / 3f
+
+    /** Room above the keyboard for key previews and long-press panels on the top row. */
+    const val OVERLAY_HEADROOM_DP = 96f
+
+    /** Strip + key area may use at most this fraction of the window height. */
+    const val MAX_BODY_FRACTION_PORTRAIT = 0.5f
+    const val MAX_BODY_FRACTION_LANDSCAPE = 0.55f
+
+    /** Physical row pitch factors of the user's keyboard-height preset (rows only, not the strip). */
+    fun presetFactor(height: KeyboardHeight): Float = height.rowDp / KeyboardHeight.NORMAL.rowDp
+
+    /** Rows of a layout, weighted by how tall each one is relative to a letter row. */
+    fun rowWeights(layout: KeyboardLayout): FloatArray = FloatArray(layout.rows.size) { r ->
+        if (r == 0 && layout.hasNumberRow) NUMBER_ROW_WEIGHT else 1f
+    }
+
+    /**
+     * Row weights that [page] must fill: the letters page's ([letters], the current field's letters
+     * layout) for letter, symbol and in-keyboard number pages, so switching pages never changes the
+     * keyboard height; null for stand-alone pads, which use their own geometry.
+     */
+    fun referenceWeights(page: KeyboardLayout, letters: KeyboardLayout?): FloatArray? = when {
+        page.standalonePad -> null
+        letters != null && !letters.standalonePad -> rowWeights(letters)
+        else -> rowWeights(page)
+    }
+
+    /**
+     * Lays out [layout] in a view [widthPx] wide. Letter/symbol layouts fill the height of a layout with
+     * [referenceWeights] rows (the letters page of the current field, see [referenceWeights]), so
+     * switching pages never changes the keyboard height. Stand-alone pads use their own, taller-key
+     * geometry. Rows shrink further when strip + rows would exceed [KeyboardMetrics.maxBodyPx] (a
+     * number row on a landscape or short window).
+     */
+    fun layout(layout: KeyboardLayout, widthPx: Int, m: KeyboardMetrics, referenceWeights: FloatArray? = null): KeyGrid {
+        val weights = rowWeights(layout)
+        val refWeights = if (layout.standalonePad) weights else referenceWeights ?: weights
+        val base = if (layout.standalonePad) m.padRows else m.keyRows
+        val room = m.maxBodyPx - m.stripHeight
+        val natural = base.heightFor(refWeights)
+        val spec = if (room > 0f && natural > room) base.scaled(room / natural) else base
+        val target = if (layout.standalonePad) null else spec.heightFor(refWeights)
+        val bands = spec.bands(weights, target)
+        val height = floor((target ?: spec.heightFor(weights)) + 0.5f).toInt()
+
+        val halfGap = if (layout.units > 10.5f) m.halfGapDense else m.halfGap
+        val usable = (widthPx - m.sidePad * 2f).coerceAtLeast(1f)
+        val unit = usable / layout.units
+        val rows = layout.rows.mapIndexed { r, row ->
+            val (faceTop, faceBottom) = bands[r]
+            val hitTop = if (r == 0) 0f else (bands[r - 1].second + faceTop) / 2f
+            val hitBottom = if (r == layout.rows.lastIndex) height.toFloat() else (faceBottom + bands[r + 1].first) / 2f
+            var x = m.sidePad + layout.indent[r] * unit
+            row.mapIndexed { i, key ->
+                val w = key.width * unit
+                val face = PxRect(snap(x + halfGap), snap(faceTop), snap(x + w - halfGap), snap(faceBottom))
+                // Hit areas reach the screen edges and cover indents, so a touch never falls between keys.
+                val hit = PxRect(
+                    if (i == 0) 0f else x,
+                    hitTop,
+                    if (i == row.lastIndex) widthPx.toFloat() else x + w,
+                    hitBottom,
+                )
+                x += w
+                KeyBox(face, hit)
+            }
+        }
+        return KeyGrid(rows, height)
+    }
+
+    /** Gboard snaps key edges down to whole pixels (measured: never rounds up). */
+    private fun snap(v: Float): Float = floor(v + 1e-3f)
+}
+
+/** Vertical row metrics in px. */
+data class RowSpec(val topPad: Float, val face: Float, val gap: Float, val bottomExtra: Float, val bottomPad: Float) {
+    val pitch: Float get() = face + gap
+
+    fun scaled(f: Float) = RowSpec(topPad * f, face * f, gap * f, bottomExtra * f, bottomPad * f)
+
+    /** Natural height of rows with these weights. */
+    fun heightFor(weights: FloatArray): Float = topPad + pitch * weights.sum() - gap + bottomExtra + bottomPad
+
+    /** Face top/bottom per row; rows stretch (gaps stay fixed) when [targetHeight] is taller than natural. */
+    fun bands(weights: FloatArray, targetHeight: Float?): List<Pair<Float, Float>> {
+        val sum = weights.sum().coerceAtLeast(1e-3f)
+        val p = if (targetHeight == null) pitch else (targetHeight - topPad - bottomExtra - bottomPad + gap) / sum
+        var y = topPad
+        return weights.mapIndexed { r, w ->
+            val top = y
+            y += w * p
+            val bottom = y - gap + if (r == weights.lastIndex) bottomExtra else 0f
+            top to bottom
+        }
+    }
+}
+
+/**
+ * Pixel metrics for one window. [scale] is the width scale against Gboard's 360 dp reference;
+ * [rowScale] is what the key rows actually use after the height preset and the window-height cap.
+ */
+class KeyboardMetrics(
+    val density: Float,
+    widthDp: Float,
+    heightDp: Float,
+    heightFactor: Float = 1f,
+) {
+    val scale: Float = widthDp.coerceIn(KeyboardGeometry.MIN_WIDTH_DP, KeyboardGeometry.MAX_WIDTH_DP) / KeyboardGeometry.REF_WIDTH_DP
+    val landscape: Boolean = widthDp > heightDp
+    val maxBodyFraction: Float =
+        if (landscape) KeyboardGeometry.MAX_BODY_FRACTION_LANDSCAPE else KeyboardGeometry.MAX_BODY_FRACTION_PORTRAIT
+
+    /**
+     * Shrink applied to everything vertical (strip, rows, labels) when strip + four letter rows would be
+     * too tall. Taller layouts (number row) are shrunk further, rows only, by [KeyboardGeometry.layout].
+     */
+    val capFactor: Float
+    val rowScale: Float
+    val stripScale: Float
+
+    init {
+        val g = KeyboardGeometry
+        val rowsDp = (g.KEY_TOP_PAD_DP + 4 * (g.KEY_FACE_DP + g.KEY_GAP_DP) - g.KEY_GAP_DP + g.KEY_BOTTOM_EXTRA_DP + g.KEY_BOTTOM_PAD_DP)
+        val bodyDp = g.STRIP_DP * scale + rowsDp * scale * heightFactor
+        val maxDp = heightDp * maxBodyFraction
+        capFactor = if (heightDp > 0f && bodyDp > maxDp) maxDp / bodyDp else 1f
+        rowScale = scale * heightFactor * capFactor
+        stripScale = scale * capFactor
+    }
+
+    /** Scale for glyphs and labels: follows the width, shrinks with the cap, ignores the height preset. */
+    val labelScale: Float get() = scale * capFactor
+
+    private fun px(dp: Float, s: Float) = dp * density * s
+
+    val stripHeight: Float = px(KeyboardGeometry.STRIP_DP, stripScale)
+    val stripRowCenter: Float = px(KeyboardGeometry.STRIP_ROW_CENTER_DP, stripScale)
+
+    /** Most px strip + key rows may take; unlimited when the window height is unknown. */
+    val maxBodyPx: Float = if (heightDp > 0f) heightDp * maxBodyFraction * density else Float.MAX_VALUE
+    val sidePad: Float = px(KeyboardGeometry.SIDE_PAD_DP, scale)
+    val halfGap: Float = px(KeyboardGeometry.HALF_GAP_DP, scale)
+    val halfGapDense: Float = px(KeyboardGeometry.HALF_GAP_DENSE_DP, scale)
+    val radius: Float = px(KeyboardGeometry.KEY_RADIUS_DP, min(scale, rowScale))
+    val topShadow: Float = px(KeyboardGeometry.TOP_SHADOW_DP, 1f)
+
+    val keyRows = RowSpec(
+        topPad = px(KeyboardGeometry.KEY_TOP_PAD_DP, rowScale),
+        face = px(KeyboardGeometry.KEY_FACE_DP, rowScale),
+        gap = px(KeyboardGeometry.KEY_GAP_DP, rowScale),
+        bottomExtra = px(KeyboardGeometry.KEY_BOTTOM_EXTRA_DP, rowScale),
+        bottomPad = px(KeyboardGeometry.KEY_BOTTOM_PAD_DP, rowScale),
+    )
+
+    val padRows = RowSpec(
+        topPad = px(KeyboardGeometry.PAD_TOP_PAD_DP, rowScale),
+        face = px(KeyboardGeometry.PAD_FACE_DP, rowScale),
+        gap = px(KeyboardGeometry.PAD_GAP_DP, rowScale),
+        bottomExtra = px(KeyboardGeometry.PAD_BOTTOM_EXTRA_DP, rowScale),
+        bottomPad = px(KeyboardGeometry.PAD_BOTTOM_PAD_DP, rowScale),
+    )
+
+    /** dp scaled for key-area glyphs (Gboard keeps key text in dp, ignoring the system font scale). */
+    fun glyph(dp: Float): Float = px(dp, labelScale)
+}

@@ -9,7 +9,9 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Build
 import androidx.core.content.ContextCompat
+import androidx.core.content.res.ResourcesCompat
 import androidx.core.graphics.ColorUtils
+import xyz.beffa.frog.companion.R
 
 enum class KeyboardThemeStyle(val id: String, val label: String) {
     DYNAMIC("dynamic", "Dynamic"),
@@ -62,18 +64,22 @@ class KeyboardTheme(
     fun dp(v: Float) = v * density
     fun sp(v: Float) = v * density * fontScale
 
-    /** Uses Google Sans when available on the device, falling back seamlessly to system sans-serif. */
-    val keyFace: Typeface = run {
-        val gsText = Typeface.create("google-sans-text", Typeface.NORMAL)
-        if (gsText != Typeface.DEFAULT) gsText else {
-            val gs = Typeface.create("google-sans", Typeface.NORMAL)
-            if (gs != Typeface.DEFAULT) gs else Typeface.DEFAULT
-        }
-    }
-    val keyMediumFace: Typeface = Typeface.create(keyFace, Typeface.BOLD).let {
-        val gsMed = Typeface.create("google-sans-text-medium", Typeface.NORMAL)
-        if (gsMed != Typeface.DEFAULT) gsMed else Typeface.create("sans-serif-medium", Typeface.NORMAL)
-    }
+    /**
+     * Key labels: the device's Google Sans Text when it has one (Pixel firmware, what Gboard draws
+     * with), otherwise the bundled Google Sans Flex (SIL OFL 1.1), so keys look alike on every OEM.
+     */
+    val keyFace: Typeface = systemFace("google-sans-text") ?: bundledFace(context, R.font.google_sans_flex_regular) ?: Typeface.DEFAULT
+    val keyMediumFace: Typeface = systemFace("google-sans-text-medium")
+        ?: bundledFace(context, R.font.google_sans_flex_medium)
+        ?: Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    /** The 12/34 key's heavier digits. */
+    val keyBoldFace: Typeface = Typeface.create(keyMediumFace, Typeface.BOLD)
+
+    private fun systemFace(family: String): Typeface? =
+        Typeface.create(family, Typeface.NORMAL).takeIf { it != Typeface.DEFAULT }
+
+    private fun bundledFace(context: Context, res: Int): Typeface? =
+        runCatching { ResourcesCompat.getFont(context, res) }.getOrNull()
 
     private data class Palette(
         val background: Int,
@@ -123,16 +129,22 @@ class KeyboardTheme(
     val warning = if (dark) 0xFFE0A84A.toInt() else 0xFFB7791F.toInt()
     val danger = if (dark) 0xFFE56B6F.toInt() else 0xFFC83E43.toInt()
 
-    // Width-scaled Gboard geometry: matches Gboard's exact physical proportions on both 360dp (CPH2791/OnePlus)
-    // and 411dp (Pixel) screens (~154px row pitch, ~123px key face, ~31px row gap at 1080px width).
+    /** Width scale against a 411 dp phone, used by the strip and panels for their own spacing. */
     val widthScale = (context.resources.configuration.screenWidthDp.coerceIn(320, 440) / 411f)
-    val rowHeight = dp(heightPreset.rowDp * widthScale)
-    val stripHeight = dp(46.8f * widthScale)
+
+    /** Gboard's key-area geometry for this window (see [KeyboardGeometry]). */
+    val metrics = KeyboardMetrics(
+        density = density,
+        widthDp = context.resources.configuration.screenWidthDp.toFloat(),
+        heightDp = context.resources.configuration.screenHeightDp.toFloat(),
+        heightFactor = KeyboardGeometry.presetFactor(heightPreset),
+    )
+    val rowHeight = metrics.keyRows.pitch
+    val stripHeight = metrics.stripHeight
+    /** Vertical centre of the strip's icons, suggestions and chips, from the strip top. */
+    val stripRowCenter = metrics.stripRowCenter
     val extraBottomPx = dp(bottomLift.extraBottomDp).toInt()
-    val sidePadding = dp(2f * widthScale)
-    val gapX = dp(2.65f * widthScale)
-    val gapY = dp(5.9f * widthScale)
-    val radius = dp(7f * widthScale)
+    val radius = metrics.radius
 
     private fun buildPalette(context: Context, style: KeyboardThemeStyle, dark: Boolean): Palette {
         if (style == KeyboardThemeStyle.DYNAMIC && Build.VERSION.SDK_INT >= 31) {
@@ -212,7 +224,8 @@ class KeyboardTheme(
                 onSpecialKey = onSpecial,
                 enterKey = special,
                 onEnterKey = onSpecial,
-                pressedKey = sys(android.R.color.system_neutral2_200),
+                // Gboard's pressed letter key is the highest surface container tone (#E2E2E9 on the baseline palette).
+                pressedKey = if (Build.VERSION.SDK_INT >= 34) sys(android.R.color.system_surface_container_highest_light) else sys(android.R.color.system_neutral1_100),
                 pressedSpecialKey = ColorUtils.blendARGB(special, inkColor, 0.12f),
                 card = keyColor,
                 cardBorder = 0x14000000,
@@ -237,7 +250,7 @@ class KeyboardTheme(
             onSpecialKey = 0xFFDCE2F9.toInt(),
             enterKey = 0xFF404659.toInt(),
             onEnterKey = 0xFFDCE2F9.toInt(),
-            pressedKey = 0xFF4C4E56.toInt(),
+            pressedKey = 0xFF44454B.toInt(),
             pressedSpecialKey = 0xFF545B73.toInt(),
             card = 0xFF2B2D33.toInt(),
             cardBorder = 0x1AFFFFFF,
@@ -259,7 +272,7 @@ class KeyboardTheme(
             onSpecialKey = 0xFF404659.toInt(),
             enterKey = 0xFFDCE2F9.toInt(),
             onEnterKey = 0xFF404659.toInt(),
-            pressedKey = 0xFFD0D4E2.toInt(),
+            pressedKey = 0xFFE2E2E9.toInt(),
             pressedSpecialKey = 0xFFC5CEE8.toInt(),
             card = 0xFFFFFFFF.toInt(),
             cardBorder = 0x14000000,

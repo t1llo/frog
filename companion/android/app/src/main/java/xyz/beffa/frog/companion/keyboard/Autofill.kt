@@ -87,7 +87,7 @@ class AutofillRow(context: Context, private val theme: KeyboardTheme) : Horizont
                 )
                 .build()
             val styles = UiVersions.newStylesBuilder().addStyle(style).build()
-            val height = (theme.stripHeight - theme.dp(12f)).toInt()
+            val height = (theme.stripRowCenter * 2f - theme.dp(12f)).toInt()
             val spec = InlinePresentationSpec.Builder(Size(theme.dp(48f).toInt(), height), Size(theme.dp(320f).toInt(), height))
                 .setStyle(styles)
                 .build()

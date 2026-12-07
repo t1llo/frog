@@ -7,7 +7,9 @@ enum class KeyType { CHAR, SHIFT, DELETE, SPACE, ENTER, TO_SYMBOLS, TO_LETTERS, 
 
 /**
  * One key. [width] is in key units (a row of ten letters is 10 units). [hint] is drawn small in the
- * corner and is the first choice of the long-press popup; [more] are the other choices.
+ * corner and is the first choice of the long-press popup; [more] are the other choices. [label]
+ * replaces [text] on the key face when they differ (a phone pad's "Pause" types ","), and [sub] is a
+ * secondary caption drawn beside the main label (the "ABC" next to a phone pad's 2).
  */
 data class Key(
     val type: KeyType,
@@ -15,20 +17,40 @@ data class Key(
     val width: Float = 1f,
     val hint: String? = null,
     val more: List<String> = emptyList(),
+    val label: String? = null,
+    val sub: String? = null,
 ) {
     /** Long-press choices, hint first. */
     val popup: List<String> get() = listOfNotNull(hint) + more.filter { it != hint }
 
     companion object {
-        fun char(text: String, hint: String? = null, more: String = "", width: Float = 1f) =
-            Key(KeyType.CHAR, text, width, hint, more.split(' ').filter { it.isNotEmpty() })
+        fun char(
+            text: String,
+            hint: String? = null,
+            more: String = "",
+            width: Float = 1f,
+            label: String? = null,
+            sub: String? = null,
+        ) = Key(KeyType.CHAR, text, width, hint, more.split(' ').filter { it.isNotEmpty() }, label, sub)
     }
 }
 
-/** Rows of keys. [indent] lists, per row, how many key units of empty space sit on each side. */
-data class KeyboardLayout(val name: String, val rows: List<List<Key>>, val indent: List<Float> = rows.map { 0f }) {
+/**
+ * Rows of keys. [indent] lists, per row, how many key units of empty space sit on each side.
+ * [hasNumberRow] marks a shorter digit row on top. [padStyle] draws Gboard's pill-shaped numpad keys
+ * with large digits; [standalonePad] also gives the pad its own height (number and phone fields, where
+ * the strip is hidden) instead of filling the letters keyboard's height.
+ */
+data class KeyboardLayout(
+    val name: String,
+    val rows: List<List<Key>>,
+    val indent: List<Float> = rows.map { 0f },
+    val hasNumberRow: Boolean = false,
+    val padStyle: Boolean = false,
+    val standalonePad: Boolean = false,
+) {
     /** The widest row in key units, including its indent: the unit every row is laid out against. */
-    val units: Float get() = rows.indices.maxOf { i -> rows[i].sumOf { it.width.toDouble() }.toFloat() + 2 * indent[i] }
+    val units: Float = rows.indices.maxOf { i -> rows[i].sumOf { it.width.toDouble() }.toFloat() + 2 * indent[i] }
 }
 
 /** How the editor wants its text, from EditorInfo, reduced to what changes the keyboard. */
@@ -278,11 +300,18 @@ object Layouts {
         languages: List<SuggestionLanguage> = listOf(SuggestionLanguage.EN),
         showLanguageKey: Boolean = false,
     ): KeyboardLayout {
+        // A phone field's main page is the phone pad, so "back" from its symbols page returns there.
+        if (field == FieldKind.PHONE) return numbers(phone = true)
         val totalUnits = maxOf(keyLayout.row1.length, keyLayout.row2.length).toFloat()
         val sideWidth = (totalUnits - keyLayout.row3.length) / 2f
         val rows = buildList {
             if (numberRow) add(numberRow(totalUnits))
-            add(letterRow(keyLayout.row1, withDigits = !numberRow, languages = languages))
+            add(
+                letterRow(keyLayout.row1, withDigits = !numberRow, languages = languages).let { row ->
+                    // Gboard shows no digit hints in password fields; the digit stays first in the long-press popup.
+                    if (field == FieldKind.PASSWORD) row.map { k -> k.copy(hint = null, more = listOfNotNull(k.hint) + k.more) } else row
+                },
+            )
             add(letterRow(keyLayout.row2, withDigits = false, languages = languages))
             add(listOf(Key(KeyType.SHIFT, width = sideWidth)) + letterRow(keyLayout.row3, false, languages) + Key(KeyType.DELETE, width = sideWidth))
             add(bottomRow(field, Key(KeyType.TO_SYMBOLS, "?123", 1.5f), totalUnits = totalUnits, showLanguageKey = showLanguageKey))
@@ -291,7 +320,7 @@ object Layouts {
             val sum = row.sumOf { it.width.toDouble() }.toFloat()
             if (sum < totalUnits) (totalUnits - sum) / 2f else 0f
         }
-        return KeyboardLayout("letters", rows, indent)
+        return KeyboardLayout("letters", rows, indent, hasNumberRow = numberRow)
     }
 
     fun symbols(field: FieldKind, showLanguageKey: Boolean = false): KeyboardLayout = KeyboardLayout(
@@ -312,28 +341,66 @@ object Layouts {
         ),
     )
 
-    fun moreSymbols(field: FieldKind, showLanguageKey: Boolean = false): KeyboardLayout = KeyboardLayout(
-        "more",
-        listOf(
-            "~ ` | • √ π ÷ × ¶ ∆".split(' ').map { Key.char(it) },
-            "£ ¥ € ¢ ^ ° = { } \\".split(' ').map { Key.char(it) },
-            listOf(Key(KeyType.TO_SYMBOLS, "?123", 1.5f)) + "% © ® ™ ✓ [ ]".split(' ').map { Key.char(it) } +
-                Key(KeyType.DELETE, width = 1.5f),
-            bottomRow(field, Key(KeyType.TO_LETTERS, "ABC", 1.5f), showLanguageKey = showLanguageKey, numpadToggle = true),
-        ),
-    )
-
-    fun numbers(phone: Boolean, allowReturnToLetters: Boolean = false): KeyboardLayout {
-        val side = if (phone) listOf("+", "*", "#") else listOf("-", ",", ".")
-        val bottomLeft = if (allowReturnToLetters && !phone) Key(KeyType.TO_LETTERS, "ABC") else Key.char(side[1])
+    /** Gboard's second symbols page (=\<): < and > take the places of the comma and period keys. */
+    fun moreSymbols(field: FieldKind, showLanguageKey: Boolean = false): KeyboardLayout {
+        if (field == FieldKind.PHONE) return phoneSymbols()
+        val bottom = bottomRow(field, Key(KeyType.TO_LETTERS, "ABC", 1.5f), showLanguageKey = showLanguageKey, numpadToggle = true)
+        val firstChar = bottom.indexOfFirst { it.type == KeyType.CHAR }
+        val lastChar = bottom.indexOfLast { it.type == KeyType.CHAR }
         return KeyboardLayout(
-            "numbers",
+            "more",
             listOf(
-                listOf(Key.char("1"), Key.char("2"), Key.char("3"), Key.char(side[0])),
-                listOf(Key.char("4"), Key.char("5"), Key.char("6"), Key(KeyType.SPACE)),
-                listOf(Key.char("7"), Key.char("8"), Key.char("9"), Key(KeyType.DELETE)),
-                listOf(bottomLeft, Key.char("0"), Key.char(side[2]), Key(KeyType.ENTER)),
+                "~ ` | • √ π ÷ × § ∆".split(' ').map { Key.char(it) },
+                "£ ¢ € ¥ ^ ° = { } \\".split(' ').map { Key.char(it) },
+                listOf(Key(KeyType.TO_SYMBOLS, "?123", 1.5f)) + "% © ® ™ ✓ [ ]".split(' ').map { Key.char(it) } +
+                    Key(KeyType.DELETE, width = 1.5f),
+                bottom.mapIndexed { i, k ->
+                    when (i) {
+                        firstChar -> Key.char("<", more = "‹ ≤ «")
+                        lastChar -> Key.char(">", more = "› ≥ »")
+                        else -> k
+                    }
+                },
             ),
         )
     }
+
+    /**
+     * Gboard's numpad (number fields) and phone pad (phone fields): four columns of pill keys. The
+     * phone pad shows each digit's letters beside it and keeps + on a long press of 0. Reached from
+     * the symbols page ([allowReturnToLetters]) the numpad fills the letters keyboard's height instead.
+     */
+    fun numbers(phone: Boolean, allowReturnToLetters: Boolean = false): KeyboardLayout {
+        val dash = Key.char("-", label = "–")
+        val rows = if (phone) {
+            listOf(
+                listOf(Key.char("1"), Key.char("2", sub = "ABC"), Key.char("3", sub = "DEF"), dash),
+                listOf(Key.char("4", sub = "GHI"), Key.char("5", sub = "JKL"), Key.char("6", sub = "MNO"), Key(KeyType.SPACE)),
+                listOf(Key.char("7", sub = "PQRS"), Key.char("8", sub = "TUV"), Key.char("9", sub = "WXYZ"), Key(KeyType.DELETE)),
+                listOf(Key(KeyType.TO_MORE_SYMBOLS, "*#", label = "* #"), Key.char("0", more = "+", sub = "+"), Key.char("."), Key(KeyType.ENTER)),
+            )
+        } else {
+            val bottomLeft = if (allowReturnToLetters) Key(KeyType.TO_LETTERS, "ABC") else Key.char(",")
+            listOf(
+                listOf(Key.char("1"), Key.char("2"), Key.char("3"), dash),
+                listOf(Key.char("4"), Key.char("5"), Key.char("6"), Key(KeyType.SPACE)),
+                listOf(Key.char("7"), Key.char("8"), Key.char("9"), Key(KeyType.DELETE)),
+                listOf(bottomLeft, Key.char("0"), Key.char("."), Key(KeyType.ENTER)),
+            )
+        }
+        return KeyboardLayout("numbers", rows, padStyle = true, standalonePad = !allowReturnToLetters)
+    }
+
+    /** The phone pad's second page (behind *#): dialling symbols, with "123" back to the pad. */
+    fun phoneSymbols(): KeyboardLayout = KeyboardLayout(
+        "phone_symbols",
+        listOf(
+            listOf(Key.char("("), Key.char(")"), Key.char("/"), Key.char("-", label = "–")),
+            listOf(Key.char("N"), Key.char(",", label = "Pause"), Key.char(";", label = "Wait"), Key(KeyType.SPACE)),
+            listOf(Key.char("*"), Key.char("#"), Key.char("+"), Key(KeyType.DELETE)),
+            listOf(Key(KeyType.TO_LETTERS, "123"), Key.char("."), Key.char(","), Key(KeyType.ENTER)),
+        ),
+        padStyle = true,
+        standalonePad = true,
+    )
 }
