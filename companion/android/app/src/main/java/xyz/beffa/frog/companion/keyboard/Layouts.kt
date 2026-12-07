@@ -236,7 +236,7 @@ enum class SuggestionLanguage(
 
 object Layouts {
     private val defaultAccents = mapOf(
-        "q" to "", "w" to "", "e" to "è é ê ë ē ę ė", "r" to "", "t" to "þ", "y" to "ÿ ý",
+        "q" to "", "w" to "", "e" to "é è ê ë ē", "r" to "", "t" to "þ", "y" to "ÿ ý",
         "u" to "ù ú û ü ū", "i" to "ì í î ï ī į", "o" to "ò ó ô ö õ ø œ ō", "p" to "",
         "a" to "à á â ä æ ã å ā", "s" to "ß ś š", "d" to "ð", "f" to "", "g" to "ğ", "h" to "",
         "j" to "", "k" to "", "l" to "ł", "z" to "ž ź ż", "x" to "", "c" to "ç ć č",
@@ -271,7 +271,8 @@ object Layouts {
         }
         val period = when (field) {
             FieldKind.EMAIL, FieldKind.URL -> Key.char(".", more = ".com .org .net - _")
-            else -> Key.char(".", more = "! ? , ' \" - : ; …")
+            // Gboard's 2 x 8 punctuation panel; MoreKeysPanel puts "," above the finger and the rest around it.
+            else -> Key.char(".", more = ", ? ! # ) ( / ; ' @ : - \" + % &")
         }
         // Passwords get no emoji key (except symbols layout which shows the 12/34 numpad key).
         val hasCenterAction = numpadToggle || field != FieldKind.PASSWORD

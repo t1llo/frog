@@ -24,7 +24,7 @@ class KeyboardFrame(
     context: Context,
     private val theme: KeyboardTheme,
     val panel: View,
-    overlay: View,
+    private val overlay: View,
 ) : FrameLayout(context) {
 
     private val headroom = (KeyboardGeometry.OVERLAY_HEADROOM_DP * theme.density).toInt()
@@ -42,6 +42,12 @@ class KeyboardFrame(
             },
         )
         addView(overlay, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        // The long-press scrim dims the keyboard only, never the app behind the headroom band.
+        (overlay as? KeyOverlay)?.scrimTop = (panel.top - overlay.top).toFloat()
     }
 
     /** Window y of the keyboard's top edge, or -1 when the keyboard is not on screen. */

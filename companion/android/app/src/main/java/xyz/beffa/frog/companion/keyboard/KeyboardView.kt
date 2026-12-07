@@ -15,11 +15,8 @@ import android.view.MotionEvent
 import android.view.View
 import androidx.core.graphics.ColorUtils
 import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.round
 
 enum class ShiftState { OFF, ON, LOCKED }
 
@@ -30,10 +27,9 @@ enum class EnterLook { NEWLINE, SEARCH, SEND, NEXT, DONE, GO }
 enum class KeyFeedback { STANDARD, DELETE, SPACE, ENTER }
 
 /**
- * The key area: draws a pixel-snapped [KeyboardLayout] matching Gboard's Material 3 visual and
- * tactile design: per-pointer lingering key previews, right-anchored 2-row accent popups, 6dp
- * border hysteresis, chorded/slide Shift and ?123 modifiers, selection-based swipe-delete, and
- * spacebar trackpad dimming.
+ * The key area: draws a pixel-snapped [KeyboardLayout] matching Gboard's Material 3 visual design,
+ * and feeds touches to [KeyTouchMachine], which owns typing behaviour (rollover, Shift and ?123
+ * chords, long-press panels, delete repeat and swipe, the space-bar trackpad).
  */
 @SuppressLint("ViewConstructor")
 class KeyboardView(context: Context, private val theme: KeyboardTheme, private val listener: Listener) : View(context) {
@@ -47,15 +43,18 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         fun onDeleteSwipeCommit(commit: Boolean)
         fun onSpace()
         fun onEnter()
-        fun onShiftTap()
-        fun onShiftDoubleTap()
-        fun onShiftHoldStart()
-        fun onShiftHoldEnd(typedWhileHeld: Boolean)
+        /** Shift changed to [state]; [held] while a finger is still on Shift (letters typed meanwhile keep it on). */
+        fun onShift(state: ShiftState, held: Boolean)
         fun onSwitch(type: KeyType)
         fun onSymbolChordEnd()
         fun onCursor(delta: Int)
         fun onSpaceLongPress()
         fun onDeleteRelease()
+        /** Whether a held Delete still has something to remove (no repeat buzz at the start of the field). */
+        fun canDeleteBeforeCursor(): Boolean = true
+        /** The space bar became a cursor trackpad, and stopped being one. */
+        fun onCursorDragStart() {}
+        fun onCursorDragEnd() {}
     }
 
     /** Draws lingering key previews and 2-row accent popups above the keys and strip. */
@@ -64,7 +63,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
     var layout: KeyboardLayout = Layouts.letters(FieldKind.TEXT, false)
         set(value) {
             if (field == value) return
-            if (!preserveTouchesOnLayoutSwap) cancelAll()
+            if (!preserveTouchesOnLayoutSwap) cancelTouchesForNewLayout()
             field = value
             requestLayout()
             computeRects()
@@ -99,7 +98,8 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
 
     /**
      * A laid-out key. [label]/[upper] are the face texts precomputed for Shift off/on, [hintDx] moves
-     * the corner hint so its glyph (not its advance) sits flush right.
+     * the corner hint so its glyph (not its advance) sits flush right. Press state lives on the slot
+     * too, so touches and frames never box, hash or look up keys.
      */
     private class Slot(val key: Key, val hit: RectF, val face: RectF, val row: Int, val col: Int, val lastCol: Boolean) {
         var label: String = ""
@@ -107,11 +107,12 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         var lowercaseLetter = false
         var upperLetter = false
         var hintDx = 0f
+        var pressed = false
+        /** When the key was let go, for its fade back; 0 = not fading. */
+        var releasedAt = 0L
     }
 
     private var slots: List<List<Slot>> = emptyList()
-    private val pressed = HashSet<Key>()
-    private val releaseFade = HashMap<Key, Long>()
     private var preserveTouchesOnLayoutSwap = false
     private var spaceTrackpadActive = false
 
@@ -281,12 +282,13 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
     }
 
     /** 1 while pressed, falling to 0 over [PRESS_FADE_MS] after release; -1 when idle. */
-    private fun pressAmount(key: Key, now: Long): Float {
-        if (key in pressed) return 1f
-        val releasedAt = releaseFade[key] ?: return -1f
+    private fun pressAmount(slot: Slot, now: Long): Float {
+        if (slot.pressed) return 1f
+        val releasedAt = slot.releasedAt
+        if (releasedAt == 0L) return -1f
         val elapsed = now - releasedAt
         if (elapsed in 0 until PRESS_FADE_MS) return 1f - elapsed.toFloat() / PRESS_FADE_MS
-        releaseFade.remove(key)
+        slot.releasedAt = 0L
         return -1f
     }
 
@@ -295,7 +297,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         val face = slot.face
         val special = isSpecial(slot)
         val radius = if (isPill(slot)) face.height() / 2f else theme.radius
-        val press = pressAmount(key, now)
+        val press = pressAmount(slot, now)
         val restColor = when {
             key.type == KeyType.ENTER -> theme.enterKey
             special -> theme.specialKey
@@ -384,7 +386,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             }
         }
         labelPaint.alpha = 255
-        return press >= 0f && key !in pressed
+        return press >= 0f && !slot.pressed
     }
 
     /**
@@ -468,60 +470,180 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
 
     // region touch
 
-    private inner class Touch(val id: Int, var slot: Slot, val downX: Float, val downY: Float) {
-        var done = false
-        var longPressed = false
-        var popupMoved = false
-        var choices: List<String> = emptyList()
-        var choice = 0
-        var dragging = false
-        var cursorAnchorX = downX
-        var deleteRepeats = 0
-        var deleteSwipeWords = 0
-        var deleteDidRepeat = false
-        var chordShift = false
-        var chordTyped = false
-        var chordSymbol = false
-        var slideFromModifier = false
-        var slidOff = false
-        val longPress = Runnable { onLongPress(this) }
-        val repeat = object : Runnable {
-            override fun run() {
-                deleteDidRepeat = true
-                deleteRepeats++
-                if (deleteRepeats > WORD_DELETE_AFTER) {
-                    tickHaptic(HapticFeedbackConstants.CLOCK_TICK)
-                    listener.onDelete(deleteRepeats)
-                    handler.postDelayed(this, REPEAT_WORD_MS)
-                } else {
-                    tickHaptic(HapticFeedbackConstants.CLOCK_TICK)
-                    listener.onDelete(deleteRepeats)
-                    handler.postDelayed(this, REPEAT_CHAR_MS)
-                }
+    /** Long-press delay for accents, space and globe; Gboard's default is 300 ms (a future setting). */
+    var longPressDelayMs: Long
+        get() = touchConfig.longPressMs
+        set(value) {
+            touchConfig.longPressMs = value.coerceIn(100L, 1_000L)
+        }
+
+    private val touchConfig = TouchConfig(theme.density)
+
+    /** Hit-testing and geometry for the touch machine, over the drawn [slots]. */
+    private val board = object : KeyBoard<Slot> {
+        override fun slotAt(x: Float, y: Float): Slot? = this@KeyboardView.slotAt(x, y)
+        override fun keyOf(slot: Slot): Key = slot.key
+        override fun faceDistanceSq(slot: Slot, x: Float, y: Float): Float {
+            val f = slot.face
+            val dx = max(0f, max(f.left - x, x - f.right))
+            val dy = max(0f, max(f.top - y, y - f.bottom))
+            return dx * dx + dy * dy
+        }
+        override fun faceCenterX(slot: Slot): Float = slot.face.centerX()
+        override fun faceTop(slot: Slot): Float = slot.face.top
+        override val boardWidth: Float get() = width.toFloat()
+        // The overlay also covers the strip, so long-press panels may rise above the keys up to its top.
+        override val popupMinTop: Float get() = -overlayDy()
+        override val shiftState: ShiftState get() = shift
+    }
+
+    /** Turns the touch machine's decisions into listener calls, previews and haptics. */
+    private val output = object : TouchOutput<Slot> {
+        override fun press(slot: Slot, down: Boolean) = this@KeyboardView.press(slot, down)
+        override fun showPreview(pointer: Int, slot: Slot) = showPreviewFor(pointer, slot)
+        override fun hidePreview(pointer: Int, linger: Boolean) {
+            overlay?.hidePreview(pointer, linger)
+        }
+        override fun keyDownFeedback(kind: KeyFeedback) = listener.onKeyFeedback(kind)
+        override fun haptic(kind: TouchHaptic) = tickHaptic(
+            if (kind == TouchHaptic.LONG_PRESS) HapticFeedbackConstants.LONG_PRESS else HapticFeedbackConstants.CLOCK_TICK,
+        )
+        override fun commitKey(slot: Slot) {
+            listener.onText(display(slot.key.text))
+            listener.onKeyReleaseFeedback()
+        }
+        override fun commitChoice(text: String) {
+            listener.onText(display(text))
+            listener.onKeyReleaseFeedback()
+        }
+        override fun delete(repeat: Int) = listener.onDelete(repeat)
+        override fun deleteRepeatFeedback() {
+            // Like LatinIME: no buzz when a held Delete has nothing left to remove.
+            if (listener.canDeleteBeforeCursor()) listener.onKeyFeedback(KeyFeedback.DELETE)
+        }
+        override fun deleteSwipe(words: Int) = listener.onDeleteSwipeUpdate(words)
+        override fun deleteSwipeEnd(commit: Boolean) = listener.onDeleteSwipeCommit(commit)
+        override fun deleteRelease() = listener.onDeleteRelease()
+        override fun space() = listener.onSpace()
+        override fun enter() = listener.onEnter()
+        override fun shift(state: ShiftState, held: Boolean) = listener.onShift(state, held)
+        override fun switchKey(type: KeyType) = listener.onSwitch(type)
+        override fun symbolChordEnd() = listener.onSymbolChordEnd()
+        override fun spaceLongPress() = listener.onSpaceLongPress()
+        override fun trackpad(active: Boolean) {
+            if (active) {
+                listener.onCursorDragStart()
+            } else {
+                flushCursor()
+                listener.onCursorDragEnd()
             }
+            if (spaceTrackpadActive != active) {
+                spaceTrackpadActive = active
+                invalidate()
+            }
+        }
+        override fun cursor(steps: Int) {
+            // Batched per touch event: one selection update however many samples the event carried.
+            pendingCursor += steps
+        }
+        override fun showMoreKeys(pointer: Int, slot: Slot, items: List<String>, panel: MoreKeysPanel) {
+            overlay?.showChoices(panel, overlayDx(), overlayDy(), items.map(::display))
+        }
+        override fun selectMoreKey(index: Int) {
+            overlay?.selectChoice(index)
+        }
+        override fun hideMoreKeys() {
+            overlay?.hideChoices()
         }
     }
 
-    private val touches = HashMap<Int, Touch>()
-    private var lastShiftTap = 0L
+    private val machine = KeyTouchMachine(board, output, touchConfig)
+
+    /** True while the machine runs; a layout swap requested meanwhile cancels touches only after it returns. */
+    private var dispatching = false
+    private var pendingReset = RESET_NONE
+    private var pendingCursor = 0
+    private var scheduledAt = KeyTouchMachine.NO_DEADLINE
+    private val timerTick = Runnable {
+        scheduledAt = KeyTouchMachine.NO_DEADLINE
+        dispatching = true
+        try {
+            machine.onTimer(SystemClock.uptimeMillis())
+        } finally {
+            dispatching = false
+        }
+        afterDispatch()
+    }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                val i = event.actionIndex
-                down(event.getPointerId(i), event.getX(i), event.getY(i), event.eventTime)
+        dispatching = true
+        try {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    // A new gesture: any pointer still tracked lost its UP.
+                    if (machine.pointerCount > 0) machine.cancelAll()
+                    machine.down(event.getPointerId(0), event.getX(0), event.getY(0), event.eventTime)
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    val i = event.actionIndex
+                    machine.down(event.getPointerId(i), event.getX(i), event.getY(i), event.eventTime)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    // Replay batched samples too, so fast flicks on the trackpad and slides lose no travel.
+                    val history = event.historySize
+                    for (i in 0 until event.pointerCount) {
+                        val id = event.getPointerId(i)
+                        for (h in 0 until history) {
+                            machine.move(id, event.getHistoricalX(i, h), event.getHistoricalY(i, h), event.getHistoricalEventTime(h))
+                        }
+                        machine.move(id, event.getX(i), event.getY(i), event.eventTime)
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                    val i = event.actionIndex
+                    val id = event.getPointerId(i)
+                    // Android 13+ marks palm and accidental touches as cancelled: they type nothing.
+                    if (Build.VERSION.SDK_INT >= 33 && event.flags and MotionEvent.FLAG_CANCELED != 0) {
+                        machine.cancel(id)
+                    } else {
+                        machine.up(id, event.getX(i), event.getY(i), event.eventTime)
+                    }
+                }
+                MotionEvent.ACTION_CANCEL -> machine.cancelAll()
             }
-            MotionEvent.ACTION_MOVE -> for (i in 0 until event.pointerCount) {
-                touches[event.getPointerId(i)]?.let { move(it, event.getX(i), event.getY(i)) }
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
-                val i = event.actionIndex
-                touches.remove(event.getPointerId(i))?.let { up(it, event.getX(i), event.getY(i)) }
-            }
-            MotionEvent.ACTION_CANCEL -> cancelAll()
+        } finally {
+            dispatching = false
         }
+        afterDispatch()
         return true
+    }
+
+    private fun afterDispatch() {
+        flushCursor()
+        val reset = pendingReset
+        if (reset != RESET_NONE) {
+            pendingReset = RESET_NONE
+            resetTouches(keepLingeringPreviews = reset == RESET_TOUCHES)
+        }
+        reschedule()
+    }
+
+    private fun flushCursor() {
+        val steps = pendingCursor
+        if (steps == 0) return
+        pendingCursor = 0
+        tickHaptic(HapticFeedbackConstants.CLOCK_TICK)
+        listener.onCursor(steps)
+    }
+
+    /** Keeps exactly one timer posted, at the machine's earliest long-press or repeat deadline. */
+    private fun reschedule() {
+        val at = machine.nextDeadline()
+        if (at == scheduledAt) return
+        handler.removeCallbacks(timerTick)
+        scheduledAt = at
+        if (at != KeyTouchMachine.NO_DEADLINE) handler.postAtTime(timerTick, at)
     }
 
     private fun slotAt(x: Float, y: Float): Slot? {
@@ -530,312 +652,42 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         return row.firstOrNull { x < it.hit.right } ?: row.last()
     }
 
-    private fun isOutsideWithSlop(rect: RectF, x: Float, y: Float, slop: Float): Boolean =
-        x < rect.left - slop || x > rect.right + slop || y < rect.top - slop || y > rect.bottom + slop
-
-    private fun down(id: Int, x: Float, y: Float, time: Long) {
-        val slot = slotAt(x, y) ?: return
-        // Rollover: flush any older held CHAR, SPACE, or single-tap DELETE so two-thumb order is always exact.
-        touches.values.filter { !it.done && !it.longPressed && !it.dragging }.forEach { other ->
-            when (other.slot.key.type) {
-                KeyType.CHAR -> {
-                    commitChar(other)
-                    press(other.slot.key, false)
-                    overlay?.hidePreview(other.id, linger = true)
-                }
-                KeyType.SPACE -> if (slot.key.type == KeyType.CHAR || slot.key.type == KeyType.SPACE) {
-                    other.done = true
-                    handler.removeCallbacks(other.longPress)
-                    press(other.slot.key, false)
-                    listener.onSpace()
-                }
-                KeyType.DELETE -> if (slot.key.type == KeyType.CHAR || slot.key.type == KeyType.SPACE) {
-                    other.done = true
-                    handler.removeCallbacks(other.repeat)
-                    press(other.slot.key, false)
-                    listener.onDeleteRelease()
-                }
-                else -> Unit
-            }
-        }
-        // Mark any held Shift or ?123 modifier as having chorded with another key.
-        if (slot.key.type == KeyType.CHAR) {
-            touches.values.forEach { other ->
-                if (other.chordShift || other.chordSymbol) other.chordTyped = true
-            }
-        }
-
-        val touch = Touch(id, slot, x, y)
-        touches[id] = touch
-        press(slot.key, true)
-        val feedback = when (slot.key.type) {
-            KeyType.DELETE -> KeyFeedback.DELETE
-            KeyType.SPACE -> KeyFeedback.SPACE
-            KeyType.ENTER -> KeyFeedback.ENTER
-            else -> KeyFeedback.STANDARD
-        }
-        listener.onKeyFeedback(feedback)
-        when (slot.key.type) {
-            KeyType.CHAR -> {
-                showPreviewFor(id, slot)
-                if (slot.key.popup.isNotEmpty()) handler.postDelayed(touch.longPress, LONG_PRESS_MS)
-            }
-            KeyType.DELETE -> {
-                // Delete immediately on touch-down like Gboard so single taps feel instant, then repeat on hold.
-                listener.onDelete(0)
-                handler.postDelayed(touch.repeat, REPEAT_START_MS)
-            }
-            KeyType.SHIFT -> {
-                if (time - lastShiftTap < DOUBLE_TAP_MS) {
-                    lastShiftTap = 0
-                    listener.onShiftDoubleTap()
-                } else {
-                    lastShiftTap = time
-                    touch.chordShift = true
-                    listener.onShiftHoldStart()
-                }
-            }
-            KeyType.TO_SYMBOLS -> {
-                // Switch to symbols while keeping the touch live for Gboard's slide-to-one-symbol gesture.
-                touch.chordSymbol = true
-                listener.onSwitch(KeyType.TO_SYMBOLS)
-            }
-            KeyType.TO_LETTERS, KeyType.TO_MORE_SYMBOLS, KeyType.TO_NUMBERS -> {
-                touch.done = true
-                listener.onSwitch(slot.key.type)
-            }
-            KeyType.EMOJI -> Unit // Fires on release, like Gboard.
-            KeyType.LANGUAGE -> handler.postDelayed(touch.longPress, SPACE_LONG_PRESS_MS)
-            KeyType.SPACE -> handler.postDelayed(touch.longPress, SPACE_LONG_PRESS_MS)
-            KeyType.ENTER -> Unit
-        }
-    }
-
-    private fun move(t: Touch, x: Float, y: Float) {
-        when {
-            t.longPressed && t.choices.isNotEmpty() -> {
-                val slop = theme.dp(10f)
-                if (!t.popupMoved && (abs(x - t.downX) > slop || abs(y - t.downY) > slop)) {
-                    t.popupMoved = true
-                }
-                if (t.popupMoved) {
-                    val idx = overlay?.choiceAt(x + overlayDx(), y + overlayDy()) ?: t.choice
-                    if (idx != t.choice) {
-                        t.choice = idx
-                        tickHaptic(HapticFeedbackConstants.CLOCK_TICK)
-                        overlay?.selectChoice(idx)
-                    }
-                }
-            }
-            t.chordShift && !t.chordTyped -> {
-                // Sliding from Shift onto a letter key types one capital letter on release (Gboard Shift-slide).
-                val now = slotAt(x, y) ?: return
-                if (now.key.type == KeyType.CHAR && isOutsideWithSlop(t.slot.face, x, y, theme.dp(6f))) {
-                    press(t.slot.key, false)
-                    t.slot = now
-                    t.slideFromModifier = true
-                    press(now.key, true)
-                    showPreviewFor(t.id, now)
-                }
-            }
-            t.chordSymbol && !t.chordTyped -> {
-                // Sliding from ?123 onto any symbol types that symbol on release and bounces back to letters.
-                val now = slotAt(x, y) ?: return
-                if (now.key.type == KeyType.CHAR && isOutsideWithSlop(t.slot.face, x, y, theme.dp(6f))) {
-                    press(t.slot.key, false)
-                    t.slot = now
-                    t.slideFromModifier = true
-                    press(now.key, true)
-                    showPreviewFor(t.id, now)
-                }
-            }
-            t.slot.key.type == KeyType.SPACE -> {
-                val step = theme.dp(CURSOR_STEP_DP)
-                if (!t.dragging && abs(x - t.downX) > theme.dp(18f)) {
-                    t.dragging = true
-                    t.cursorAnchorX = x
-                    handler.removeCallbacks(t.longPress)
-                    if (!spaceTrackpadActive) {
-                        spaceTrackpadActive = true
-                        invalidate()
-                    }
-                }
-                if (t.dragging) {
-                    val steps = ((x - t.cursorAnchorX) / step).toInt()
-                    if (steps != 0) {
-                        t.cursorAnchorX += steps * step
-                        tickHaptic(HapticFeedbackConstants.CLOCK_TICK)
-                        listener.onCursor(steps)
-                    }
-                } else {
-                    val off = isOutsideWithSlop(t.slot.face, x, y, theme.dp(20f))
-                    if (off != t.slidOff) {
-                        t.slidOff = off
-                        press(t.slot.key, !off)
-                    }
-                }
-            }
-            t.slot.key.type == KeyType.DELETE -> {
-                // Selection-based swipe-delete: slide left to highlight words, slide right to unselect, commit on lift.
-                val step = theme.dp(WORD_DELETE_STEP_DP)
-                val dx = t.downX - x
-                if (!t.dragging && !t.deleteDidRepeat && dx > theme.dp(18f)) {
-                    t.dragging = true
-                    handler.removeCallbacks(t.repeat)
-                }
-                if (t.dragging) {
-                    // Add 4dp hysteresis at word boundaries so thumb jitter never buzzes back and forth.
-                    val hyst = theme.dp(4f)
-                    val target = if (dx <= theme.dp(14f)) {
-                        0
-                    } else {
-                        val raw = ((dx - theme.dp(12f)) / step).toInt() + 1
-                        if (raw > t.deleteSwipeWords) {
-                            if (dx >= theme.dp(12f) + (t.deleteSwipeWords) * step + hyst) raw else t.deleteSwipeWords
-                        } else if (raw < t.deleteSwipeWords) {
-                            if (dx <= theme.dp(12f) + (t.deleteSwipeWords - 1) * step - hyst) raw else t.deleteSwipeWords
-                        } else {
-                            t.deleteSwipeWords
-                        }
-                    }
-                    if (target != t.deleteSwipeWords) {
-                        t.deleteSwipeWords = target
-                        tickHaptic(HapticFeedbackConstants.CLOCK_TICK)
-                        listener.onDeleteSwipeUpdate(target)
-                    }
-                }
-            }
-            t.slot.key.type == KeyType.ENTER || t.slot.key.type == KeyType.EMOJI -> {
-                val off = isOutsideWithSlop(t.slot.face, x, y, theme.dp(18f))
-                if (off != t.slidOff) {
-                    t.slidOff = off
-                    press(t.slot.key, !off)
-                }
-            }
-            t.slot.key.type == KeyType.CHAR && !t.done -> {
-                // Slide-to-neighbor with 6dp border hysteresis so natural thumb roll never misfires.
-                if (isOutsideWithSlop(t.slot.hit, x, y, theme.dp(6f))) {
-                    val now = slotAt(x, y) ?: return
-                    if (now !== t.slot && now.key.type == KeyType.CHAR) {
-                        press(t.slot.key, false)
-                        handler.removeCallbacks(t.longPress)
-                        t.slot = now
-                        press(now.key, true)
-                        showPreviewFor(t.id, now)
-                        if (now.key.popup.isNotEmpty()) handler.postDelayed(t.longPress, LONG_PRESS_MS)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun up(t: Touch, x: Float, y: Float) {
-        handler.removeCallbacks(t.longPress)
-        handler.removeCallbacks(t.repeat)
-        press(t.slot.key, false)
-        if (spaceTrackpadActive && touches.values.none { it.slot.key.type == KeyType.SPACE && it.dragging }) {
-            spaceTrackpadActive = false
-            invalidate()
-        }
-        when {
-            t.chordShift && !t.slideFromModifier -> {
-                // Commit any chorded CHAR pointer still held before dropping Shift so Shift-up-first types uppercase!
-                touches.values.filter { it.slot.key.type == KeyType.CHAR && !it.done && !it.longPressed }.forEach { other ->
-                    commitChar(other)
-                    press(other.slot.key, false)
-                    overlay?.hidePreview(other.id, linger = true)
-                    t.chordTyped = true
-                }
-                listener.onShiftHoldEnd(t.chordTyped)
-            }
-            t.chordSymbol && !t.slideFromModifier -> {
-                // Commit any chorded symbol still held before bouncing back to letters.
-                touches.values.filter { it.slot.key.type == KeyType.CHAR && !it.done && !it.longPressed }.forEach { other ->
-                    commitChar(other)
-                    press(other.slot.key, false)
-                    overlay?.hidePreview(other.id, linger = true)
-                    t.chordTyped = true
-                }
-                if (t.chordTyped) listener.onSymbolChordEnd()
-            }
-            t.slot.key.type == KeyType.CHAR -> {
-                if (t.longPressed) {
-                    t.choices.getOrNull(t.choice)?.let { listener.onText(display(it)) }
-                    overlay?.hideChoices()
-                } else {
-                    commitChar(t)
-                }
-                overlay?.hidePreview(t.id, linger = true)
-                if (t.slideFromModifier) {
-                    if (t.chordShift) listener.onShiftHoldEnd(true)
-                    if (t.chordSymbol) listener.onSymbolChordEnd()
-                }
-                listener.onKeyReleaseFeedback()
-            }
-            t.slot.key.type == KeyType.SPACE -> if (!t.done && !t.dragging && !t.longPressed && !t.slidOff) listener.onSpace()
-            t.slot.key.type == KeyType.LANGUAGE -> if (!t.longPressed) listener.onSwitch(KeyType.LANGUAGE)
-            t.slot.key.type == KeyType.EMOJI -> if (!t.slidOff) listener.onSwitch(KeyType.EMOJI)
-            t.slot.key.type == KeyType.ENTER -> if (!t.slidOff) listener.onEnter()
-            t.slot.key.type == KeyType.DELETE -> {
-                if (t.dragging) {
-                    listener.onDeleteSwipeCommit(t.deleteSwipeWords > 0)
-                } else if (!t.done) {
-                    listener.onDeleteRelease()
-                }
-            }
-            else -> Unit
-        }
-    }
-
-    private fun commitChar(t: Touch) {
-        if (t.done) return
-        t.done = true
-        handler.removeCallbacks(t.longPress)
-        listener.onText(display(t.slot.key.text))
-    }
-
-    private fun onLongPress(t: Touch) {
-        if (t.done) return
-        when (t.slot.key.type) {
-            KeyType.SPACE, KeyType.LANGUAGE -> {
-                t.longPressed = true
-                tickHaptic(HapticFeedbackConstants.LONG_PRESS)
-                listener.onSpaceLongPress()
-            }
-            KeyType.CHAR -> {
-                t.longPressed = true
-                t.popupMoved = false
-                val raw = t.slot.key.popup
-                val face = faceInOverlay(t.slot)
-                val rightSide = face.centerX() > width / 2f
-                // Keep index 0 as default; KeyOverlay mirrors columns per row on right half so default sits
-                // directly above the finger in the bottom row for both 1-row and 2-row popups!
-                t.choices = raw
-                t.choice = 0
-                tickHaptic(HapticFeedbackConstants.LONG_PRESS)
-                overlay?.hidePreview(t.id, linger = false)
-                overlay?.showChoices(face, raw.map(::display), 0, rightSide)
-            }
-            else -> Unit
-        }
-    }
-
+    /** Ends every touch without typing and removes previews and popups at once (keyboard hidden or detached). */
     fun cancelAll() {
-        var hadShiftHold = false
-        for (t in touches.values) {
-            handler.removeCallbacks(t.longPress)
-            handler.removeCallbacks(t.repeat)
-            if (t.chordShift) hadShiftHold = true
-            if (t.slot.key.type == KeyType.DELETE && t.dragging) {
-                listener.onDeleteSwipeCommit(false)
-            }
+        if (dispatching) {
+            pendingReset = RESET_ALL
+            return
         }
-        touches.clear()
-        pressed.clear()
-        releaseFade.clear()
+        resetTouches(keepLingeringPreviews = false)
+    }
+
+    /** A new layout replaced the keys under the fingers: end the touches, but let released previews fade out. */
+    private fun cancelTouchesForNewLayout() {
+        if (dispatching) {
+            if (pendingReset == RESET_NONE) pendingReset = RESET_TOUCHES
+            return
+        }
+        resetTouches(keepLingeringPreviews = true)
+    }
+
+    private fun resetTouches(keepLingeringPreviews: Boolean) {
+        dispatching = true
+        try {
+            machine.cancelAll()
+        } finally {
+            dispatching = false
+        }
+        // The machine is empty now, so a layout swap it triggered while cancelling has nothing left to cancel.
+        pendingReset = RESET_NONE
+        pendingCursor = 0
+        for (row in slots) for (slot in row) {
+            slot.pressed = false
+            slot.releasedAt = 0L
+        }
         spaceTrackpadActive = false
-        overlay?.clearAll()
-        if (hadShiftHold) listener.onShiftHoldEnd(true)
+        if (keepLingeringPreviews) overlay?.hideChoices() else overlay?.clearAll()
+        handler.removeCallbacks(timerTick)
+        scheduledAt = KeyTouchMachine.NO_DEADLINE
         invalidate()
     }
 
@@ -844,18 +696,20 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         super.onDetachedFromWindow()
     }
 
-    private fun press(key: Key, down: Boolean) {
+    private fun press(slot: Slot, down: Boolean) {
         if (down) {
-            releaseFade.remove(key)
-            pressed.add(key)
-        } else if (pressed.remove(key)) {
-            releaseFade[key] = SystemClock.uptimeMillis()
+            slot.releasedAt = 0L
+            slot.pressed = true
+        } else if (slot.pressed) {
+            slot.pressed = false
+            slot.releasedAt = SystemClock.uptimeMillis()
         }
         postInvalidateOnAnimation()
     }
 
     private val loc = IntArray(2)
     private val overlayLoc = IntArray(2)
+    private val overlayRect = RectF()
 
     private fun overlayDx(): Float {
         val o = overlay ?: return 0f
@@ -871,11 +725,14 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         return (loc[1] - overlayLoc[1]).toFloat()
     }
 
+    /** [slot]'s face in overlay coordinates, in a reused rect (the overlay copies what it keeps). */
     private fun faceInOverlay(slot: Slot): RectF {
-        val o = overlay ?: return RectF(slot.face)
+        overlayRect.set(slot.face)
+        val o = overlay ?: return overlayRect
         getLocationInWindow(loc)
         o.getLocationInWindow(overlayLoc)
-        return RectF(slot.face).apply { offset((loc[0] - overlayLoc[0]).toFloat(), (loc[1] - overlayLoc[1]).toFloat()) }
+        overlayRect.offset((loc[0] - overlayLoc[0]).toFloat(), (loc[1] - overlayLoc[1]).toFloat())
+        return overlayRect
     }
 
     // endregion
@@ -888,15 +745,9 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         const val PREVIEW_SCALE = 1.167f
         const val NUM_KEY_TOP = "12"
         const val NUM_KEY_BOTTOM = "34"
-        const val LONG_PRESS_MS = 280L
-        const val SPACE_LONG_PRESS_MS = 380L
-        const val DOUBLE_TAP_MS = 320L
-        const val REPEAT_START_MS = 340L
-        const val REPEAT_CHAR_MS = 55L
-        const val REPEAT_WORD_MS = 180L
-        const val WORD_DELETE_AFTER = 14
-        const val CURSOR_STEP_DP = 11f
-        const val WORD_DELETE_STEP_DP = 24f
+        const val RESET_NONE = 0
+        const val RESET_TOUCHES = 1
+        const val RESET_ALL = 2
     }
 }
 
@@ -920,24 +771,50 @@ private class KeyText {
 }
 
 /**
- * Per-pointer lingering Material 3 key previews (65ms dwell + 45ms fade) and right-anchored
- * multi-row long-press accent popups drawn above the keyboard and strip.
+ * Key previews and long-press panels drawn above the keyboard and strip. Previews pop in, linger
+ * 70 ms after release and shrink away ([PreviewTiming]); while a long-press panel is open the whole
+ * keyboard is dimmed behind it, as Gboard does.
  */
 @SuppressLint("ViewConstructor")
 class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(context) {
     /** How a key preview draws its glyph: text size, baseline below the bubble centre, more-keys dots. */
     class PreviewStyle(val textSize: Float, val baseline: Float, val dots: Boolean)
 
-    private data class PreviewEntry(val rect: RectF, val label: String, val style: PreviewStyle?, var releaseAt: Long = 0L)
+    private class PreviewEntry {
+        val rect = RectF()
+        var label = ""
+        var style: PreviewStyle? = null
+        var pointer = -1
+        var shownAt = 0L
+        var releaseAt = 0L
+        var active = false
+    }
 
-    private val previews = LinkedHashMap<Int, PreviewEntry>()
-    private var choicesRect: RectF? = null
+    /**
+     * Top of the keyboard in this view. The overlay also covers [KeyboardFrame]'s transparent headroom
+     * band above the keys, which the long-press scrim must leave alone (it sits over the app).
+     */
+    var scrimTop = 0f
+        set(value) {
+            if (field != value) { field = value; invalidate() }
+        }
+
+    /** A small pool: a released preview keeps fading while the next key's preview shows; nothing is allocated per key. */
+    private val previews = Array(MAX_PREVIEWS) { PreviewEntry() }
+    private var choicesPanel: MoreKeysPanel? = null
+    private var choicesDx = 0f
+    private var choicesDy = 0f
     private var choices: List<String> = emptyList()
-    private var choiceCells: List<RectF> = emptyList()
     private var selected = 0
 
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private val fm = Paint.FontMetrics()
+    private val panelRect = RectF()
+    private val cellRect = RectF()
+    private val highlightRect = RectF()
+    /** Gboard dims the keys and strip behind a long-press panel with the keyboard background at about 60%. */
+    private val scrim = ColorUtils.setAlphaComponent(theme.background, SCRIM_ALPHA)
 
     init {
         isClickable = false
@@ -956,76 +833,59 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
      * free to rise above the keyboard's top edge, shifted sideways only to stay on screen.
      */
     fun showPreview(pointerId: Int, key: RectF, label: String, style: PreviewStyle? = null) {
+        val now = SystemClock.uptimeMillis()
         val m = theme.metrics
         val d = m.glyph(PREVIEW_DIAMETER_DP)
         val cx = key.centerX().coerceIn(d / 2f, max(d / 2f, width - d / 2f))
         val cy = key.centerY() - m.glyph(PREVIEW_RISE_DP)
-        previews[pointerId] = PreviewEntry(RectF(cx - d / 2f, cy - d / 2f, cx + d / 2f, cy + d / 2f), label, style)
+        val e = entryFor(pointerId, now)
+        e.rect.set(cx - d / 2f, cy - d / 2f, cx + d / 2f, cy + d / 2f)
+        // A bubble still fading at the same spot (the same key typed again) gives way to the new one.
+        for (other in previews) {
+            if (other !== e && other.active && other.releaseAt != 0L && other.rect == e.rect) other.active = false
+        }
+        e.label = label
+        e.style = style
+        e.pointer = pointerId
+        e.shownAt = now
+        e.releaseAt = 0L
+        e.active = true
         invalidate()
     }
 
     fun hidePreview(pointerId: Int, linger: Boolean = true) {
-        val entry = previews[pointerId] ?: return
-        if (!linger) {
-            previews.remove(pointerId)
-            invalidate()
-        } else if (entry.releaseAt == 0L) {
-            entry.releaseAt = SystemClock.uptimeMillis()
-            invalidate()
-        }
-    }
-
-    fun showChoices(key: RectF, items: List<String>, defaultIndex: Int, rightAligned: Boolean) {
-        choices = items
-        selected = defaultIndex.coerceIn(0, max(0, items.lastIndex))
-        val pad = theme.dp(5f)
-        val cellW = max(key.width() * 1.05f, theme.dp(38f))
-        val cellH = theme.dp(46f)
-        val cols = if (items.size > 5) ceil(items.size / 2.0).toInt() else items.size
-        val rows = if (items.size > 5) 2 else 1
-        val totalW = cols * cellW + pad * 2f
-        val totalH = rows * cellH + pad * 2f
-        val bottom = key.top - theme.dp(2f)
-        // Anchor directly over the pressed key: grow right on left half, grow left on right half.
-        var left = if (rightAligned) key.right - totalW + pad else key.left - pad
-        left = left.coerceIn(theme.dp(4f), max(theme.dp(4f), width - totalW - theme.dp(4f)))
-        val top = max(theme.dp(2f), bottom - totalH)
-        choicesRect = RectF(round(left), round(top), round(left + totalW), round(top + totalH))
-
-        // Lay out cells with row 0 on the bottom (closest to thumb); mirror columns on the right half
-        // so index 0 (default hint e.g. 7, 8, 9, 0) ALWAYS sits in the bottom-right cell above the finger!
-        val cells = ArrayList<RectF>(items.size)
-        for (i in items.indices) {
-            val rowFromBottom = i / cols
-            val colInRow = i % cols
-            val col = if (rightAligned) (cols - 1) - colInRow else colInRow
-            val visualRow = (rows - 1) - rowFromBottom
-            val l = left + pad + col * cellW
-            val t = top + pad + visualRow * cellH
-            cells.add(RectF(round(l), round(t), round(l + cellW), round(t + cellH)))
-        }
-        choiceCells = cells
+        val e = heldEntry(pointerId) ?: return
+        if (linger) e.releaseAt = SystemClock.uptimeMillis() else e.active = false
         invalidate()
     }
 
-    /** Index of the choice closest to ([x], [y]) in overlay coordinates. */
-    fun choiceAt(x: Float, y: Float): Int {
-        if (choiceCells.isEmpty()) return 0
-        var best = selected.coerceIn(0, choiceCells.lastIndex)
-        var bestDist = Float.MAX_VALUE
-        choiceCells.forEachIndexed { i, r ->
-            if (r.contains(x, y)) return i
-            val dx = x - r.centerX()
-            val dy = y - r.centerY()
-            val d = dx * dx + dy * dy
-            if (d < bestDist) {
-                bestDist = d
-                best = i
-            }
-        }
-        return best
+    private fun heldEntry(pointerId: Int): PreviewEntry? {
+        for (e in previews) if (e.active && e.releaseAt == 0L && e.pointer == pointerId) return e
+        return null
     }
 
+    /** The finger's own bubble (it moves when the finger slides), else a free one, else the one fading out longest. */
+    private fun entryFor(pointerId: Int, now: Long): PreviewEntry {
+        heldEntry(pointerId)?.let { return it }
+        var pick: PreviewEntry? = null
+        for (e in previews) {
+            if (!e.active || PreviewTiming.isGone(now, e.releaseAt)) return e
+            if (e.releaseAt != 0L && (pick == null || e.releaseAt < pick.releaseAt)) pick = e
+        }
+        return pick ?: previews[0]
+    }
+
+    /** Shows [panel] (laid out in keyboard coordinates, offset by [dx], [dy] into this view) with the default selected. */
+    fun showChoices(panel: MoreKeysPanel, dx: Float, dy: Float, items: List<String>) {
+        choicesPanel = panel
+        choicesDx = dx
+        choicesDy = dy
+        choices = items
+        selected = panel.selected
+        invalidate()
+    }
+
+    /** [i] is -1 when nothing is selected. */
     fun selectChoice(i: Int) {
         if (i != selected) {
             selected = i
@@ -1034,16 +894,15 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
     }
 
     fun hideChoices() {
-        if (choicesRect != null) {
-            choicesRect = null
+        if (choicesPanel != null) {
+            choicesPanel = null
             choices = emptyList()
-            choiceCells = emptyList()
             invalidate()
         }
     }
 
     fun clearAll() {
-        previews.clear()
+        for (e in previews) e.active = false
         hideChoices()
         invalidate()
     }
@@ -1051,24 +910,19 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
     override fun onDraw(canvas: Canvas) {
         val now = SystemClock.uptimeMillis()
         var needsNextFrame = false
-        val iter = previews.entries.iterator()
-        while (iter.hasNext()) {
-            val e = iter.next().value
-            val alpha = if (e.releaseAt == 0L) {
-                255
-            } else {
-                val elapsed = now - e.releaseAt
-                when {
-                    elapsed < PREVIEW_LINGER_MS -> { needsNextFrame = true; 255 }
-                    elapsed < PREVIEW_LINGER_MS + PREVIEW_FADE_MS -> {
-                        needsNextFrame = true
-                        ((1f - (elapsed - PREVIEW_LINGER_MS).toFloat() / PREVIEW_FADE_MS) * 255f).toInt().coerceIn(0, 255)
-                    }
-                    else -> { iter.remove(); continue }
-                }
+        for (e in previews) {
+            if (!e.active) continue
+            if (PreviewTiming.isGone(now, e.releaseAt)) {
+                e.active = false
+                continue
             }
+            if (PreviewTiming.isAnimating(now, e.shownAt, e.releaseAt)) needsNextFrame = true
+            val alpha = (PreviewTiming.alpha(now, e.releaseAt) * 255f).toInt().coerceIn(0, 255)
+            val scale = PreviewTiming.scale(now, e.shownAt, e.releaseAt)
             val r = e.rect
             val m = theme.metrics
+            val saved = canvas.save()
+            canvas.scale(scale, scale, r.centerX(), r.bottom)
             bg.color = theme.key
             bg.alpha = alpha
             bg.setShadowLayer(m.glyph(6f), 0f, m.glyph(4f), ((PREVIEW_SHADOW_ALPHA * alpha) / 255) shl 24)
@@ -1092,33 +946,39 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
                 }
             } else {
                 text.textSize = m.glyph(if (e.label.length > 1) 20f else 28f)
-                val fm = text.fontMetrics
+                text.getFontMetrics(fm)
                 canvas.drawText(e.label, r.centerX(), r.centerY() - (fm.ascent + fm.descent) / 2f, text)
             }
+            canvas.restoreToCount(saved)
         }
         bg.alpha = 255
         text.alpha = 255
 
-        choicesRect?.let { r ->
+        val panel = choicesPanel
+        if (panel != null) {
+            bg.color = scrim
+            canvas.drawRect(0f, scrimTop, width.toFloat(), height.toFloat(), bg)
+            val dx = choicesDx
+            val dy = choicesDy
+            panelRect.set(panel.left + dx, panel.top + dy, panel.right + dx, panel.bottom + dy)
             bg.color = theme.popup
             bg.setShadowLayer(theme.dp(8f), 0f, theme.dp(3f), 0x44000000)
-            canvas.drawRoundRect(r, theme.dp(14f), theme.dp(14f), bg)
+            canvas.drawRoundRect(panelRect, theme.dp(14f), theme.dp(14f), bg)
             bg.clearShadowLayer()
-            choices.forEachIndexed { i, s ->
-                val cellRect = choiceCells.getOrNull(i) ?: return@forEachIndexed
+            val count = min(choices.size, panel.count)
+            for (i in 0 until count) {
+                val s = choices[i]
+                cellRect.set(panel.cellLeft(i) + dx, panel.cellTop(i) + dy, panel.cellRight(i) + dx, panel.cellBottom(i) + dy)
                 if (i == selected) {
                     bg.color = theme.accent
-                    canvas.drawRoundRect(
-                        RectF(cellRect.left + theme.dp(2f), cellRect.top + theme.dp(2f), cellRect.right - theme.dp(2f), cellRect.bottom - theme.dp(2f)),
-                        theme.dp(10f),
-                        theme.dp(10f),
-                        bg,
-                    )
+                    highlightRect.set(cellRect)
+                    highlightRect.inset(theme.dp(2f), theme.dp(2f))
+                    canvas.drawRoundRect(highlightRect, theme.dp(10f), theme.dp(10f), bg)
                 }
                 text.color = if (i == selected) theme.onAccent else theme.onSpecialKey
                 text.typeface = theme.keyFace
                 text.textSize = theme.sp(if (s.length > 2) 15f else 22f)
-                val fm = text.fontMetrics
+                text.getFontMetrics(fm)
                 canvas.drawText(s, cellRect.centerX(), cellRect.centerY() - (fm.ascent + fm.descent) / 2f, text)
             }
         }
@@ -1126,12 +986,12 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
     }
 
     private companion object {
-        const val PREVIEW_LINGER_MS = 65L
         const val PREVIEW_DIAMETER_DP = 54f
         const val PREVIEW_RISE_DP = 160f / 3f
         const val PREVIEW_DOT_STEP_DP = 11.5f / 3f
         const val PREVIEW_DOT_DY_DP = 59.5f / 3f
         const val PREVIEW_SHADOW_ALPHA = 0x48
-        const val PREVIEW_FADE_MS = 45L
+        const val MAX_PREVIEWS = 8
+        const val SCRIM_ALPHA = 153
     }
 }

@@ -99,8 +99,8 @@ class TextRulesTest {
                 }
             }
         }
-        // Long-press "e": its digit first, then the accents.
-        assertEquals(listOf("3", "è", "é", "ê", "ë", "ē", "ę", "ė"), Layouts.letters(FieldKind.TEXT, false).rows[0][2].popup)
+        // Long-press "e": its digit first, then Gboard's accents in the order MoreKeysPanel lays out as "ē ê ë" over "è 3 é".
+        assertEquals(listOf("3", "é", "è", "ê", "ë", "ē"), Layouts.letters(FieldKind.TEXT, false).rows[0][2].popup)
         assertEquals(emptyList<String>(), Layouts.letters(FieldKind.TEXT, true).rows[1][1].popup)
         // German QWERTZ + DE suggestions has z on row 0, y on row 2, and ä first on long-press a.
         val de = Layouts.letters(FieldKind.TEXT, false, KeyLayout.QWERTZ, listOf(SuggestionLanguage.DE), showLanguageKey = true)

@@ -7,6 +7,8 @@ import android.inputmethodservice.InputMethodService
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.text.InputType
 import android.view.HapticFeedbackConstants
@@ -99,6 +101,19 @@ class FrogKeyboardService :
     private var swipeDeleteBeforeText = ""
     private var swipeDeleteSpan = 0
     private var pendingRecomposeAfterDelete = false
+    /** What the last Delete press removed from the composing word, put back if that press turns into a swipe, and the cursor before it. */
+    private var tapDeleteRestore: String? = null
+    private var tapDeleteAnchor = -1
+    /** Where the cursor lands after the last Delete press outside a composing word, until onUpdateSelection reports it; -1 = known. */
+    private var tapDeleteCursor = -1
+    /** Characters after the cursor while the space bar is a trackpad, read once per drag; -1 = unknown. */
+    private var cursorRoomAfter = -1
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var stripRefreshPosted = false
+    private val stripRefresh = Runnable {
+        stripRefreshPosted = false
+        refreshStrip()
+    }
     private var correction: Correction? = null
     private var doubleSpaceUndo = false
     private val checks = object : LinkedHashMap<String, TextRules.Check>(64, 0.75f, true) {
@@ -150,6 +165,7 @@ class FrogKeyboardService :
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(stripRefresh)
         sync.stop()
         speller?.close()
         saveLearned(force = true)
@@ -422,6 +438,7 @@ class FrogKeyboardService :
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         selStart = newSelStart
         selEnd = newSelEnd
+        if (tapDeleteCursor >= 0 && newSelEnd <= tapDeleteCursor) tapDeleteCursor = -1
         val movedAway = composing.isNotEmpty() && (newSelStart != newSelEnd || candidatesEnd != newSelEnd || candidatesStart < 0)
         if (movedAway) {
             currentInputConnection?.finishComposingText()
@@ -525,7 +542,7 @@ class FrogKeyboardService :
             finishWord(autocorrect = true, separator = " ")
         } else {
             val before = ic.getTextBeforeCursor(24, 0) ?: ""
-            if (prefs.doubleSpacePeriod && !suggestionsOff && now - lastSpaceAt < DOUBLE_SPACE_MS && TextRules.doubleSpaceMakesPeriod(before)) {
+            if (prefs.doubleSpacePeriod && !suggestionsOff && TouchRules.isDoubleSpace(now, lastSpaceAt) && TextRules.doubleSpaceMakesPeriod(before)) {
                 ic.deleteSurroundingText(1, 0)
                 ic.commitText(". ", 1)
                 doubleSpaceUndo = true
@@ -574,9 +591,13 @@ class FrogKeyboardService :
     }
 
     override fun onDelete(repeat: Int) {
+        if (repeat == 0) {
+            tapDeleteRestore = null
+            tapDeleteCursor = -1
+        }
         if (emojiSearchActive) {
             if (emojiQuery.isNotEmpty()) {
-                if (repeat > WORD_DELETE_AFTER) emojiQuery.clear() else emojiQuery.deleteCharAt(emojiQuery.lastIndex)
+                if (TouchRules.deletesWord(repeat)) emojiQuery.clear() else emojiQuery.deleteCharAt(emojiQuery.lastIndex)
                 refreshEmojiSearch()
             }
             return
@@ -586,17 +607,17 @@ class FrogKeyboardService :
         autoSpace = false
         lastCommittedWord = null
 
-        // Backspace right after a double-space period restores the space cleanly (Gboard behavior).
+        // Backspace right after a double-space period puts back the two spaces that were typed (Gboard, LatinIME).
         if (repeat == 0 && doubleSpaceUndo) {
             doubleSpaceUndo = false
             lastSpaceAt = 0L
             if (ic.getTextBeforeCursor(2, 0)?.toString() == ". ") {
                 ic.beginBatchEdit()
                 ic.deleteSurroundingText(2, 0)
-                ic.commitText(" ", 1)
+                ic.commitText(TouchRules.DOUBLE_SPACE_REVERT, 1)
                 ic.endBatchEdit()
                 updateAutoShift()
-                refreshStrip()
+                requestStripRefresh()
                 return
             }
         }
@@ -615,59 +636,90 @@ class FrogKeyboardService :
                 ic.setComposingText(composing, 1)
                 ic.endBatchEdit()
                 repeat(2) { learn(undo.typed) }
-                refreshStrip()
+                requestStripRefresh()
                 return
             }
         }
         if (composing.isNotEmpty()) {
-            if (repeat > WORD_DELETE_AFTER) {
+            if (TouchRules.deletesWord(repeat)) {
                 composing.clear()
             } else {
                 val end = composing.length
                 val cut = Character.offsetByCodePoints(composing, end, -1)
+                if (repeat == 0) rememberTapDelete(composing.substring(cut, end))
                 composing.delete(cut, end)
             }
             ic.setComposingText(composing, 1)
             if (composing.isEmpty()) updateAutoShift() else askSpeller()
-            refreshStrip()
+            requestStripRefresh()
             return
         }
         if (selEnd > selStart) {
+            if (repeat == 0) tapDeleteCursor = selStart
             ic.commitText("", 1)
-        } else if (repeat > WORD_DELETE_AFTER) {
+        } else if (TouchRules.deletesWord(repeat)) {
             val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
             val trimmed = before.trimEnd()
             val word = TextRules.wordBefore(trimmed).ifEmpty { trimmed.takeLast(1) }
             val count = (before.length - trimmed.length) + word.length
             if (count > 0) ic.deleteSurroundingText(count, 0) else ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
         } else {
+            // No read on the key path: a swipe that starts from this press anchors where this delete
+            // leaves the cursor (one code point back; a surrogate pair is corrected by onUpdateSelection).
+            if (repeat == 0 && selStart > 0) tapDeleteCursor = selStart - 1
             // Synchronous code-point deletion keeps cursor/selection in sync (avoids async KEYCODE_DEL race).
             if (!ic.deleteSurroundingTextInCodePoints(1, 0)) {
                 sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
             }
         }
         updateAutoShift()
-        refreshStrip()
+        requestStripRefresh()
     }
+
+    private fun rememberTapDelete(removed: String?) {
+        tapDeleteRestore = removed
+        tapDeleteAnchor = selEnd
+    }
+
+    override fun canDeleteBeforeCursor(): Boolean =
+        if (emojiSearchActive) emojiQuery.isNotEmpty() else composing.isNotEmpty() || selEnd > selStart || selStart > 0
 
     /** Gboard-style non-destructive swipe-delete: highlights N words while dragging left/right. */
     override fun onDeleteSwipeUpdate(wordCount: Int) {
         val ic = currentInputConnection ?: return
         if (swipeDeleteAnchorEnd < 0) {
+            // The press that started this swipe already deleted a character on touch-down. Inside a
+            // composing word it is put back, so the swipe removes exactly the highlighted words, anchored
+            // where the cursor was before. Elsewhere it is not known without a blocking read on the key
+            // path, so the swipe measures words from the text after that delete, which removes the same
+            // words unless the deleted character was a word of its own.
+            val restore = tapDeleteRestore
+            tapDeleteRestore = null
+            var anchor = if (tapDeleteCursor >= 0) tapDeleteCursor else selEnd.coerceAtLeast(selStart)
+            tapDeleteCursor = -1
+            ic.beginBatchEdit()
+            if (restore != null) {
+                if (composing.isNotEmpty()) {
+                    composing.append(restore)
+                    ic.setComposingText(composing, 1)
+                } else {
+                    ic.commitText(restore, 1)
+                }
+                if (tapDeleteAnchor >= 0) anchor = tapDeleteAnchor
+            }
             if (composing.isNotEmpty()) {
                 ic.finishComposingText()
                 composing.clear()
             }
-            swipeDeleteAnchorEnd = selEnd.coerceAtLeast(selStart)
-            swipeDeleteBeforeText = ic.getTextBeforeCursor(160, 0)?.toString().orEmpty()
+            ic.endBatchEdit()
+            swipeDeleteAnchorEnd = anchor
+            swipeDeleteBeforeText = ic.getTextBeforeCursor(SWIPE_DELETE_LOOKBEHIND, 0)?.toString().orEmpty()
             swipeDeleteSpan = 0
         }
-        val span = spanForWordsFromEnd(swipeDeleteBeforeText, wordCount)
+        val span = TouchRules.spanForWordsFromEnd(swipeDeleteBeforeText, wordCount)
         swipeDeleteSpan = span
-        if (swipeDeleteAnchorEnd >= 0) {
-            val start = (swipeDeleteAnchorEnd - span).coerceAtLeast(0)
-            ic.setSelection(start, swipeDeleteAnchorEnd)
-        }
+        val start = (swipeDeleteAnchorEnd - span).coerceAtLeast(0)
+        ic.setSelection(start, swipeDeleteAnchorEnd)
     }
 
     override fun onDeleteSwipeCommit(commit: Boolean) {
@@ -691,21 +743,7 @@ class FrogKeyboardService :
             ic.setSelection(anchor, anchor)
         }
         updateAutoShift()
-        refreshStrip()
-    }
-
-    private fun spanForWordsFromEnd(text: String, wordCount: Int): Int {
-        if (wordCount <= 0 || text.isEmpty()) return 0
-        var i = text.length
-        var found = 0
-        while (i > 0 && found < wordCount) {
-            while (i > 0 && text[i - 1].isWhitespace()) i--
-            if (i == 0) break
-            val startOfNonSpace = i
-            while (i > 0 && !text[i - 1].isWhitespace()) i--
-            if (i < startOfNonSpace) found++
-        }
-        return text.length - i
+        requestStripRefresh()
     }
 
     override fun onDeleteRelease() {
@@ -755,26 +793,10 @@ class FrogKeyboardService :
         refreshStrip()
     }
 
-    override fun onShiftTap() {
-        keys?.let { it.shift = if (it.shift == ShiftState.OFF) ShiftState.ON else ShiftState.OFF }
-    }
-
-    override fun onShiftDoubleTap() {
-        shiftHeld = false
-        keys?.shift = ShiftState.LOCKED
-    }
-
-    override fun onShiftHoldStart() {
-        val k = keys ?: return
-        shiftHeld = true
-        k.shift = if (k.shift == ShiftState.OFF) ShiftState.ON else ShiftState.OFF
-    }
-
-    override fun onShiftHoldEnd(typedWhileHeld: Boolean) {
-        shiftHeld = false
-        if (typedWhileHeld && keys?.shift == ShiftState.ON) {
-            keys?.shift = ShiftState.OFF
-        }
+    override fun onShift(state: ShiftState, held: Boolean) {
+        // KeyTouchMachine decides tap, double-tap lock and chord; while held, typed letters keep Shift on.
+        shiftHeld = held
+        keys?.shift = state
     }
 
     override fun onSymbolChordEnd() {
@@ -836,29 +858,39 @@ class FrogKeyboardService :
         checks.clear()
     }
 
+    override fun onCursorDragStart() {
+        // One read per trackpad drag instead of one per step: how far the cursor may still go right.
+        cursorRoomAfter = currentInputConnection?.getTextAfterCursor(CURSOR_LOOKAHEAD, 0)?.length ?: -1
+    }
+
+    override fun onCursorDragEnd() {
+        cursorRoomAfter = -1
+    }
+
     override fun onCursor(delta: Int) {
         val ic = currentInputConnection ?: return
         if (composing.isNotEmpty()) {
             ic.finishComposingText()
             composing.clear()
-            refreshStrip()
+            requestStripRefresh()
         }
         lastCommittedWord = null
         correction = null
         doubleSpaceUndo = false
         autoSpace = false
         if (selStart >= 0 && selEnd >= 0) {
-            val clamped = if (delta > 0) {
-                val avail = ic.getTextAfterCursor(delta, 0)?.length ?: 0
-                minOf(delta, avail)
-            } else {
-                maxOf(delta, -selEnd)
+            val roomAfter = when {
+                delta <= 0 -> 0
+                cursorRoomAfter >= 0 -> cursorRoomAfter
+                else -> ic.getTextAfterCursor(delta, 0)?.length ?: 0
             }
+            val clamped = TouchRules.clampCursorStep(delta, roomBefore = selEnd, roomAfter = roomAfter)
             if (clamped == 0) return
             val target = (selEnd + clamped).coerceAtLeast(0)
             if (ic.setSelection(target, target)) {
                 selStart = target
                 selEnd = target
+                if (cursorRoomAfter >= 0) cursorRoomAfter -= clamped
                 return
             }
         }
@@ -867,6 +899,15 @@ class FrogKeyboardService :
     }
 
     override fun onSpaceLongPress() = openQuickPanel(QuickPanel.Mode.LANGUAGE)
+
+    /**
+     * Recomputes the strip right after the current touch event instead of inside it, so the edit reaches
+     * the app and the next touch is handled first; several requests in one event cost one refresh.
+     */
+    private fun requestStripRefresh() {
+        if (stripRefreshPosted) return
+        stripRefreshPosted = mainHandler.post(stripRefresh)
+    }
 
     private fun updateAutoShift() {
         val k = keys ?: return
@@ -1345,8 +1386,9 @@ class FrogKeyboardService :
     // endregion
 
     private companion object {
-        const val DOUBLE_SPACE_MS = 1_200L
-        const val WORD_DELETE_AFTER = 14
         const val CHIP_MS = 3 * 60_000L
+        /** Text read once when a swipe-delete starts; enough for every word a swipe across the keyboard can reach. */
+        const val SWIPE_DELETE_LOOKBEHIND = 1_000
+        const val CURSOR_LOOKAHEAD = 2_000
     }
 }
