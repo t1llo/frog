@@ -315,20 +315,18 @@ struct ClipboardPreviewCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            GeometryReader { geo in
-                let centered = isShortPreview
-                ScrollView {
-                    content
-                        .frame(maxWidth: .infinity, minHeight: centered ? geo.size.height : nil,
-                               alignment: centered ? .center : .topLeading)
-                }
-                .scrollIndicators(.never)
-                .bottomScrollFade(height: centered ? 0 : ClipboardPanelLayout.rowHeight)
+            let short = isShortPreview
+            ScrollView {
+                content
+                    .padding(.top, short ? FrogStyle.space12 : 0)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
             }
+            .scrollIndicators(.never)
+            .bottomScrollFade(height: short ? 0 : ClipboardPanelLayout.rowHeight)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             details
                 .padding(FrogStyle.space10)
-                .background(FrogStyle.inset, in: RoundedRectangle(cornerRadius: FrogStyle.controlRadius, style: .continuous))
+                .background(FrogStyle.hover, in: RoundedRectangle(cornerRadius: FrogStyle.controlRadius, style: .continuous))
                 .padding(.horizontal, FrogStyle.listInset)
                 .padding(.bottom, FrogStyle.listInset)
         }

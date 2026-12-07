@@ -8,9 +8,10 @@ struct MonitorOverview: View {
     let model: SystemMonitorModel
     let presenter: MonitorPresenter
     var wide = false
+    var openPage: (() -> Void)? = nil
 
     var body: some View {
-        OverviewContent(snapshot: model.snapshot, history: model.history, wide: wide)
+        OverviewContent(snapshot: model.snapshot, history: model.history, wide: wide, openPage: openPage)
             .background(WindowVisibility { model.setPresented($0, for: presenter) })
     }
 }
@@ -23,6 +24,8 @@ struct OverviewContent: View {
     var wide = false
     /// Whether this Mac has a battery, read once: the battery card's place is held while its first reading comes.
     var expectsBattery = OverviewContent.hasInternalBattery
+    /// Optional open-page shortcut shown quietly in Card 1's top-right corner when embedded in Frog's menu tab.
+    var openPage: (() -> Void)? = nil
     /// Seconds from the newest sample to the moment under the pointer.
     @State private var inspected: Double?
 
@@ -83,28 +86,34 @@ struct OverviewContent: View {
 
     /// One legend entry per line in the graph, each with its dot, then the graph and its time axis.
     private func load(_ sample: HistorySample?) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: wide ? 8 : 6) {
             HStack(alignment: .top, spacing: columnGap) {
                 legend("CPU", color: FrogStyle.series, recorded: sample.map(\.cpu), now: snapshot.cpu)
                     .help(cpuHelp)
                 legend("GPU", color: FrogStyle.seriesSecondary, recorded: sample.map(\.gpu), now: snapshot.gpu)
                     .help("The busiest GPU, when its driver reports it.")
             }
+            .overlay(alignment: .topTrailing) {
+                if let openPage {
+                    IconAction("Open System monitor", symbol: "arrow.up.forward.app", bordered: false, action: openPage)
+                        .offset(x: 4, y: -4)
+                }
+            }
             HStack(spacing: 0) {
                 if wide {
                     ChartScaleGutter(height: 150)
                 } else {
-                    CompactChartScaleGutter(height: 54)
+                    CompactChartScaleGutter(height: 60)
                 }
                 if history.count < 2 {
                     // The graph's place is held, so the card does not grow when the first readings arrive.
-                    ChartPlaceholder(height: wide ? 150 : 54) {
+                    ChartPlaceholder(height: wide ? 150 : 60) {
                         SkeletonLine().stroke(FrogStyle.skeleton, style: MonitorChart.line)
                     }
                     .accessibilityLabel("Measuring")
                 } else {
                     HistoryGraph(history: history, inspected: $inspected, sample: sample, wide: wide).equatable()
-                        .frame(height: wide ? 150 : 54)
+                        .frame(height: wide ? 150 : 60)
                 }
             }
             // On the page the scale's 100% label stands clear of the meters above it.

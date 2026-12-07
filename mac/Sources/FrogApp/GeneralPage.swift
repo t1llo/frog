@@ -26,8 +26,10 @@ struct GeneralPage: View {
                         FrogStatusLabel("Version \(version) ready", tone: .warning)
                         Button("Install…") { updates.check() }.buttonStyle(.frog(.primary))
                     }
-                } else {
+                } else if updates.isStarted {
                     FrogStatusLabel("Up to date", tone: .good)
+                } else {
+                    FrogStatusLabel("Updates off", tone: .off)
                 }
             }
             .padding(.horizontal, FrogStyle.rowInset)
@@ -49,14 +51,14 @@ struct GeneralPage: View {
                             .buttonStyle(.frog(.primary))
                     }
                 }
-                FrogRow("Check automatically", caption: "Check for new releases in the background") {
+                FrogRow("Check automatically", caption: "Check for new releases in the background.") {
                     Toggle("Check automatically", isOn: Binding(
                         get: { updates.automaticChecks },
                         set: { updates.setAutomaticChecks($0) }
                     ))
                     .frogDisabled(updates.isStarted ? nil : "Available in the signed Frog app")
                 }
-                FrogRow("Download updates automatically", caption: updates.isStarted && !updates.automaticChecks ? "Turn on automatic checks first." : "Prepare updates in the background and install on quit") {
+                FrogRow("Download updates automatically", caption: updates.isStarted && !updates.automaticChecks ? "Turn on automatic checks first." : "Prepare updates in the background and install on quit.") {
                     Toggle("Download updates automatically", isOn: Binding(
                         get: { updates.automaticDownloads },
                         set: { updates.setAutomaticDownloads($0) }

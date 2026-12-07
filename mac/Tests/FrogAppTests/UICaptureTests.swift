@@ -252,7 +252,7 @@ struct UICaptureTests {
         )
         let menuCaptures: [(String, FrogStatusMenu.Tab, CGSize)] = [
             ("menu-frog", .frog, CGSize(width: FrogStatusMenu.width + 48, height: 320)),
-            ("menu-frog-system", .system, CGSize(width: FrogStatusMenu.width + 48, height: 620)),
+            ("menu-frog-system", .system, CGSize(width: FrogStatusMenu.width + 48, height: 590)),
             ("menu-frog-usage", .usage, CGSize(width: FrogStatusMenu.width + 48, height: 560)),
         ]
         for (name, tab, size) in menuCaptures {

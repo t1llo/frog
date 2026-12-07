@@ -67,7 +67,7 @@ private struct SwitcherSearchLine: View {
             } else {
                 Text(model.query.isEmpty ? "Type to search windows" : model.query)
                     .font(FrogType.query)
-                    .foregroundStyle(model.query.isEmpty ? FrogStyle.placeholder : FrogStyle.ink)
+                    .foregroundStyle(model.query.isEmpty ? FrogStyle.muted.opacity(0.92) : FrogStyle.ink)
                     .lineLimit(1).truncationMode(.head)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityLabel("Search")
@@ -80,9 +80,19 @@ private struct SwitcherSearchLine: View {
     }
 
     private var field: some View {
-        TextField("Type to search windows", text: Binding(get: { model.query }, set: { model.onQuery($0) }))
+        TextField("", text: Binding(get: { model.query }, set: { model.onQuery($0) }))
             .textFieldStyle(.plain)
             .font(FrogType.query)
+            .background(alignment: .leading) {
+                if model.query.isEmpty {
+                    Text("Type to search windows")
+                        .font(FrogType.query)
+                        .foregroundStyle(FrogStyle.muted.opacity(0.92))
+                        .lineLimit(1)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
             .focused($focused)
             .onSubmit {
                 if model.actionsShown {

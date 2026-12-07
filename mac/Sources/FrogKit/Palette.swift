@@ -160,7 +160,7 @@ public struct Palette: Hashable, Sendable {
         case (.graphite, false): (0xFAFAFB, 0xF0F1F3, 0xFFFFFF, 0xE9EBEF, 0xD9DCE2, 0x242932, 0x626B78)
         case (.graphite, true): (0x17191D, 0x121418, 0x202329, 0x272B32, 0x393F49, 0xE4E7EC, 0xA1A9B5)
         case (.minimal, false): (0xFFFFFF, 0xF5F5F6, 0xFFFFFF, 0xF0F0F2, 0xE4E4E8, 0x23252A, 0x6B6F76)
-        case (.minimal, true): (0x0F1011, 0x08090A, 0x141516, 0x1C1C1F, 0x2A2C32, 0xF7F8F8, 0x8A8F98)
+        case (.minimal, true): (0x0F1011, 0x08090A, 0x141516, 0x1C1C1F, 0x2A2C32, 0xF7F8F8, 0x989DA7)
         // After palettes of the Rex terminal: Merino, Silver Point, Abyssal Trench, Ink Meridian, Midnight Tundra and
         // Porcelain Morning. A palette Rex has in one appearance only borrows the other's neutrals.
         case (.wool, false): (0xF6F7F9, 0xECEEF2, 0xF8F9FB, 0xFAFBFC, 0xD1D2D5, 0x202328, 0x6A6D71)

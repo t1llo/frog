@@ -21,9 +21,11 @@ struct UsagePopup: View {
                     FrogIconTile(symbol: LLMUsageFeature.info.symbol, tint: .pink, size: .sidebar)
                     Text(LLMUsageFeature.info.name).font(FrogType.section).lineLimit(1).fixedSize()
                     Spacer(minLength: FrogStyle.space6)
-                    UsageProviderDropdown(model: model)
-                    IconAction("Refresh", symbol: "arrow.clockwise", bordered: true) { model.refresh() }
-                    IconAction("Open LLM usage", symbol: "arrow.up.forward.app", bordered: true, action: openPage)
+                    HStack(spacing: FrogStyle.space6) {
+                        UsageProviderDropdown(model: model, fitToContent: true)
+                        IconAction("Refresh", symbol: "arrow.clockwise", bordered: true) { model.refresh() }
+                        IconAction("Open LLM usage", symbol: "arrow.up.forward.app", bordered: true, action: openPage)
+                    }
                 }
                 .padding(.horizontal, FrogStyle.cardPadding).frame(height: 40)
                 VStack(alignment: .leading, spacing: FrogStyle.panelCardGap) {
