@@ -83,8 +83,6 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     // Exact Gboard suggestion column span (width-scaled so 360dp and 411dp screens match Gboard 1:1).
     private val sugLeft get() = theme.dp(30f * s)
     private val sugRight get() = width - theme.dp(31.6f * s)
-    private var topShadowShader: android.graphics.LinearGradient? = null
-    private var topShadowWidth = 0
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) =
         setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), theme.stripHeight.toInt())
@@ -207,21 +205,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(theme.stripBackground)
-        // Subtle 2.6dp Gboard top-edge shadow in Light mode so the tray separates softly from the app.
-        if (!theme.dark) {
-            val shadowH = theme.dp(2.6f)
-            if (topShadowShader == null || topShadowWidth != width) {
-                topShadowWidth = width
-                topShadowShader = android.graphics.LinearGradient(
-                    0f, 0f, 0f, shadowH,
-                    0x12000000, 0x00000000,
-                    android.graphics.Shader.TileMode.CLAMP,
-                )
-            }
-            paint.shader = topShadowShader
-            canvas.drawRect(0f, 0f, width.toFloat(), shadowH, paint)
-            paint.shader = null
-        }
+        // Gboard's top-edge shadow is drawn above the keyboard by KeyboardFrame, not inside the strip.
         val cy = height / 2f
 
         if (panelOpen) {

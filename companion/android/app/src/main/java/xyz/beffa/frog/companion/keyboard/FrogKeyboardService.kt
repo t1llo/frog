@@ -71,6 +71,7 @@ class FrogKeyboardService :
     private var strip: Strip? = null
     private var emojiSearchBar: EmojiSearchBar? = null
     private var stripBoxRef: FrameLayout? = null
+    private var keyboardFrame: KeyboardFrame? = null
     private var clipPanel: ClipPanel? = null
     private var quickPanel: QuickPanel? = null
     private var emoji: EmojiPanel? = null
@@ -210,10 +211,12 @@ class FrogKeyboardService :
             addView(searchBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        return FrameLayout(this).apply {
+        val panel = FrameLayout(this).apply {
             setBackgroundColor(theme.background)
             addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+        return KeyboardFrame(this, theme, panel, overlay).apply {
+            keyboardFrame = this
             fun applyBottomInset(insets: android.view.WindowInsets) {
                 val systemNav = if (Build.VERSION.SDK_INT >= 30) {
                     maxOf(
@@ -228,7 +231,7 @@ class FrogKeyboardService :
                 // switcher in a ~48dp bar even when navigationBars inset only reports 16dp.
                 val imeNavMin = if (systemNav > 0) theme.dp(48f).toInt() else 0
                 val bottom = maxOf(systemNav, imeNavMin) + theme.extraBottomPx
-                if (paddingBottom != bottom) setPadding(0, 0, 0, bottom)
+                if (panel.paddingBottom != bottom) panel.setPadding(0, 0, 0, bottom)
             }
             setOnApplyWindowInsetsListener { _, insets ->
                 applyBottomInset(insets)
@@ -290,6 +293,31 @@ class FrogKeyboardService :
     }
 
     override fun onEvaluateFullscreenMode() = false
+
+    /**
+     * The input view is taller than the keyboard (see [KeyboardFrame]): report the keyboard's own top
+     * edge, so apps resize to it and taps in the transparent band above it reach the app.
+     */
+    override fun onComputeInsets(outInsets: InputMethodService.Insets) {
+        super.onComputeInsets(outInsets)
+        if (isFullscreenMode) return
+        val top = keyboardFrame?.keyboardTopInWindow() ?: -1
+        if (top < 0) return
+        outInsets.contentTopInsets = top
+        outInsets.visibleTopInsets = top
+    }
+
+    /** Number and phone fields show only the pad, like Gboard, unless a clip or login is waiting. */
+    private fun updatePadStrip() {
+        val box = stripBoxRef ?: return
+        val padOnly = keys?.layout?.standalonePad == true && strip?.chip == null && autofill?.showing != true
+        val height = if (padOnly) 0 else ViewGroup.LayoutParams.WRAP_CONTENT
+        val lp = box.layoutParams ?: return
+        if (lp.height != height) {
+            lp.height = height
+            box.layoutParams = lp
+        }
+    }
 
     // region editor lifecycle
 
@@ -376,6 +404,7 @@ class FrogKeyboardService :
             spaceLabel = SuggestionLanguage.spaceLabel(suggestionLanguages)
             this.shift = shift
         }
+        updatePadStrip()
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -924,6 +953,7 @@ class FrogKeyboardService :
         val s = strip ?: return
         val r = recent?.takeIf { SystemClock.elapsedRealtime() - it.at < CHIP_MS && field != FieldKind.PASSWORD }
         s.chip = r?.let { Strip.Chip(it.text, it.caption) }
+        updatePadStrip()
 
         val typed = composing.toString()
         val langIds = suggestionLanguages.map { it.id }
@@ -1295,6 +1325,7 @@ class FrogKeyboardService :
     private fun showAutofill(views: List<View>) {
         autofill?.show(views)
         strip?.autofillShowing = views.isNotEmpty()
+        updatePadStrip()
     }
 
     private fun commitImage(ic: InputConnection, uri: Uri, mime: String, label: String): Boolean {
