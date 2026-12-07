@@ -68,6 +68,30 @@ struct MonitorPopup: View {
     }
 }
 
+/// Embedded body for Frog's main menu bar `System` tab: compact header with open-page action, followed by the live
+/// telemetry overview cards.
+struct SystemMenuTabView: View {
+    let model: SystemMonitorModel
+    let openPage: () -> Void
+    let close: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: FrogStyle.panelCardGap) {
+            HStack(spacing: FrogStyle.space6) {
+                Text("Overview").font(FrogType.small).foregroundStyle(FrogStyle.muted)
+                Spacer(minLength: FrogStyle.space6)
+                IconAction("Open System monitor", symbol: "arrow.up.forward.app", bordered: true) {
+                    close()
+                    openPage()
+                }
+            }
+            .padding(.horizontal, FrogStyle.cardPadding)
+            .padding(.bottom, FrogStyle.space2)
+            MonitorOverview(model: model, presenter: .menuTab)
+        }
+    }
+}
+
 /// Live once readings come in, and until then the one "Measuring…" for the whole overview.
 struct LiveStatus: View {
     let model: SystemMonitorModel

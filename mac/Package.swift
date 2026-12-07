@@ -73,7 +73,7 @@ let package = Package(
         .target(name: "FrogStorage", dependencies: ["FrogCore", .product(name: "GRDB", package: "GRDB.swift")],
                 path: "Sources/FrogStorage", swiftSettings: strict),
 
-        service("FrogInput", [.product(name: "KeyboardShortcuts", package: "KeyboardShortcuts")]),
+        service("FrogInput", ["FrogKit", .product(name: "KeyboardShortcuts", package: "KeyboardShortcuts")]),
         service("FrogAccessibility"),
         service("FrogWindows", ["FrogAccessibility"]),
         service("FrogPasteboard"),

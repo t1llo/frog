@@ -192,7 +192,7 @@ struct ClipboardPanelView: View {
         } actions: {
             FrogFooterHint("Paste", keys: "↩")
             FrogFooterHint("Plain text", keys: "⇧↩")
-            FrogFooterHint("Pin", keys: "⌘P")
+            FrogFooterHint(model.selected?.row.pinned == true ? "Unpin" : "Pin", keys: "⌘P")
             FrogFooterHint("Close", keys: "esc", action: close)
         }
     }
@@ -215,7 +215,11 @@ struct ClipboardRowView: View {
                 Text(verbatim: item.title).font(FrogType.row).foregroundStyle(FrogStyle.ink).lineLimit(1)
                 HStack(spacing: FrogStyle.space4) {
                     if let source = item.row.source {
-                        if let bundleID = source.bundleID { AppIconView(bundleID: bundleID, icons: icons, size: 12) }
+                        if let bundleID = source.bundleID, let icon = icons.icons[bundleID] {
+                            Image(nsImage: icon).resizable().interpolation(.high)
+                                .frame(width: 12, height: 12)
+                                .accessibilityHidden(true)
+                        }
                         if let name = source.name ?? source.bundleID {
                             Text(verbatim: name + " ·").lineLimit(1).layoutPriority(-1)
                         }
@@ -223,6 +227,9 @@ struct ClipboardRowView: View {
                     TimestampText(date: item.row.copiedAt, shownAt: shownAt).fixedSize()
                 }
                 .font(FrogType.caption).foregroundStyle(FrogStyle.muted)
+                .task(id: item.row.source?.bundleID) {
+                    if let bundleID = item.row.source?.bundleID { icons.load(bundleID) }
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if item.row.pinned {
@@ -230,8 +237,7 @@ struct ClipboardRowView: View {
                     .accessibilityLabel("Pinned")
             }
             if let number {
-                Text(verbatim: "⌘\(number)").font(FrogType.caption).monospacedDigit()
-                    .foregroundStyle(selected ? FrogStyle.ink : FrogStyle.placeholder).fixedSize()
+                KeyCaps("⌘\(number)", compact: true)
                     .accessibilityHidden(true)
             }
         }
@@ -267,28 +273,18 @@ struct ClipboardPreviewCard: View {
     var shownAt: Date = .distantPast
 
     var body: some View {
-        // A short clip's card ends under its details, so it is not mostly empty; a long one fills the height and
-        // scrolls its text.
-        ViewThatFits(in: .vertical) {
-            card(scrolling: false)
-            card(scrolling: true)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-    }
-
-    private func card(scrolling: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            if scrolling {
-                ScrollView { content }
-                    .scrollIndicators(.never)
-                    .bottomScrollFade(height: ClipboardPanelLayout.rowHeight)
-                    .frame(maxHeight: .infinity, alignment: .top)
-            } else {
-                content.fixedSize(horizontal: false, vertical: true)
-            }
+            ScrollView { content }
+                .scrollIndicators(.never)
+                .bottomScrollFade(height: ClipboardPanelLayout.rowHeight)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             details
+                .padding(FrogStyle.space10)
+                .background(FrogStyle.inset, in: RoundedRectangle(cornerRadius: FrogStyle.controlRadius, style: .continuous))
+                .padding(.horizontal, FrogStyle.listInset)
+                .padding(.bottom, FrogStyle.listInset)
         }
-        .frame(maxWidth: .infinity, maxHeight: scrolling ? .infinity : nil, alignment: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .frogCardSurface()
     }
 
@@ -368,8 +364,7 @@ struct ClipboardPreviewCard: View {
                 TimestampText(date: item.row.copiedAt, shownAt: shownAt).foregroundStyle(FrogStyle.ink)
             }
         }
-        .font(FrogType.small).padding(.horizontal, FrogStyle.cardPadding).padding(.bottom, FrogStyle.space10)
-        .padding(.top, FrogStyle.space4)
+        .font(FrogType.small)
         .accessibilityElement(children: .combine)
     }
 
@@ -418,6 +413,15 @@ final class AppIconCache {
         }
     }
 
+    func preload(_ bundleIDs: [String]) async {
+        for bundleID in bundleIDs where icons[bundleID] == nil {
+            requested.insert(bundleID)
+            if let image = await Self.icon(bundleID) {
+                icons[bundleID] = image
+            }
+        }
+    }
+
     @concurrent private static func icon(_ bundleID: String) async -> NSImage? {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return nil }
         let icon = NSWorkspace.shared.icon(forFile: url.path)
@@ -437,16 +441,16 @@ struct AppIconView: View {
     var size: CGFloat = 12
 
     var body: some View {
-        Group {
-            if let icon = icons.icons[bundleID] {
-                Image(nsImage: icon).resizable().interpolation(.high)
-            } else {
-                Color.clear
-            }
+        if let icon = icons.icons[bundleID] {
+            Image(nsImage: icon).resizable().interpolation(.high)
+                .frame(width: size, height: size)
+                .accessibilityHidden(true)
+        } else {
+            Color.clear
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+                .task(id: bundleID) { icons.load(bundleID) }
         }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
-        .task(id: bundleID) { icons.load(bundleID) }
     }
 }
 

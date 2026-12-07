@@ -242,7 +242,7 @@ struct UICaptureTests {
             clipboard: .init(shortcut: ClipboardSettings.defaultShortcut) {},
             phone: LiveFrogStatusMenu.phoneRowState(controller: phoneController) {},
             systemTab: .init(
-                content: { AnyView(MonitorOverview(model: monitorModel, presenter: .menuTab)) },
+                content: { AnyView(SystemMenuTabView(model: monitorModel, openPage: {}, close: {})) },
                 status: { AnyView(LiveStatus(model: monitorModel)) }
             ),
             usageTab: .init(
@@ -252,7 +252,7 @@ struct UICaptureTests {
         )
         let menuCaptures: [(String, FrogStatusMenu.Tab, CGSize)] = [
             ("menu-frog", .frog, CGSize(width: FrogStatusMenu.width + 48, height: 320)),
-            ("menu-frog-system", .system, CGSize(width: FrogStatusMenu.width + 48, height: 590)),
+            ("menu-frog-system", .system, CGSize(width: FrogStatusMenu.width + 48, height: 620)),
             ("menu-frog-usage", .usage, CGSize(width: FrogStatusMenu.width + 48, height: 560)),
         ]
         for (name, tab, size) in menuCaptures {
@@ -339,14 +339,22 @@ struct UICaptureTests {
         let cbRegistry = ActionRegistry()
         cbRegistry.register([
             Action(id: "phone.send", title: "Send clipboard to phone", keywords: ["phone"], symbol: "iphone") { _ in },
+        ], owner: PhoneFeature.info.id)
+        cbRegistry.register([
             Action(id: "stay-awake.toggle", title: "Turn Stay awake on", keywords: ["awake"], symbol: "cup.and.saucer") { _ in },
+        ], owner: StayAwakeFeature.info.id)
+        cbRegistry.register([
             Action(id: "clipboard.open", title: "Clipboard history", keywords: ["clipboard"], symbol: "doc.on.clipboard") { _ in },
-        ], owner: "frog")
+        ], owner: ClipboardFeature.info.id)
         let sampleApps = [
-            CatalogApp(path: "/Applications/Helium.app", bundleID: "net.imput.helium", name: "Helium"),
-            CatalogApp(path: "/Applications/Obsidian.app", bundleID: "md.obsidian", name: "Obsidian"),
-            CatalogApp(path: "/Applications/Xcode.app", bundleID: "com.apple.dt.Xcode", name: "Xcode"),
-            CatalogApp(path: "/Applications/Spotify.app", bundleID: "com.spotify.client", name: "Spotify"),
+            CatalogApp(path: Self.resolvedAppPath(bundleID: "net.imput.helium", fallback: "/Applications/Helium.app"),
+                       bundleID: "net.imput.helium", name: "Helium"),
+            CatalogApp(path: Self.resolvedAppPath(bundleID: "md.obsidian", fallback: "/Applications/Obsidian.app"),
+                       bundleID: "md.obsidian", name: "Obsidian"),
+            CatalogApp(path: Self.resolvedAppPath(bundleID: "com.apple.dt.Xcode", fallback: "/Applications/Xcode.app"),
+                       bundleID: "com.apple.dt.Xcode", name: "Xcode"),
+            CatalogApp(path: Self.resolvedAppPath(bundleID: "com.spotify.client", fallback: "/Applications/Spotify.app"),
+                       bundleID: "com.spotify.client", name: "Spotify"),
         ]
         let cbSettings = settingsStore.box(for: CommandBarFeature.info.id, CommandBarSettings.self)
         let cbDeps = CommandBarDependencies(
@@ -372,6 +380,7 @@ struct UICaptureTests {
         await cbModel.settled()
         cbModel.open()
         let cbIcons = CommandIconCache()
+        await cbIcons.preload(cbModel.openingIconKeys)
         let cbField = CommandFieldHandle()
         for dark in [false, true] {
             let view = CommandBarView(model: cbModel, icons: cbIcons, field: cbField)
@@ -414,7 +423,7 @@ struct UICaptureTests {
                     ClipboardPayload(type: ClipboardPayload.png, data: samplePNG),
                     ClipboardPayload(type: ClipboardPayload.thumbnail, data: samplePNG),
                 ],
-                source: ClipboardSource(bundleID: "com.apple.screencaptureui", name: "Screenshot"),
+                source: ClipboardSource(bundleID: "com.apple.screenshot.launcher", name: "Screenshot"),
                 date: clipNow.addingTimeInterval(-300)
             ))
         }
@@ -431,6 +440,13 @@ struct UICaptureTests {
         clipModel.panelDidShow()
         try await Task.sleep(for: .milliseconds(80))
         let clipIcons = AppIconCache()
+        await clipIcons.preload([
+            "net.imput.helium",
+            "com.mitchellh.ghostty",
+            "com.apple.mail",
+            "com.apple.screenshot.launcher",
+            "md.obsidian",
+        ])
         let clipField = ClipboardFieldHandle()
         for dark in [false, true] {
             let view = ClipboardPanelView(model: clipModel, icons: clipIcons, pointer: PointerGate(), field: clipField, close: {})
@@ -452,6 +468,20 @@ struct UICaptureTests {
             SwitcherRow(id: WindowID(rawValue: 5), pid: 105, title: "Downloads", appName: "Finder", isMinimized: true),
         ]
         switcherModel.selected = WindowID(rawValue: 2)
+        let switcherBundles: [(pid_t, String)] = [
+            (101, "net.imput.helium"),
+            (102, "com.apple.dt.Xcode"),
+            (103, "md.obsidian"),
+            (104, "com.mitchellh.ghostty"),
+            (105, "com.apple.finder"),
+        ]
+        var switcherIcons: [pid_t: NSImage] = [:]
+        for (pid, bundleID) in switcherBundles {
+            if let icon = Self.rasterizedAppIcon(bundleID: bundleID, pixels: 56, points: 28) {
+                switcherIcons[pid] = icon
+            }
+        }
+        switcherModel.icons = switcherIcons
         let switcherSize = SwitcherLayout.size(rowCount: switcherModel.rows.count)
         for dark in [false, true] {
             let view = SwitcherPanelView(model: switcherModel, interactive: false)
@@ -463,6 +493,29 @@ struct UICaptureTests {
         }
 
         _ = env
+    }
+
+    private static func resolvedAppPath(bundleID: String, fallback: String) -> String {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)?.path ?? fallback
+    }
+
+    private static func rasterizedAppIcon(bundleID: String, pixels: Int, points: CGFloat) -> NSImage? {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return nil }
+        let source = NSWorkspace.shared.icon(forFile: url.path)
+        guard source.isValid,
+              let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8,
+                                            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                            bytesPerRow: 0, bitsPerPixel: 0),
+              let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return source }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        context.imageInterpolation = .high
+        source.draw(in: NSRect(x: 0, y: 0, width: pixels, height: pixels))
+        NSGraphicsContext.restoreGraphicsState()
+        bitmap.size = NSSize(width: points, height: points)
+        let image = NSImage(size: bitmap.size)
+        image.addRepresentation(bitmap)
+        return image
     }
 
     private static func makeSampleImagePNG() -> Data? {
@@ -480,9 +533,21 @@ struct UICaptureTests {
     }
 
     private func render(_ view: some View, size: CGSize, dark: Bool, to url: URL) throws {
-        let host = NSHostingView(rootView: AnyView(view))
+        let host = NSHostingView(rootView: AnyView(view.environment(\.controlActiveState, .key)))
         host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         host.frame = NSRect(origin: .zero, size: size)
+        // Host in a never-shown offscreen window so SwiftUI ScrollViews apply initial scroll positions and onAppear.
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = host.appearance
+        window.contentView = host
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
         host.layoutSubtreeIfNeeded()
         let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)

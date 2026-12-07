@@ -289,7 +289,8 @@ final class CommandBarModel {
     private func actionEntry(_ action: Action) -> CommandEntry {
         let record = SearchRecord(id: "action:\(action.id.rawValue)", title: action.title, subtitle: action.subtitle ?? "",
                                   keywords: action.keywords.joined(separator: " "), symbol: action.symbol)
-        return CommandEntry(record: record, kind: .command, icon: .symbol(action.symbol, nil),
+        let tint = dependencies.registry.owner(of: action.id).flatMap(FrogFeatureTint.optionalTint(for:))
+        return CommandEntry(record: record, kind: .command, icon: .symbol(action.symbol, tint),
                             primary: runAction(action.id, text: nil))
     }
 
@@ -479,7 +480,8 @@ final class CommandBarModel {
                 guard let argument = ActionText.split(query, names: action.names) else { continue }
                 let record = SearchRecord(id: "action-text:\(action.id.rawValue)", title: action.title,
                                           subtitle: "“\(argument.text)”", symbol: action.symbol)
-                rows[record.id] = CommandEntry(record: record, kind: .command, icon: .symbol(action.symbol, nil),
+                let tint = dependencies.registry.owner(of: action.id).flatMap(FrogFeatureTint.optionalTint(for:))
+                rows[record.id] = CommandEntry(record: record, kind: .command, icon: .symbol(action.symbol, tint),
                                                primary: runAction(action.id, text: argument.text),
                                                learnedID: "action:\(action.id.rawValue)", learnedText: argument.name)
             }

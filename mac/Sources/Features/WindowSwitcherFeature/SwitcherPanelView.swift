@@ -181,7 +181,7 @@ private struct SwitcherRowView: View {
 
     var body: some View {
         HStack(spacing: FrogStyle.space12) {
-            Image(nsImage: icon ?? SwitcherLayout.genericIcon).resizable()
+            Image(nsImage: icon ?? SwitcherLayout.genericIcon).resizable().interpolation(.high)
                 .frame(width: SwitcherLayout.iconSize, height: SwitcherLayout.iconSize)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {

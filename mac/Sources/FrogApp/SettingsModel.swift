@@ -118,7 +118,7 @@ final class SettingsModel {
     func subtitle(_ route: SettingsRoute) -> String? {
         switch route {
         case .general: "Frog and its features"
-        case .appearance: "Theme, colours and glass"
+        case .appearance: "Theme, colors and glass"
         case .models: "Which models Frog uses, on this Mac and in the cloud"
         case .feature(let id): info(id)?.summary
         }
@@ -137,26 +137,9 @@ final class SettingsModel {
     }
 }
 
-/// Each feature's colour, as the old Frog drew it. `FeatureInfo` has no tint yet, so the app keeps them here.
+/// Each feature's colour, delegated to `FrogKit`'s canonical `FrogFeatureTint` mapping.
 enum FeatureTints {
     static func tint(for id: FeatureID) -> FrogTint {
-        switch id.rawValue {
-        case "writing": .green
-        case "explain": .teal
-        case "dictation": .red
-        case "command-bar": .indigo
-        case "shortcuts": .blue
-        case "clipboard": .orange
-        case "window-switcher": .indigo
-        case "windows": .purple
-        case "system-monitor": .teal
-        case "llm-usage": .pink
-        case "stay-awake": .orange
-        case "hidden-bar": .blue
-        case "screenshots": .teal
-        case "app-cleaner": .red
-        case "phone": .green
-        default: .gray
-        }
+        FrogFeatureTint.tint(for: id)
     }
 }

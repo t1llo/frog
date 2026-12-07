@@ -267,16 +267,15 @@ struct StayAwakePage: View {
     var body: some View {
         let value = settings.value
         FrogPage {
-            FrogPageHeader("Stay awake", subtitle: "Keep your Mac from sleeping, for a while or until you stop it.")
-            FrogSection { StayAwakeStatusCard(feature: feature, model: model) }
-            if model.resumed {
-                FrogRowNote("Resumed after Frog quit unexpectedly.")
-                    .padding(.horizontal, FrogStyle.rowInset)
-            }
-            if let notice = model.notice {
-                FrogRowNote(notice, tone: FrogStyle.warning).padding(.horizontal, FrogStyle.rowInset)
-            }
+            FrogPageHeader("Stay awake", subtitle: "Keep your Mac from sleeping for a set duration or until stopped")
             FrogSection("Session") {
+                StayAwakeStatusCard(feature: feature, model: model)
+                if model.resumed {
+                    FrogRowNote("Resumed after Frog quit unexpectedly.")
+                }
+                if let notice = model.notice {
+                    FrogRowNote(notice, tone: FrogStyle.warning)
+                }
                 // Duration sets up the next session as well as the running one, so it stays fully available.
                 FrogRow("Duration", caption: model.isEnabled ? "A new length counts from now." : nil) {
                     StayAwakeDurationPicker(feature: feature, settings: value)
@@ -292,6 +291,13 @@ struct StayAwakePage: View {
                 StayAwakeScreenRow(feature: feature, model: model, settings: value)
                 // Keeping awake with the lid closed is a way of keeping awake too, so it sits with the session.
                 StayAwakeLidRows(feature: feature, model: model, on: value.lidClosed)
+                if let input {
+                    FrogRow("Shortcut", caption: feature.shortcutProblem ?? "Turn Stay awake on or off") {
+                        ShortcutRecorder(Binding(get: { settings.value.shortcut },
+                                                 set: { combo in feature.update { $0.shortcut = combo } }),
+                                         for: StayAwakeFeature.toggleAction, input: input)
+                    }
+                }
             }
             FrogSection("Menu bar") {
                 FrogRow("Show in the menu bar", caption: "A cup that shows the session and opens its controls.") {
@@ -312,15 +318,6 @@ struct StayAwakePage: View {
                         }
                     }
                     .padding(.vertical, FrogStyle.space8)
-                }
-            }
-            if let input {
-                FrogSection("Shortcut") {
-                    FrogRow("Turn Stay awake on or off", caption: feature.shortcutProblem) {
-                        ShortcutRecorder(Binding(get: { settings.value.shortcut },
-                                                 set: { combo in feature.update { $0.shortcut = combo } }),
-                                         for: StayAwakeFeature.toggleAction, input: input)
-                    }
                 }
             }
         }
@@ -413,10 +410,12 @@ struct StayAwakePopup: View {
                     }
                 }
                 .padding(.horizontal, FrogStyle.cardPadding).frame(height: 40)
-                VStack(alignment: .leading, spacing: FrogStyle.panelCardGap) {
+                VStack(alignment: .leading, spacing: FrogStyle.space4) {
                     StayAwakeStatusCard(feature: feature, model: model, compact: true)
-                        .padding(.horizontal, FrogStyle.rowInset)
-                        .frogCardSurface()
+                        .padding(.horizontal, FrogStyle.rowPadding)
+                        .background(FrogStyle.inset, in: RoundedRectangle(cornerRadius: FrogStyle.controlRadius, style: .continuous))
+                        .padding(.horizontal, FrogStyle.listInset)
+                        .padding(.top, FrogStyle.listInset)
                     VStack(alignment: .leading, spacing: 0) {
                         FrogRow("Duration") { StayAwakeDurationPicker(feature: feature, settings: value, compact: true) }
                         if value.duration == .custom {
@@ -434,8 +433,9 @@ struct StayAwakePopup: View {
                         }
                     }
                     .padding(.horizontal, FrogStyle.rowInset)
-                    .frogCardSurface()
+                    .padding(.bottom, FrogStyle.space4)
                 }
+                .frogCardSurface()
                 .padding(.bottom, FrogStyle.space8)
             }
             .padding([.horizontal, .top], FrogStyle.panelCardInset)

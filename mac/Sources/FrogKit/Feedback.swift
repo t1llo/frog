@@ -1,3 +1,4 @@
+public import FrogCore
 public import SwiftUI
 
 /// A feature's colour: the same in light and dark, so a feature is recognised by it everywhere.
@@ -20,6 +21,34 @@ public enum FrogTint: String, CaseIterable, Sendable {
     }
 
     public var color: Color { Color(rgb) }
+}
+
+/// Canonical feature-to-tint mapping shared by Settings sidebar, General, status menus, Models and the command bar.
+public enum FrogFeatureTint {
+    public static func optionalTint(for id: FeatureID) -> FrogTint? {
+        switch id.rawValue {
+        case "writing": .green
+        case "explain": .teal
+        case "dictation": .red
+        case "command-bar": .indigo
+        case "shortcuts": .blue
+        case "clipboard": .orange
+        case "window-switcher": .indigo
+        case "windows": .purple
+        case "system-monitor": .teal
+        case "llm-usage": .pink
+        case "stay-awake": .orange
+        case "hidden-bar": .blue
+        case "screenshots": .teal
+        case "app-cleaner": .red
+        case "phone": .green
+        default: nil
+        }
+    }
+
+    public static func tint(for id: FeatureID) -> FrogTint {
+        optionalTint(for: id) ?? .gray
+    }
 }
 
 /// A feature's icon, as System Settings draws them: a white SF Symbol on a rounded square filled with its tint.

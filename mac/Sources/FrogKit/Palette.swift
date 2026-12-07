@@ -108,8 +108,11 @@ public struct Palette: Hashable, Sendable {
     // MARK: Derived colours
 
     /// The accent as text or a small glyph on a surface: the accent where it reads, otherwise eased toward white in
-    /// dark (toward black in light) until it reaches 4.5:1 on the surface.
-    public var accentText: RGB { Self.readable(accent, on: surface) }
+    /// dark (toward black in light) until it reaches 4.5:1 on light surfaces or 6.2:1 on dark surfaces so tinted
+    /// badges (`accentSoft` over dark cards) stay above 4.5:1.
+    public var accentText: RGB {
+        surface.luminance <= 0.4 ? Self.readable(accent, on: surface, target: 6.2) : Self.readable(accent, on: surface)
+    }
 
     /// `color` eased toward black or white, a tenth at a time, until it reaches 4.5:1 on `background` (or has moved
     /// 80 % of the way).
@@ -212,7 +215,7 @@ public struct Palette: Hashable, Sendable {
         case .solarized: (ColorPair(0x859900, 0x859900), ColorPair(0xB58900, 0xB58900), ColorPair(0xDC322F, 0xDC322F))
         case .everforest: (ColorPair(0x6F8A00, 0xA7C080), ColorPair(0xC98F00, 0xDBBC7F), ColorPair(0xE0473F, 0xE67E80))
         case .graphite: (ColorPair(0x3E8E5A, 0x7FC796), ColorPair(0xB7791F, 0xDDB46A), ColorPair(0xC4453F, 0xE87C7C))
-        case .minimal: (ColorPair(0x2B8A57, 0x4CB782), ColorPair(0xB7791F, 0xF2C94C), ColorPair(0xD0443C, 0xEB5757))
+        case .minimal: (ColorPair(0x2B8A57, 0x4CB782), ColorPair(0xB7791F, 0xF2C94C), ColorPair(0xD0443C, 0xFF7A7A))
         case .wool: (ColorPair(0x14661E, 0x46BD3F), ColorPair(0x995C00, 0xCE9923), ColorPair(0xC6242C, 0xFF7368))
         // Pewter is grey through and through, so status keeps Graphite's tones to stay readable.
         case .pewter: (ColorPair(0x3E8E5A, 0x7FC796), ColorPair(0xB7791F, 0xDDB46A), ColorPair(0xC4453F, 0xE87C7C))

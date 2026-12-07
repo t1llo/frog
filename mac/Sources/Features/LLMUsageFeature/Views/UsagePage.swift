@@ -86,7 +86,8 @@ private struct UsageLimitsSection: View {
                 } else {
                     UsageWindowGrid(windows: windows, now: now).padding(.vertical, 10)
                 }
-                if !normal, !windows.isEmpty, status != LLMUsageModel.notReading {
+                let redundantUpdated = model.planUpdatedAt(provider: provider) != nil && status.hasPrefix("Updated ")
+                if !normal, !windows.isEmpty, status != LLMUsageModel.notReading, !redundantUpdated {
                     FrogRowNote(status).textSelection(.enabled)
                 }
                 if provider == Provider.claude.rawValue, model.needsClaudeSignIn {

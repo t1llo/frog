@@ -24,9 +24,10 @@ struct AppearancePage: View {
 
     var body: some View {
         FrogPage {
-            FrogPageHeader("Appearance", subtitle: "Theme, colours and glass") {
-                Button("Reset") { appearance.apply(Appearance()) }
-                    .frogDisabled(settings == Appearance() ? "Already using default appearance" : nil)
+            FrogPageHeader("Appearance", subtitle: "Theme, colors and glass") {
+                if settings != Appearance() {
+                    Button("Reset") { appearance.apply(Appearance()) }
+                }
             }
             FrogSection("Style") {
                 schemeAndSurface
@@ -42,11 +43,11 @@ struct AppearancePage: View {
                 .padding(.vertical, FrogStyle.space10)
             }
             FrogSection("Accent") {
-                FrogRow("Theme accent", caption: "Each theme's own colour for switches, selection and the main action") {
+                FrogRow("Theme accent", caption: "Each theme's own color for switches, selection and the main action") {
                     Toggle("Theme accent", isOn: binding(\.useThemeAccent))
                 }
                 if !settings.useThemeAccent {
-                    FrogRow("Colour") {
+                    FrogRow("Color") {
                         AccentSwatches(selected: settings.accentHex) { hex in appearance.update { $0.accentHex = hex } }
                     }
                 }

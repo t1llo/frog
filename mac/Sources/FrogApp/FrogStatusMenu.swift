@@ -34,6 +34,7 @@ struct FrogStatusMenu: View {
     struct PhoneRowState {
         let caption: String
         let detail: String?
+        let paired: Bool
         let connected: Bool
         let help: String
         let open: () -> Void
@@ -188,7 +189,7 @@ struct FrogStatusMenu: View {
                     tint: FeatureTints.tint(for: PhoneFeature.info.id),
                     caption: phone.caption,
                     captionDetail: phone.detail,
-                    dot: phone.connected ? FrogStyle.good : nil,
+                    statusTone: phone.paired ? (phone.connected ? .good : .off) : nil,
                     opensPage: true
                 ) {
                     close()
@@ -254,7 +255,7 @@ struct FrogStatusMenu: View {
             }
             .keyboardShortcut(",")
             .fixedSize()
-            FrogFooterHint("Quit", keys: "") {
+            FrogFooterHint("Quit", keys: "\u{2318}Q") {
                 quit()
             }
             .keyboardShortcut("q")
@@ -306,9 +307,14 @@ struct LiveFrogStatusMenu: View {
             }
         }
         if let monitor = host.running[SystemMonitorFeature.info.id] as? SystemMonitorFeature,
-           monitor.menuTabContent() != nil {
+           monitor.menuTabStatus() != nil {
             content.systemTab = .init(
-                content: { monitor.menuTabContent() ?? AnyView(EmptyView()) },
+                content: {
+                    monitor.menuTabContent(
+                        openPage: { openSettings(.feature(SystemMonitorFeature.info.id)) },
+                        close: close
+                    ) ?? AnyView(EmptyView())
+                },
                 status: { monitor.menuTabStatus() ?? AnyView(FrogFooterStatus("Measuring…", tone: .off)) }
             )
         }
@@ -338,6 +344,7 @@ struct LiveFrogStatusMenu: View {
         return .init(
             caption: singleName ?? state,
             detail: singleName == nil ? nil : state,
+            paired: !controller.phones.isEmpty,
             connected: connected,
             help: controller.statusText,
             open: open
@@ -353,7 +360,7 @@ struct FrogMenuActionRow: View {
     var caption: String? = nil
     var captionDetail: String? = nil
     var shortcut: KeyCombo? = nil
-    var dot: Color? = nil
+    var statusTone: FrogStatusLabel.Tone? = nil
     var opensPage = false
     let action: () -> Void
 
@@ -365,7 +372,7 @@ struct FrogMenuActionRow: View {
                     Text(title).font(FrogType.row).foregroundStyle(FrogStyle.ink).lineLimit(1)
                     if let caption {
                         HStack(spacing: FrogStyle.space4) {
-                            if let dot { Circle().fill(dot).frame(width: 6, height: 6) }
+                            if let statusTone { FrogStatusDot(tone: statusTone, size: 6) }
                             Text(caption).lineLimit(1).truncationMode(.middle)
                             if let captionDetail {
                                 Text("· \(captionDetail)").lineLimit(1).fixedSize()
@@ -378,8 +385,8 @@ struct FrogMenuActionRow: View {
                 }
                 .layoutPriority(1)
                 Spacer(minLength: FrogStyle.space8)
-                if caption == nil, let dot {
-                    Circle().fill(dot).frame(width: 6, height: 6)
+                if caption == nil, let statusTone {
+                    FrogStatusDot(tone: statusTone, size: 6)
                 }
                 if let shortcut {
                     KeyCaps(shortcut)

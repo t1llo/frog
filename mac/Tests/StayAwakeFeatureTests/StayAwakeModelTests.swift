@@ -152,7 +152,7 @@ import Testing
         let harness = Harness()
         defer { harness.cleanup() }
         let model = harness.model()
-        #expect(model.caption(at: harness.clock.now) == "Your Mac sleeps when idle. Turn this on to keep it awake.")
+        #expect(model.caption(at: harness.clock.now) == "Turn on to keep this Mac awake.")
         model.turnOn(.minutes(90))
         #expect(model.caption(at: harness.clock.now).hasSuffix("left. The screen stays on."))
         #expect(model.description(at: harness.clock.now).hasSuffix(" · 1h 30m left"))

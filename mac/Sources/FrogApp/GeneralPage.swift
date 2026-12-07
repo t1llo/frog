@@ -14,12 +14,12 @@ struct GeneralPage: View {
         let updates = UpdateService.shared
         FrogPage {
             FrogPageHeader("General", subtitle: "Frog and its features")
-            FrogSection {
+            FrogSection("About") {
                 HStack(spacing: FrogStyle.space12) {
                     FrogMark(size: 40)
                     VStack(alignment: .leading, spacing: FrogStyle.space2) {
                         Text("Frog").font(FrogType.title).foregroundStyle(FrogStyle.ink).lineLimit(1)
-                        Text("Version \(Self.version)").font(FrogType.small).foregroundStyle(FrogStyle.muted).lineLimit(1)
+                        Text(Self.versionDisplay).font(FrogType.small).foregroundStyle(FrogStyle.muted).lineLimit(1)
                     }
                     Spacer(minLength: FrogStyle.space8)
                     if let version = updates.readyVersion {
@@ -50,14 +50,14 @@ struct GeneralPage: View {
                             .buttonStyle(.frog(.primary))
                     }
                 }
-                FrogRow("Check automatically", caption: "Check for new Frog releases in the background.") {
+                FrogRow("Check automatically", caption: updates.isStarted ? "Check for new Frog releases in the background." : "Available in the signed Frog app.") {
                     Toggle("Check automatically", isOn: Binding(
                         get: { updates.automaticChecks },
                         set: { updates.setAutomaticChecks($0) }
                     ))
                     .disabled(!updates.isStarted)
                 }
-                FrogRow("Download updates automatically", caption: "Prepare updates in the background and install on quit.") {
+                FrogRow("Download updates automatically", caption: !updates.isStarted ? "Available in the signed Frog app." : !updates.automaticChecks ? "Enable automatic checks first." : "Prepare updates in the background and install on quit.") {
                     Toggle("Download updates automatically", isOn: Binding(
                         get: { updates.automaticDownloads },
                         set: { updates.setAutomaticDownloads($0) }
@@ -94,6 +94,17 @@ struct GeneralPage: View {
         let short = info?["CFBundleShortVersionString"] as? String ?? "Development build"
         let build = info?["CFBundleVersion"] as? String
         return build.map { "\(short) (\($0))" } ?? short
+    }
+
+    static var versionDisplay: String {
+        let info = Bundle.main.infoDictionary
+        guard let short = info?["CFBundleShortVersionString"] as? String, !short.isEmpty else {
+            return "Development build"
+        }
+        if let build = info?["CFBundleVersion"] as? String, !build.isEmpty {
+            return "Version \(short) (\(build))"
+        }
+        return "Version \(short)"
     }
 }
 

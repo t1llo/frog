@@ -91,8 +91,13 @@ struct CommandBarView: View {
     }
 
     private var footer: some View {
-        PanelFooter(symbol: "magnifyingglass", name: "Command bar", primaryTitle: model.primaryTitle,
-                    showsActions: !model.selectedActions.isEmpty, closeTitle: "Close")
+        PanelFooter(symbol: "magnifyingglass", name: "Command bar", detail: resultCountDetail,
+                    primaryTitle: model.primaryTitle, showsActions: !model.selectedActions.isEmpty, closeTitle: "Close")
+    }
+
+    private var resultCountDetail: String? {
+        guard !model.results.isEmpty else { return nil }
+        return model.results.count == 1 ? "1 item" : "\(model.results.count.formatted()) items"
     }
 }
 

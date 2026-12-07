@@ -310,7 +310,10 @@ struct UsageActivityTotal: View {
     var page = false
     var body: some View {
         let settings = model.preferences
-        UsageLegend(title: settings.metric == TokenMetric.cost.rawValue ? "API estimate" : "\(settings.metric) tokens", spacing: 5) {
+        let title = page
+            ? "Last \(usageRangeTitle(settings.range))"
+            : (settings.metric == TokenMetric.cost.rawValue ? "API estimate" : "\(settings.metric) tokens")
+        UsageLegend(title: title, spacing: 5) {
             Text(model.loaded ? chart.total : "…").font(UsageFont.legendValue(page: page)).monospacedDigit()
         }.help(help(settings.provider))
     }

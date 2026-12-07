@@ -74,7 +74,7 @@ public struct FrogFooterHint: View {
     private var label: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: FrogStyle.space6) {
-                Text(title).font(FrogType.label).foregroundStyle(FrogStyle.ink).lineLimit(1)
+                Text(title).font(FrogType.caption.weight(.medium)).foregroundStyle(FrogStyle.ink.opacity(0.86)).lineLimit(1)
                 if !keys.isEmpty { KeyCaps(keys) }
             }
             .padding(.horizontal, FrogStyle.space6).fixedSize()
