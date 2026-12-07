@@ -32,6 +32,7 @@ import xyz.beffa.frog.companion.keyboard.KeyboardHeight
 import xyz.beffa.frog.companion.keyboard.KeyboardLift
 import xyz.beffa.frog.companion.keyboard.KeyboardPrefs
 import xyz.beffa.frog.companion.keyboard.KeyboardThemeStyle
+import xyz.beffa.frog.companion.keyboard.SkinTone
 import xyz.beffa.frog.companion.keyboard.SuggestionLanguage
 
 /** Whether Frog Keyboard is turned on in Android's keyboard list, and whether it is the one in use. */
@@ -125,6 +126,7 @@ fun KeyboardSection(state: KeyboardState, onNext: () -> Unit) {
     var numberRow by remember { mutableStateOf(prefs.numberRow) }
     var vibrate by remember { mutableStateOf(prefs.vibrate) }
     var sound by remember { mutableStateOf(prefs.sound) }
+    var skinTone by remember { mutableStateOf(prefs.emojiSkinTone) }
     var keyLayout by remember { mutableStateOf(prefs.keyLayout) }
     var suggestionLanguages by remember { mutableStateOf(prefs.suggestionLanguages) }
     var themeStyle by remember { mutableStateOf(prefs.themeStyle) }
@@ -251,10 +253,23 @@ fun KeyboardSection(state: KeyboardState, onNext: () -> Unit) {
         row { FrogSwitchRow("Capitalize sentences", autoCapitalize, { autoCapitalize = !autoCapitalize; prefs.autoCapitalize = autoCapitalize }) }
         row { FrogSwitchRow("Double space for a period", doubleSpace, { doubleSpace = !doubleSpace; prefs.doubleSpacePeriod = doubleSpace }) }
         row { FrogSwitchRow("Number row", numberRow, { numberRow = !numberRow; prefs.numberRow = numberRow }) }
+        row {
+            FrogRow(
+                "Emoji skin tone",
+                caption = "${SkinTone.sample(skinTone)}  ${SKIN_TONE_LABELS[skinTone]}. Hold an emoji to pick one just for it.",
+            ) {
+                FrogButton("Next", {
+                    skinTone = (skinTone + 1) % (SkinTone.COUNT + 1)
+                    prefs.emojiSkinTone = skinTone
+                }, size = FrogButtonSize.Compact)
+            }
+        }
         row { FrogSwitchRow("Vibrate on keypress", vibrate, { vibrate = !vibrate; prefs.vibrate = vibrate }) }
         row { FrogSwitchRow("Sound on keypress", sound, { sound = !sound; prefs.sound = sound }) }
     }
 }
+
+private val SKIN_TONE_LABELS = listOf("Default", "Light", "Medium-light", "Medium", "Medium-dark", "Dark")
 
 // Previews (placeholder data only) ----------------------------------------------------------------
 
