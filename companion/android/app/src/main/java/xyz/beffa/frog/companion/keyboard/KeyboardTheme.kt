@@ -34,7 +34,8 @@ enum class KeyboardHeight(val id: String, val label: String, val rowDp: Float) {
 }
 
 enum class KeyboardLift(val id: String, val label: String, val extraBottomDp: Float) {
-    LOW("low", "Low", 0f),
+    // Low sits 4 dp closer to the navigation bar and skips the OEM 48 dp floor (see the service).
+    LOW("low", "Low", -4f),
     NORMAL("normal", "Normal", 0f),
     RAISED("raised", "Raised", 16f);
 
@@ -52,6 +53,8 @@ class KeyboardTheme(
     val style: KeyboardThemeStyle = KeyboardThemeStyle.DYNAMIC,
     val heightPreset: KeyboardHeight = KeyboardHeight.NORMAL,
     val bottomLift: KeyboardLift = KeyboardLift.NORMAL,
+    /** Resize mode's factor on the key rows' height ([KeyboardResize]). */
+    val heightScale: Float = 1f,
 ) {
     val dark = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
     val density = context.resources.displayMetrics.density
@@ -126,7 +129,7 @@ class KeyboardTheme(
     // Width-scaled Gboard geometry: matches Gboard's exact physical proportions on both 360dp (CPH2791/OnePlus)
     // and 411dp (Pixel) screens (~154px row pitch, ~123px key face, ~31px row gap at 1080px width).
     val widthScale = (context.resources.configuration.screenWidthDp.coerceIn(320, 440) / 411f)
-    val rowHeight = dp(heightPreset.rowDp * widthScale)
+    val rowHeight = dp(heightPreset.rowDp * widthScale) * KeyboardResize.clamp(heightScale)
     val stripHeight = dp(46.8f * widthScale)
     val extraBottomPx = dp(bottomLift.extraBottomDp).toInt()
     val sidePadding = dp(2f * widthScale)

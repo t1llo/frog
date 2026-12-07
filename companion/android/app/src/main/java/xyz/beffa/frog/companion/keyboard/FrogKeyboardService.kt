@@ -28,11 +28,14 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.beffa.frog.companion.CompanionApp
+import xyz.beffa.frog.companion.clipboard.ContentReader
+import xyz.beffa.frog.companion.clipboard.OutgoingItem
 import xyz.beffa.frog.companion.data.Direction
 import xyz.beffa.frog.companion.data.HistoryItem
 import xyz.beffa.frog.companion.protocol.ClipKind
 import xyz.beffa.frog.companion.service.CompanionStatus
 import xyz.beffa.frog.companion.service.Link
+import xyz.beffa.frog.companion.service.SendResult
 import xyz.beffa.frog.companion.ui.MainActivity
 import java.util.Locale
 
@@ -48,10 +51,17 @@ class FrogKeyboardService :
     EmojiPanel.Listener,
     EmojiSearchBar.Listener,
     ClipPanel.Listener,
-    QuickPanel.Listener {
+    QuickPanel.Listener,
+    FeaturesMenu.Listener,
+    TextEditPanel.Listener,
+    ResizePanel.Listener,
+    OneHandedFrame.Rail.Listener,
+    LanguagePopup.Listener {
 
     private lateinit var theme: KeyboardTheme
     private lateinit var prefs: KeyboardPrefs
+    private lateinit var toolbarPrefs: ToolbarPrefs
+    private var toolbarConfig = ToolbarConfig.DEFAULT
     private lateinit var learned: LearnedWords
     private lateinit var localClips: LocalClipStore
     private lateinit var sync: ClipSync
@@ -75,6 +85,13 @@ class FrogKeyboardService :
     private var quickPanel: QuickPanel? = null
     private var emoji: EmojiPanel? = null
     private var autofill: AutofillRow? = null
+    private var autofillCount = 0
+    private var featuresMenu: FeaturesMenu? = null
+    private var textEditPanel: TextEditPanel? = null
+    private var resizePanel: ResizePanel? = null
+    private var oneHandedFrame: OneHandedFrame? = null
+    private var languagePopup: LanguagePopup? = null
+    private val textEditState = TextEditState()
 
     private var emojiSearchActive = false
     private val emojiQuery = StringBuilder()
@@ -110,13 +127,19 @@ class FrogKeyboardService :
     // Clip state -----------------------------------------------------------------------------------
     private var status = CompanionStatus(false, null, Link.OFFLINE)
     private var history: List<HistoryItem> = emptyList()
-    /** The newest clip from either side, offered in the strip until tapped or until typing starts. */
+    /**
+     * The newest clip from either side, offered in the strip until tapped, until typing starts or
+     * until it goes stale. After a tap it turns into Gboard's "Undo" chip for the paste ([undo]).
+     */
     private var recent: Recent? = null
-    private data class Recent(val text: String, val caption: String, val at: Long)
+    private data class Recent(val text: String, val caption: String, val at: Long, val fromMac: Boolean = false, val undo: Boolean = false)
+    private val chipExpiry = Runnable { refreshStrip() }
 
     override fun onCreate() {
         super.onCreate()
         prefs = KeyboardPrefs(this)
+        toolbarPrefs = ToolbarPrefs(this)
+        toolbarConfig = toolbarPrefs.toolbar
         theme = buildTheme()
         learned = LearnedWords.decode(prefs.learnedWords)
         localClips = LocalClipStore(this)
@@ -135,15 +158,19 @@ class FrogKeyboardService :
             combine(controller.status, controller.history.items) { s, h -> s to h }.collect { (s, h) ->
                 val age = h.firstOrNull()?.let { System.currentTimeMillis() - it.timeMillis } ?: Long.MAX_VALUE
                 val newestReceived = h.firstOrNull()?.takeIf {
-                    it.direction == Direction.RECEIVED && it.id != history.firstOrNull()?.id && age in 0 until CHIP_MS
+                    it.direction == Direction.RECEIVED && it.id != history.firstOrNull()?.id && age in 0 until MAC_CHIP_MS
                 }
                 status = s
                 history = h
                 if (newestReceived != null && newestReceived.kind == ClipKind.TEXT && !newestReceived.text.isNullOrEmpty()) {
-                    recent = Recent(newestReceived.text, "Mac", SystemClock.elapsedRealtime() - age)
+                    recent = Recent(newestReceived.text, "Mac", SystemClock.elapsedRealtime() - age, fromMac = true)
                 }
                 refreshStrip()
-                if (strip?.activePanel == Strip.ActivePanel.CLIPBOARD) refreshClipPanel()
+                when (strip?.activePanel) {
+                    Strip.ActivePanel.CLIPBOARD -> refreshClipPanel()
+                    Strip.ActivePanel.MAC -> quickPanel?.showMac(macState())
+                    else -> Unit
+                }
             }
         }
     }
@@ -157,13 +184,13 @@ class FrogKeyboardService :
     }
 
     private fun buildTheme(): KeyboardTheme =
-        KeyboardTheme(this, prefs.themeStyle, prefs.heightPreset, prefs.bottomLift).apply {
+        KeyboardTheme(this, prefs.themeStyle, prefs.heightPreset, prefs.bottomLift, toolbarPrefs.heightScale).apply {
             vibrateEnabled = prefs.vibrate
         }
 
     private fun appearanceKey(config: Configuration = resources.configuration): String {
         val night = config.uiMode and Configuration.UI_MODE_NIGHT_MASK
-        return "$night|${prefs.themeStyle.id}|${prefs.heightPreset.id}|${prefs.bottomLift.id}"
+        return "$night|${prefs.themeStyle.id}|${prefs.heightPreset.id}|${prefs.bottomLift.id}|${toolbarPrefs.heightScale}"
     }
 
     override fun onCreateInputView(): View {
@@ -175,8 +202,12 @@ class FrogKeyboardService :
         val clips = ClipPanel(this, theme, this).apply { visibility = View.GONE }
         val quick = QuickPanel(this, theme, this).apply { visibility = View.GONE }
         val emojiPanel = EmojiPanel(this, theme, this).apply { visibility = View.GONE }
+        val menu = FeaturesMenu(this, theme, this).apply { visibility = View.GONE }
+        val textEdit = TextEditPanel(this, theme, this).apply { visibility = View.GONE }
+        val resize = ResizePanel(this, theme, this).apply { visibility = View.GONE }
         val autofillRow = AutofillRow(this, theme)
         val overlay = KeyOverlay(this, theme)
+        val popup = LanguagePopup(this, theme, this)
         keyboard.overlay = overlay
         keys = keyboard
         strip = stripView
@@ -185,12 +216,20 @@ class FrogKeyboardService :
         quickPanel = quick
         emoji = emojiPanel
         autofill = autofillRow
+        featuresMenu = menu
+        textEditPanel = textEdit
+        resizePanel = resize
+        languagePopup = popup
+        autofillCount = 0
 
         val body = FrameLayout(this).apply {
             addView(keyboard, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(clips, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(quick, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(emojiPanel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(menu, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(textEdit, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(resize, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         // Password-manager chips sit over the center of the strip between left grid and right clipboard pill.
         val stripBox = FrameLayout(this).apply {
@@ -210,10 +249,14 @@ class FrogKeyboardService :
             addView(searchBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
+        // One-handed mode narrows the whole column (bar, keys, panels) and adds Gboard's control rail.
+        val frame = OneHandedFrame(this, theme, column, this).apply { side = toolbarPrefs.oneHanded }
+        oneHandedFrame = frame
         return FrameLayout(this).apply {
             setBackgroundColor(theme.background)
-            addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(frame, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            addView(popup, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             fun applyBottomInset(insets: android.view.WindowInsets) {
                 val systemNav = if (Build.VERSION.SDK_INT >= 30) {
                     maxOf(
@@ -226,8 +269,9 @@ class FrogKeyboardService :
                 }
                 // OEM ROMs (e.g. OxygenOS/ColorOS Android 17) place the IME collapse chevron & keyboard
                 // switcher in a ~48dp bar even when navigationBars inset only reports 16dp.
-                val imeNavMin = if (systemNav > 0) theme.dp(48f).toInt() else 0
-                val bottom = maxOf(systemNav, imeNavMin) + theme.extraBottomPx
+                // "Low" bottom spacing trusts the reported inset (no floor) and sits a little lower.
+                val imeNavMin = if (systemNav > 0 && theme.bottomLift != KeyboardLift.LOW) theme.dp(48f).toInt() else 0
+                val bottom = (maxOf(systemNav, imeNavMin) + theme.extraBottomPx).coerceAtLeast(0)
                 if (paddingBottom != bottom) setPadding(0, 0, 0, bottom)
             }
             setOnApplyWindowInsetsListener { _, insets ->
@@ -282,6 +326,10 @@ class FrogKeyboardService :
                     Strip.ActivePanel.LANGUAGE -> openQuickPanel(QuickPanel.Mode.LANGUAGE, animate = false)
                     Strip.ActivePanel.APPEARANCE -> openQuickPanel(QuickPanel.Mode.APPEARANCE, animate = false)
                     Strip.ActivePanel.EMOJI -> openEmoji(animate = false)
+                    Strip.ActivePanel.MENU -> openMenu(animate = false)
+                    Strip.ActivePanel.TEXT_EDIT -> openTextEdit(animate = false)
+                    Strip.ActivePanel.RESIZE -> openResize(animate = false)
+                    Strip.ActivePanel.MAC -> openQuickPanel(QuickPanel.Mode.MAC, animate = false)
                     Strip.ActivePanel.NONE -> Unit
                 }
             }
@@ -351,6 +399,8 @@ class FrogKeyboardService :
             else -> EnterLook.NEWLINE
         }
         applyKeyboardConfig(layoutName = "letters", enterLook = enterLook, shift = ShiftState.OFF)
+        languagePopup?.dismiss()
+        textEditState.reset()
         closePanel(animate = false)
         updateAutoShift()
         applySystemBarsAppearance()
@@ -380,6 +430,7 @@ class FrogKeyboardService :
 
     override fun onFinishInputView(finishingInput: Boolean) {
         keys?.cancelAll()
+        languagePopup?.dismiss()
         showAutofill(emptyList())
         composing.clear()
         lastCommittedWord = null
@@ -710,8 +761,8 @@ class FrogKeyboardService :
         autoSpace = false
         lastCommittedWord = null
         if (composing.isNotEmpty()) finishWord(autocorrect = true, separator = "")
-        val newline = keys?.enterLook == EnterLook.NEWLINE
-        if (newline || enterAction == EditorInfo.IME_ACTION_NONE || enterAction == EditorInfo.IME_ACTION_UNSPECIFIED) {
+        // Only "no action" types a newline; Previous, Next, Go… are performed (Previous used to type "\n").
+        if (EditorActions.entersNewline(enterAction)) {
             sendKeyChar('\n')
         } else {
             ic.performEditorAction(enterAction)
@@ -776,14 +827,20 @@ class FrogKeyboardService :
 
     private fun cyclePrimaryLanguage() {
         if (suggestionLanguages.size <= 1) {
-            openQuickPanel(QuickPanel.Mode.LANGUAGE)
+            // Gboard's globe with a single language moves on to the next keyboard.
+            if (!switchToNextInputMethod(false)) FrogKeyboard.showPicker(this)
             return
         }
+        applyLanguages(suggestionLanguages.drop(1) + suggestionLanguages.first())
+    }
+
+    /** Makes [ordered] the active languages (first = primary) and refreshes keys and speller. */
+    private fun applyLanguages(ordered: List<SuggestionLanguage>) {
         if (composing.isNotEmpty()) {
             currentInputConnection?.finishComposingText()
             composing.clear()
         }
-        val rotated = suggestionLanguages.drop(1) + suggestionLanguages.first()
+        val rotated = ordered
         suggestionLanguages = rotated
         prefs.suggestionLanguages = rotated
         syncSpeller(primaryLanguage.locale)
@@ -836,7 +893,12 @@ class FrogKeyboardService :
         repeat(kotlin.math.abs(delta)) { sendDownUpKeyEvents(code) }
     }
 
-    override fun onSpaceLongPress() = openQuickPanel(QuickPanel.Mode.LANGUAGE)
+    /** Long-press on space or the globe: Gboard's language switcher card. */
+    override fun onSpaceLongPress() {
+        if (emojiSearchActive) return
+        if (prefs.vibrate) keys?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        languagePopup?.show(suggestionLanguages, primaryLanguage)
+    }
 
     private fun updateAutoShift() {
         val k = keys ?: return
@@ -922,8 +984,7 @@ class FrogKeyboardService :
 
     private fun refreshStrip() {
         val s = strip ?: return
-        val r = recent?.takeIf { SystemClock.elapsedRealtime() - it.at < CHIP_MS && field != FieldKind.PASSWORD }
-        s.chip = r?.let { Strip.Chip(it.text, it.caption) }
+        val r = refreshToolbar(s)
 
         val typed = composing.toString()
         val langIds = suggestionLanguages.map { it.id }
@@ -960,17 +1021,49 @@ class FrogKeyboardService :
             s.suggestions = emptyList()
             s.autoIndex = -1
         }
+    }
 
-        s.linkTone = when {
-            !status.paired || !prefs.sendCopies -> Strip.Tone.OFF
-            status.link == Link.WIFI || status.link == Link.BLUETOOTH -> Strip.Tone.GOOD
-            else -> Strip.Tone.OFF
+    /**
+     * The bar's own state: pinned tools for this field, the Mac button's tone and the recent-clip
+     * chip. Returns the clip still on offer (null when none), which hides next-word predictions.
+     */
+    private fun refreshToolbar(s: Strip): Recent? {
+        s.tools = toolbarConfig.visibleIn(field)
+        s.linkTone = linkTone()
+        val r = recent?.takeIf { SystemClock.elapsedRealtime() - it.at < chipLifetime(it) }
+        if (r == null && recent != null) recent = null
+        s.chip = r?.let {
+            val kind = when {
+                it.undo -> Strip.ChipKind.UNDO
+                it.fromMac -> Strip.ChipKind.MAC
+                LINK.containsMatchIn(it.text.take(64)) -> Strip.ChipKind.LINK
+                else -> Strip.ChipKind.CLIP
+            }
+            Strip.Chip(it.text.take(CHIP_PREVIEW_CHARS), it.caption, kind, masked = field == FieldKind.PASSWORD && !it.undo)
         }
+        s.removeCallbacks(chipExpiry)
+        if (r != null) s.postDelayed(chipExpiry, (chipLifetime(r) - (SystemClock.elapsedRealtime() - r.at)).coerceAtLeast(50L))
+        return r
+    }
+
+    /** Gboard offers a fresh copy for about a minute; clips from the Mac wait a little longer. */
+    private fun chipLifetime(r: Recent) = when {
+        r.undo -> UNDO_CHIP_MS
+        r.fromMac -> MAC_CHIP_MS
+        else -> CHIP_MS
+    }
+
+    /** Green while the paired Mac is connected, amber while Frog is looking for it. */
+    private fun linkTone(): Strip.Tone = when {
+        !status.paired -> Strip.Tone.OFF
+        status.link == Link.WIFI || status.link == Link.BLUETOOTH -> Strip.Tone.GOOD
+        status.link == Link.SEARCHING -> Strip.Tone.WAITING
+        else -> Strip.Tone.OFF
     }
 
     private fun onLocalCopy(copy: ClipSync.Copy) {
         val text = copy.text
-        if (!text.isNullOrBlank()) {
+        if (!text.isNullOrBlank() && toolbarPrefs.clipboardHistory) {
             localClips.record(text)
             recent = Recent(text, if (copy.sent) "Sent" else "Copied", SystemClock.elapsedRealtime())
         } else {
@@ -980,30 +1073,244 @@ class FrogKeyboardService :
         if (strip?.activePanel == Strip.ActivePanel.CLIPBOARD) refreshClipPanel()
     }
 
+    private fun clipRetention() = ClipRetention(ClipRetention.GBOARD_MAX_AGE_MS, toolbarPrefs.clipsClearedAt)
+
     private fun refreshClipPanel(resetManage: Boolean = false) {
-        clipPanel?.show(localClips.history.mergedWith(history), status.macName, resetManage = resetManage)
+        val now = System.currentTimeMillis()
+        localClips.expire(now, ClipRetention.GBOARD_MAX_AGE_MS)
+        clipPanel?.show(
+            localClips.history.mergedWith(history, now, clipRetention()),
+            status.macName,
+            resetManage = resetManage,
+            enabled = toolbarPrefs.clipboardHistory,
+            showTip = !toolbarPrefs.clipTipDismissed,
+            paired = status.paired,
+        )
+        syncClipHeader()
+    }
+
+    private fun syncClipHeader() {
+        val s = strip ?: return
+        s.clipboardEnabled = toolbarPrefs.clipboardHistory
+        s.clipEditing = clipPanel?.editing == true
     }
 
     override fun onChip() {
         val r = recent ?: return
-        if (composing.isNotEmpty()) finishWord(autocorrect = false, separator = "")
-        currentInputConnection?.commitText(r.text, 1)
-        recent = null
+        val ic = currentInputConnection ?: return
+        if (r.undo) {
+            // Gboard's Undo chip: take the paste back if it is still right before the cursor.
+            val before = ic.getTextBeforeCursor(r.text.length, 0)?.toString()
+            if (before == r.text) ic.deleteSurroundingText(r.text.length, 0)
+            recent = null
+        } else {
+            if (composing.isNotEmpty()) finishWord(autocorrect = false, separator = "")
+            ic.commitText(r.text, 1)
+            recent = Recent(r.text, r.caption, SystemClock.elapsedRealtime(), undo = true)
+        }
         lastCommittedWord = null
+        updateAutoShift()
         refreshStrip()
     }
 
     override fun onSettings() = openApp(settings = true)
 
     override fun onBackFromPanel() {
+        if (strip?.activePanel == Strip.ActivePanel.CLIPBOARD && clipPanel?.editing == true) {
+            // Back leaves the clipboard's edit mode first, as Gboard's header does.
+            clipPanel?.setEditing(false)
+            syncClipHeader()
+            return
+        }
         closePanel(animate = true)
         updateAutoShift()
         refreshStrip()
     }
 
     override fun onMenuButton() {
-        // Idle 4-square menu opens Languages & Layout (distinct from the Palette button).
-        if (strip?.activePanel == Strip.ActivePanel.LANGUAGE) onBackFromPanel() else openQuickPanel(QuickPanel.Mode.LANGUAGE)
+        // Gboard's ⊞ opens the expanded features menu, also while typing.
+        if (strip?.activePanel == Strip.ActivePanel.MENU) onBackFromPanel() else openMenu()
+    }
+
+    override fun onTool(tool: ToolbarTool) = runTool(tool)
+
+    override fun onMenuTool(tool: ToolbarTool) = runTool(tool)
+
+    override fun onMacButton() {
+        if (strip?.activePanel == Strip.ActivePanel.MAC) onBackFromPanel() else openQuickPanel(QuickPanel.Mode.MAC)
+    }
+
+    override fun onToolbarChanged(config: ToolbarConfig) {
+        toolbarConfig = config
+        toolbarPrefs.toolbar = config
+        strip?.tools = config.visibleIn(field)
+    }
+
+    private fun runTool(tool: ToolbarTool) {
+        when (tool) {
+            ToolbarTool.ONE_HANDED -> {
+                setOneHanded(if (toolbarPrefs.oneHanded == OneHandedSide.OFF) toolbarPrefs.oneHandedLastSide else OneHandedSide.OFF)
+                if (strip?.activePanel == Strip.ActivePanel.MENU) onBackFromPanel()
+            }
+            ToolbarTool.TEXT_EDITING -> openTextEdit()
+            ToolbarTool.RESIZE -> openResize()
+            ToolbarTool.EMOJI -> openEmoji()
+            ToolbarTool.UNDO -> {
+                if (strip?.activePanel != Strip.ActivePanel.NONE) onBackFromPanel()
+                sendUndo()
+            }
+            ToolbarTool.LANGUAGES -> openQuickPanel(QuickPanel.Mode.LANGUAGE)
+            ToolbarTool.MAC -> openQuickPanel(QuickPanel.Mode.MAC)
+            ToolbarTool.CLIPBOARD -> openClipPanel()
+            ToolbarTool.SETTINGS -> openApp(settings = true)
+            ToolbarTool.THEME -> openQuickPanel(QuickPanel.Mode.APPEARANCE)
+        }
+    }
+
+    /** Undo through the editor's own history (Ctrl+Z), which EditText and web editors honour. */
+    private fun sendUndo() {
+        val ic = currentInputConnection ?: return
+        if (composing.isNotEmpty()) {
+            ic.finishComposingText()
+            composing.clear()
+        }
+        sendKey(ic, KeyEvent.KEYCODE_Z, KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON)
+        lastCommittedWord = null
+        correction = null
+        refreshStrip()
+    }
+
+    private fun sendKey(ic: InputConnection, code: Int, meta: Int) {
+        val now = SystemClock.uptimeMillis()
+        ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0, meta))
+        ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0, meta))
+    }
+
+    // One-handed mode -------------------------------------------------------------------------------
+
+    private fun setOneHanded(side: OneHandedSide) {
+        toolbarPrefs.oneHanded = side
+        toolbarPrefs.oneHandedLastSide = side
+        oneHandedFrame?.side = side
+    }
+
+    override fun onOneHandedExpand() = setOneHanded(OneHandedSide.OFF)
+
+    override fun onOneHandedSwitchSide() = setOneHanded(toolbarPrefs.oneHanded.other)
+
+    override fun onOneHandedResize() = openResize()
+
+    // Features menu, Text editing and Resize ----------------------------------------------------------
+
+    private fun finishComposingForPanel() {
+        if (composing.isNotEmpty()) {
+            currentInputConnection?.finishComposingText()
+            composing.clear()
+        }
+    }
+
+    private fun openMenu(animate: Boolean = true) {
+        val k = keys ?: return
+        val m = featuresMenu ?: return
+        hideSubPanels()
+        finishComposingForPanel()
+        val stripH = stripBoxRef?.height?.takeIf { it > 0 } ?: theme.stripHeight.toInt()
+        // Like Gboard, the menu takes the bar's row too: its top row is the bar in edit form.
+        stripBoxRef?.visibility = View.GONE
+        m.fixedHeight = k.height + stripH
+        m.config = toolbarConfig
+        m.field = field
+        m.linkTone = linkTone()
+        m.reset()
+        k.visibility = View.INVISIBLE
+        showPanelAnimated(m, animate)
+        strip?.activePanel = Strip.ActivePanel.MENU
+        syncAutofillVisibility()
+    }
+
+    private fun openTextEdit(animate: Boolean = true) {
+        val k = keys ?: return
+        val p = textEditPanel ?: return
+        hideSubPanels()
+        stripBoxRef?.visibility = View.VISIBLE
+        finishComposingForPanel()
+        textEditState.reset()
+        p.selecting = false
+        p.fixedHeight = k.height
+        k.visibility = View.INVISIBLE
+        showPanelAnimated(p, animate)
+        strip?.activePanel = Strip.ActivePanel.TEXT_EDIT
+        refreshStrip()
+        syncAutofillVisibility()
+    }
+
+    override fun onTextEdit(action: TextEditAction) {
+        val ic = currentInputConnection ?: return
+        finishComposingForPanel()
+        correction = null
+        doubleSpaceUndo = false
+        autoSpace = false
+        lastCommittedWord = null
+        when (val step = textEditState.apply(action, hasSelection = selEnd != selStart)) {
+            is TextEditState.Step.Key -> sendKey(ic, step.keyCode, step.meta)
+            is TextEditState.Step.Menu -> ic.performContextMenuAction(
+                when (step.action) {
+                    TextEditState.MenuAction.SELECT_ALL -> android.R.id.selectAll
+                    TextEditState.MenuAction.COPY -> android.R.id.copy
+                    TextEditState.MenuAction.PASTE -> android.R.id.paste
+                },
+            )
+            TextEditState.Step.Delete -> if (selEnd != selStart) {
+                ic.commitText("", 1)
+            } else if (!ic.deleteSurroundingTextInCodePoints(1, 0)) {
+                sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+            }
+            TextEditState.Step.None -> Unit
+        }
+        textEditPanel?.selecting = textEditState.selecting
+    }
+
+    private fun openResize(animate: Boolean = true) {
+        val k = keys ?: return
+        val p = resizePanel ?: return
+        val keysHeight = k.height.takeIf { it > 0 } ?: k.measuredHeight
+        hideSubPanels()
+        stripBoxRef?.visibility = View.VISIBLE
+        finishComposingForPanel()
+        p.start(keysHeight, toolbarPrefs.heightScale)
+        // GONE, not INVISIBLE: the panel may be shorter than the keys while shrinking.
+        k.visibility = View.GONE
+        showPanelAnimated(p, animate)
+        strip?.activePanel = Strip.ActivePanel.RESIZE
+        refreshStrip()
+        syncAutofillVisibility()
+    }
+
+    override fun onResizeDone(scale: Float) {
+        val changed = KeyboardResize.clamp(scale) != toolbarPrefs.heightScale
+        toolbarPrefs.heightScale = scale
+        if (changed) rebuildInputView() else onBackFromPanel()
+    }
+
+    // Language switcher (long-press space) ----------------------------------------------------------
+
+    override fun onPopupLanguage(language: SuggestionLanguage) {
+        languagePopup?.dismiss()
+        if (language != primaryLanguage) applyLanguages(listOf(language) + (suggestionLanguages - language))
+    }
+
+    override fun onPopupLanguageSettings() {
+        languagePopup?.dismiss()
+        openQuickPanel(QuickPanel.Mode.LANGUAGE)
+    }
+
+    override fun onPopupDismissed() = Unit
+
+    // Password-manager chips never cover an open panel; they come back when it closes.
+    private fun syncAutofillVisibility() {
+        val show = autofillCount > 0 && strip?.activePanel == Strip.ActivePanel.NONE
+        autofill?.visibility = if (show) View.VISIBLE else View.GONE
+        strip?.autofillShowing = show
     }
 
     override fun onClipboardButton() {
@@ -1044,11 +1351,14 @@ class FrogKeyboardService :
             composing.clear()
         }
         p.fixedHeight = k.height
+        // The clip is in the panel now; Gboard drops the bar's suggestion once it was opened.
+        if (recent?.undo == false) recent = null
+        strip?.activePanel = Strip.ActivePanel.CLIPBOARD
         refreshClipPanel(resetManage = true)
         k.visibility = View.INVISIBLE
         showPanelAnimated(p, animate)
-        strip?.activePanel = Strip.ActivePanel.CLIPBOARD
         refreshStrip()
+        syncAutofillVisibility()
     }
 
     private fun openQuickPanel(mode: QuickPanel.Mode, animate: Boolean = true) {
@@ -1071,11 +1381,78 @@ class FrogKeyboardService :
                 prefs.autocorrect,
                 prefs.autoCapitalize,
             )
+            QuickPanel.Mode.MAC -> q.showMac(macState())
         }
         k.visibility = View.INVISIBLE
         showPanelAnimated(q, animate)
-        strip?.activePanel = if (mode == QuickPanel.Mode.LANGUAGE) Strip.ActivePanel.LANGUAGE else Strip.ActivePanel.APPEARANCE
+        strip?.activePanel = when (mode) {
+            QuickPanel.Mode.LANGUAGE -> Strip.ActivePanel.LANGUAGE
+            QuickPanel.Mode.APPEARANCE -> Strip.ActivePanel.APPEARANCE
+            QuickPanel.Mode.MAC -> Strip.ActivePanel.MAC
+        }
         refreshStrip()
+        syncAutofillVisibility()
+    }
+
+    private fun macState(): QuickPanel.MacState {
+        val text = when {
+            !status.paired -> "Not paired"
+            status.link == Link.WIFI -> "Connected over Wi-Fi"
+            status.link == Link.BLUETOOTH -> "Connected over Bluetooth"
+            status.link == Link.SEARCHING -> "Looking for your Mac…"
+            status.link == Link.PAUSED -> "Paused"
+            else -> "Not connected right now"
+        }
+        return QuickPanel.MacState(
+            paired = status.paired,
+            name = status.macName,
+            status = text,
+            connected = linkTone() == Strip.Tone.GOOD,
+            sendCopies = prefs.sendCopies,
+        )
+    }
+
+    override fun onSendClipboardToMac() {
+        val snapshot = runCatching { ContentReader.primaryClip(this) }.getOrNull()
+        if (snapshot == null) {
+            Toast.makeText(this, "The clipboard is empty", Toast.LENGTH_SHORT).show()
+            return
+        }
+        sendToMac { ContentReader.fromSnapshot(this, snapshot) }
+    }
+
+    override fun onSendClipToMac(entry: ClipEntry) {
+        val text = entry.text ?: return
+        sendToMac { OutgoingItem.text(text) }
+    }
+
+    private fun sendToMac(read: () -> OutgoingItem) {
+        val controller = CompanionApp.controller(this)
+        scope.launch {
+            val result = runCatching {
+                val item = withContext(Dispatchers.IO) { read() }
+                controller.send(item)
+            }.getOrNull()
+            val message = when (result) {
+                SendResult.Sending, SendResult.AlreadyOnMac -> "Sent to your Mac"
+                SendResult.Queued -> "Will send when your Mac is back"
+                SendResult.WaitingForWifi -> "Will send over Wi-Fi"
+                SendResult.TooLarge -> "Too large to send"
+                SendResult.NotPaired -> "Pair a Mac in the Frog app first"
+                SendResult.Empty, null -> "Nothing to send"
+            }
+            Toast.makeText(this@FrogKeyboardService, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onToggleSendCopies() {
+        prefs.sendCopies = !prefs.sendCopies
+        quickPanel?.showMac(macState())
+    }
+
+    override fun onOpenFrog() {
+        closePanel(animate = false)
+        openApp(settings = false)
     }
 
     override fun onPickKeyLayout(layout: KeyLayout) {
@@ -1140,7 +1517,10 @@ class FrogKeyboardService :
         updateAutoShift()
     }
 
-    override fun onSwitchSystemKeyboard() = FrogKeyboard.showPicker(this)
+    override fun onSwitchSystemKeyboard() {
+        languagePopup?.dismiss()
+        FrogKeyboard.showPicker(this)
+    }
 
     override fun onCloseQuickPanel() = onBackFromPanel()
 
@@ -1159,7 +1539,7 @@ class FrogKeyboardService :
             }
         }
         lastCommittedWord = null
-        closePanel()
+        // Gboard keeps the clipboard open after a paste, so several clips can go in one after another.
         refreshStrip()
     }
 
@@ -1169,26 +1549,78 @@ class FrogKeyboardService :
     }
 
     override fun onDeleteClip(entry: ClipEntry) {
-        localClips.delete(entry)
-        CompanionApp.controller(this).history.remove(entry.id)
-        if (recent?.text == entry.text) recent = null
+        deleteClip(entry)
         refreshClipPanel()
         refreshStrip()
     }
 
+    private fun deleteClip(entry: ClipEntry) {
+        localClips.delete(entry)
+        CompanionApp.controller(this).history.remove(entry.id)
+        if (recent?.text == entry.text) recent = null
+    }
+
     override fun onClearUnpinned() {
         localClips.clearUnpinned()
-        recent = null
+        // Mac clips live in Frog's history; hide every unpinned one from before now in the keyboard.
+        toolbarPrefs.clipsClearedAt = System.currentTimeMillis()
+        if (recent?.undo == false) recent = null
+        clipPanel?.setEditing(false)
         refreshClipPanel()
         refreshStrip()
     }
 
     override fun onCloseClipPanel() = onBackFromPanel()
 
+    override fun onClipboardHeader(action: Strip.ClipHeaderAction) {
+        val p = clipPanel ?: return
+        when (action) {
+            Strip.ClipHeaderAction.TOGGLE -> {
+                toolbarPrefs.clipboardHistory = !toolbarPrefs.clipboardHistory
+                p.setEditing(false)
+                refreshClipPanel()
+            }
+            Strip.ClipHeaderAction.EDIT -> {
+                p.setEditing(!p.editing)
+                syncClipHeader()
+            }
+            Strip.ClipHeaderAction.PIN -> {
+                val chosen = p.selectedEntries().filter { !it.isImage }
+                localClips.setPinned(chosen, pinned = !chosen.all { it.pinned })
+                p.setEditing(false)
+                refreshClipPanel()
+            }
+            Strip.ClipHeaderAction.DELETE -> {
+                p.selectedEntries().forEach(::deleteClip)
+                p.setEditing(false)
+                refreshClipPanel()
+                refreshStrip()
+            }
+        }
+    }
+
+    override fun onEnableClipboard() {
+        toolbarPrefs.clipboardHistory = true
+        refreshClipPanel()
+    }
+
+    override fun onDismissClipTip() {
+        toolbarPrefs.clipTipDismissed = true
+        refreshClipPanel()
+    }
+
+    override fun onClipSelectionChanged(count: Int) {
+        strip?.clipSelectedCount = count
+        strip?.clipEditing = clipPanel?.editing == true
+    }
+
     private fun hideSubPanels() {
         clipPanel?.apply { animate().cancel(); visibility = View.GONE }
         quickPanel?.apply { animate().cancel(); visibility = View.GONE }
         emoji?.apply { animate().cancel(); visibility = View.GONE }
+        featuresMenu?.apply { animate().cancel(); visibility = View.GONE }
+        textEditPanel?.apply { animate().cancel(); visibility = View.GONE }
+        resizePanel?.apply { animate().cancel(); visibility = View.GONE }
     }
 
     private fun closePanel(animate: Boolean = true) {
@@ -1207,7 +1639,10 @@ class FrogKeyboardService :
         }
         strip?.activePanel = Strip.ActivePanel.NONE
         strip?.toolbarForced = false
+        if (clipPanel?.editing == true) clipPanel?.setEditing(false)
+        strip?.clipEditing = false
         if (!emojiSearchActive) stripBoxRef?.visibility = View.VISIBLE
+        syncAutofillVisibility()
     }
 
     private fun openEmoji(animate: Boolean = true) {
@@ -1294,7 +1729,8 @@ class FrogKeyboardService :
 
     private fun showAutofill(views: List<View>) {
         autofill?.show(views)
-        strip?.autofillShowing = views.isNotEmpty()
+        autofillCount = views.size
+        syncAutofillVisibility()
     }
 
     private fun commitImage(ic: InputConnection, uri: Uri, mime: String, label: String): Boolean {
@@ -1315,6 +1751,13 @@ class FrogKeyboardService :
     private companion object {
         const val DOUBLE_SPACE_MS = 1_200L
         const val WORD_DELETE_AFTER = 14
-        const val CHIP_MS = 3 * 60_000L
+        /** How long a fresh phone copy is offered in the bar (Gboard: about a minute). */
+        const val CHIP_MS = 60_000L
+        /** Clips from the Mac wait in the bar longer: they were sent to this phone on purpose. */
+        const val MAC_CHIP_MS = 3 * 60_000L
+        /** Gboard's Undo chip after pasting from the bar. */
+        const val UNDO_CHIP_MS = 8_000L
+        const val CHIP_PREVIEW_CHARS = 160
+        val LINK = Regex("^\\s*(https?://|www\\.)", RegexOption.IGNORE_CASE)
     }
 }
