@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.text.InputType
 import android.view.HapticFeedbackConstants
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
@@ -1180,11 +1181,25 @@ class FrogKeyboardService :
         refreshStrip()
     }
 
-    private fun sendKey(ic: InputConnection, code: Int, meta: Int) {
+    /**
+     * Sends [code] down and up as a soft-keyboard key. FLAG_KEEP_TOUCH_MODE matters: without it the
+     * app's ViewRootImpl treats arrows/Home/End/Ctrl+Z as leaving touch mode, swallows the first
+     * press and starts drawing focus highlights (sendDownUpKeyEvents sets the same flags). With
+     * [shift], a real left Shift is held around the key so plain EditTexts extend the selection.
+     */
+    private fun sendKey(ic: InputConnection, code: Int, meta: Int = 0, shift: Boolean = false) {
         val now = SystemClock.uptimeMillis()
-        ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0, meta))
-        ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0, meta))
+        if (shift) ic.sendKeyEvent(softKeyEvent(now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT, TextEditState.SHIFT_META))
+        val m = if (shift) meta or TextEditState.SHIFT_META else meta
+        ic.sendKeyEvent(softKeyEvent(now, KeyEvent.ACTION_DOWN, code, m))
+        ic.sendKeyEvent(softKeyEvent(now, KeyEvent.ACTION_UP, code, m))
+        if (shift) ic.sendKeyEvent(softKeyEvent(now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT, meta))
     }
+
+    private fun softKeyEvent(time: Long, action: Int, code: Int, meta: Int) = KeyEvent(
+        time, time, action, code, 0, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
+        KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE,
+    )
 
     // One-handed mode -------------------------------------------------------------------------------
 
@@ -1251,8 +1266,8 @@ class FrogKeyboardService :
         doubleSpaceUndo = false
         autoSpace = false
         lastCommittedWord = null
-        when (val step = textEditState.apply(action, hasSelection = selEnd != selStart)) {
-            is TextEditState.Step.Key -> sendKey(ic, step.keyCode, step.meta)
+        when (val step = textEditState.apply(action, hasSelection = selEnd != selStart, multiLine = multiLine)) {
+            is TextEditState.Step.Key -> sendKey(ic, step.keyCode, shift = step.extend)
             is TextEditState.Step.Menu -> ic.performContextMenuAction(
                 when (step.action) {
                     TextEditState.MenuAction.SELECT_ALL -> android.R.id.selectAll

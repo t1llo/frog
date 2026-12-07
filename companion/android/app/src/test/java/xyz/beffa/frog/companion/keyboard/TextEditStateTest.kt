@@ -8,18 +8,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TextEditStateTest {
-    private val shift = KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
-
     @Test fun arrowsMoveTheCursorUntilSelectIsOn() {
         val s = TextEditState()
-        assertEquals(TextEditState.Step.Key(KeyEvent.KEYCODE_DPAD_LEFT, 0), s.apply(TextEditAction.LEFT, false))
+        assertEquals(TextEditState.Step.Key(KeyEvent.KEYCODE_DPAD_LEFT, extend = false), s.apply(TextEditAction.LEFT, false))
         assertEquals(TextEditState.Step.None, s.apply(TextEditAction.SELECT, false))
         assertTrue(s.selecting)
-        assertEquals(TextEditState.Step.Key(KeyEvent.KEYCODE_DPAD_UP, shift), s.apply(TextEditAction.UP, false))
-        assertEquals(TextEditState.Step.Key(KeyEvent.KEYCODE_MOVE_END, shift), s.apply(TextEditAction.END, true))
+        assertEquals(TextEditState.Step.Key(KeyEvent.KEYCODE_DPAD_UP, extend = true), s.apply(TextEditAction.UP, false))
+        assertEquals(TextEditState.Step.Key(KeyEvent.KEYCODE_MOVE_END, extend = true), s.apply(TextEditAction.END, true))
         s.apply(TextEditAction.SELECT, true)
         assertFalse(s.selecting)
-        assertEquals(TextEditState.Step.Key(KeyEvent.KEYCODE_MOVE_HOME, 0), s.apply(TextEditAction.HOME, false))
+        assertEquals(TextEditState.Step.Key(KeyEvent.KEYCODE_MOVE_HOME, extend = false), s.apply(TextEditAction.HOME, false))
+    }
+
+    @Test fun upAndDownGoToStartAndEndInSingleLineFields() {
+        val s = TextEditState()
+        assertEquals(TextEditState.Step.Key(KeyEvent.KEYCODE_MOVE_HOME, extend = false), s.apply(TextEditAction.UP, false, multiLine = false))
+        assertEquals(TextEditState.Step.Key(KeyEvent.KEYCODE_MOVE_END, extend = false), s.apply(TextEditAction.DOWN, false, multiLine = false))
+        s.apply(TextEditAction.SELECT, false)
+        assertEquals(TextEditState.Step.Key(KeyEvent.KEYCODE_MOVE_HOME, extend = true), s.apply(TextEditAction.UP, false, multiLine = false))
+        assertEquals(TextEditState.Step.Key(KeyEvent.KEYCODE_DPAD_DOWN, extend = true), s.apply(TextEditAction.DOWN, false, multiLine = true))
+        assertEquals(TextEditState.Step.Key(KeyEvent.KEYCODE_DPAD_LEFT, extend = true), s.apply(TextEditAction.LEFT, false, multiLine = false))
     }
 
     @Test fun selectAllTurnsSelectOnPasteAndDeleteTurnItOff() {

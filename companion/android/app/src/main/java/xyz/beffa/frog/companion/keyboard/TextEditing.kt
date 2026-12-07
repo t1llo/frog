@@ -19,16 +19,22 @@ enum class TextEditAction(val repeats: Boolean = false) {
 
 /**
  * The Text editing panel's state: Gboard's Select toggle turns the arrow pad and Home/End into
- * selection extenders (Shift + arrow, which every editor understands, including web views). Pure, so
- * the rules are tested on the JVM; the service turns each [Step] into InputConnection calls.
+ * selection extenders (Shift held around the arrow, which every editor understands, including web
+ * views). Pure, so the rules are tested on the JVM; the service turns each [Step] into
+ * InputConnection calls.
  */
 class TextEditState {
     var selecting = false
         private set
 
     sealed interface Step {
-        /** Send [keyCode] down and up with [meta] (Shift when extending a selection). */
-        data class Key(val keyCode: Int, val meta: Int) : Step
+        /**
+         * Send [keyCode] down and up. With [extend], Shift is held around it: a plain EditText
+         * only extends its selection while a real Shift key is down (ArrowKeyMovementMethod reads
+         * the Shift state the editable recorded, not the arrow event's meta), web views read the
+         * meta. See [SHIFT_META].
+         */
+        data class Key(val keyCode: Int, val extend: Boolean) : Step
         /** Run a context-menu action (android.R.id.selectAll / copy / paste) on the editor. */
         data class Menu(val action: MenuAction) : Step
         /** Delete the selection, or the character before the cursor when nothing is selected. */
@@ -39,14 +45,18 @@ class TextEditState {
 
     enum class MenuAction { SELECT_ALL, COPY, PASTE }
 
-    /** Applies [action] and says what the editor has to do. [hasSelection] is the editor's state. */
-    fun apply(action: TextEditAction, hasSelection: Boolean): Step = when (action) {
+    /**
+     * Applies [action] and says what the editor has to do. [hasSelection] is the editor's state.
+     * In a single-line field Up and Down go to the start and end, as on Gboard: a DPAD_UP/DOWN the
+     * editor can't use would move focus to another field instead.
+     */
+    fun apply(action: TextEditAction, hasSelection: Boolean, multiLine: Boolean = true): Step = when (action) {
         TextEditAction.SELECT -> {
             selecting = !selecting
             Step.None
         }
-        TextEditAction.UP -> key(KeyEvent.KEYCODE_DPAD_UP)
-        TextEditAction.DOWN -> key(KeyEvent.KEYCODE_DPAD_DOWN)
+        TextEditAction.UP -> key(if (multiLine) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_MOVE_HOME)
+        TextEditAction.DOWN -> key(if (multiLine) KeyEvent.KEYCODE_DPAD_DOWN else KeyEvent.KEYCODE_MOVE_END)
         TextEditAction.LEFT -> key(KeyEvent.KEYCODE_DPAD_LEFT)
         TextEditAction.RIGHT -> key(KeyEvent.KEYCODE_DPAD_RIGHT)
         TextEditAction.HOME -> key(KeyEvent.KEYCODE_MOVE_HOME)
@@ -71,7 +81,12 @@ class TextEditState {
         selecting = false
     }
 
-    private fun key(code: Int) = Step.Key(code, if (selecting) KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON else 0)
+    private fun key(code: Int) = Step.Key(code, extend = selecting)
+
+    companion object {
+        /** Meta state of a held left Shift. */
+        const val SHIFT_META = KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+    }
 }
 
 /** How the Enter key acts for an editor action: only "none"/"unspecified" types a newline. */
