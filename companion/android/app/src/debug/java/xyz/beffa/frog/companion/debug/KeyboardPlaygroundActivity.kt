@@ -1,0 +1,57 @@
+package xyz.beffa.frog.companion.debug
+
+import android.app.Activity
+import android.os.Bundle
+import android.text.InputType
+import android.view.Gravity
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
+
+/**
+ * Debug-only host for keyboard captures: one focused field whose type comes from the `field` extra
+ * (text, message, email, url, number, phone, password, search), so every keyboard is shown under
+ * identical conditions. `adb shell am start -n com.tillo.frogcompanion/xyz.beffa.frog.companion.debug.KeyboardPlaygroundActivity --es field text`
+ */
+class KeyboardPlaygroundActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val field = intent.getStringExtra("field") ?: "text"
+        val density = resources.displayMetrics.density
+        val pad = (16 * density).toInt()
+        val edit = EditText(this).apply {
+            id = android.R.id.edit
+            hint = "Type here"
+            textSize = 18f
+            inputType = when (field) {
+                "message" -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                    InputType.TYPE_TEXT_VARIATION_SHORT_MESSAGE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                "email" -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+                "url" -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                "number" -> InputType.TYPE_CLASS_NUMBER
+                "phone" -> InputType.TYPE_CLASS_PHONE
+                "password" -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                "search" -> InputType.TYPE_CLASS_TEXT
+                else -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                    InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
+            }
+            if (field == "search") imeOptions = EditorInfo.IME_ACTION_SEARCH
+            if (field == "message") imeOptions = EditorInfo.IME_ACTION_SEND
+            gravity = Gravity.TOP or Gravity.START
+            minLines = 3
+        }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            fitsSystemWindows = true
+            setPadding(pad, pad, pad, pad)
+            addView(TextView(this@KeyboardPlaygroundActivity).apply { text = "Field: $field"; textSize = 14f })
+            addView(edit, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        setContentView(root)
+        edit.requestFocus()
+        edit.post { getSystemService(InputMethodManager::class.java).showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT) }
+    }
+}
