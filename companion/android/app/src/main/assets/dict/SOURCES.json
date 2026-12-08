@@ -17,12 +17,12 @@
   },
   "en": {
    "bigram_contexts": 20829,
-   "bytes": 3593035,
+   "bytes": 3592970,
    "chat_corpora": {
     "multiwoz": "fe0c8e65cfcd8462bd33c86e35f21addc84ca82b",
     "taskmaster": "d92cb6af3005f1dc09c39e75e7daf4a04905e00b"
    },
-   "emoji_keywords": 3319,
+   "emoji_keywords": 3316,
    "inputs_sha256": {
     "cldr annotations en": "2405d3f2e4c5812a4faf93d965630246269e0177ce907d863c7d6bb197e957c1",
     "en_US_wordlist.combined.gz": "0f78dd455b532be169a23f233227b811fabced4b5bd7fc9c40cc05839793bcbd",

@@ -270,9 +270,10 @@ CURATED_EMOJI = {
 
 # Emoji after a phrase rather than its last word ("how are you " -> 👋 ☺️, where "you" has none), written for
 # Frog. The predictor looks the phrase up after the words are committed, before the last word's own emoji.
+# Only moments where Gboard was seen to show emoji are listed ("hello how are you "); add one with its capture.
 CURATED_PHRASE_EMOJI = {
     'en': {
-        'how are you': '👋 ☺️', 'thank you': '🙏 😊', 'love you': '❤️ 😘', 'miss you': '🥺 ❤️',
+        'how are you': '👋 ☺️',
     },
 }
 
