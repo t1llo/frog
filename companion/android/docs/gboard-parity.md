@@ -112,7 +112,7 @@ An emulator has no paired Mac and no password manager, so the debug build can pr
 | C81 | Recent screenshots in clipboard | missing | P3 | Optional: observe MediaStore screenshots (needs READ_MEDIA_IMAGES) and add them as image ClipEntries. | |
 | C82 | Floating keyboard | missing | P3 | Implement floating: full-window input view with a transparent background, override onComputeInsets (contentTopInsets = visibleTopInsets = window bottom; touchableInsets = TOUCHABLE_INSETS_REGION limited to the floating … | |
 | C83 | Theme: key borders on/off | missing | P3 | Add a keyBorders pref. When off, KeyboardView skips the key-face fill for letter keys (keep a pressed state layer). | |
-| C84 | Theme picker UI | different | P3 | Show visual thumbnails (mini keyboard previews) instead of text chips, add a borders toggle, and optionally a custom image. Keep the inline panel (handy), but render the swatches as previews. | |
+| C84 | Theme picker UI | different | P3 | Show visual thumbnails (mini keyboard previews) instead of text chips, add a borders toggle, and optionally a custom image. Keep the inline panel (handy), but render the swatches as previews. r4: System Auto's card is split light / dark on both pages, and Dynamic Color's card draws its bar in the ?123 key's accent2 200 (light) with the new Enter dot, as Gboard's picker. | |
 | C85 | ?123 long-press popups | different | P3 | Add the missing popups and align the order. | |
 | C86 | Return to letters after symbol + space/enter | different | P3 | Add the SYMBOL_BEGIN state so space before any symbol doesn't leave the page. | |
 | C87 | Email field layout | different | P3 | Add .edu .gov and the locale TLD (from Locale.getDefault().country). Gboard does show suggestions in email fields (from contacts and learned words); Frog shows none. That's a minor difference. | |
@@ -145,9 +145,9 @@ An emulator has no paired Mac and no password manager, so the debug build can pr
 | C109 | Landscape geometry | different | P1 | Landscape needs its own row height: about 0.7x portrait, based on screen height rather than width. The strip should be about 40dp, and labels and icons should scale down with face height (they already follow face … | |
 | C110 | Key press visual: colour and animation | different | P1 | Add the M3E press morph: animate the corner radius from 7dp*s toward height/2 (or about 1.5x) on down, and back on release with a spring (stiffness about 1500, damping 0.8), with the colour fade on the same timeline. … | |
 | C111 | Key label font family, licence and consistency | different | P1 | Bundle Google Sans Flex (OFL) as res/font, or a subset (Latin plus the accents in Layouts.kt, about 60-90KB). Use weight 400 for letters and 500 for modifiers, the strip and panels, through Typeface.Builder with … | |
-| C112 | Enter key colour (accent) | different | P1 | Give Dynamic and Clean a primary-family Enter: dark accent1_200 bg with accent1_800 icon; light accent1_600 bg with white icon, or whatever on-device sampling shows. Pressed Enter = blend toward ink by 12-16%. | |
+| C112 | Enter key colour (accent) | same | P1 | None. Enter is accent1 200 with accent1 900 ink in both themes (r03: #B0C6FF / #001945; Clean carries the same numbers); pressed 12% toward the ink. Other streams' strip grid disc, long-press selection and glide trail follow it. | r4 |
 | C113 | Keyboard height setting steps | different | P2 | Expand to 7 steps (for example factors 0.85, 0.90, 0.95, 1.0, 1.05, 1.10, 1.15) and scale gapY with the preset factor so the face/gap ratio stays constant. | |
-| C114 | Key icons (shift, backspace, enter, emoji, globe) | different | P2 | Replace the hand-drawn paths with the exact Material Symbols Rounded/Outlined vector paths (Apache-2.0, bundleable) at 24dp*s, so silhouettes match the platform's 2dp weight-400 icons exactly. | |
+| C114 | Key icons (shift, backspace, enter, emoji, globe) | same | P2 | None measured. Enter (57x36, square ends), Done (53x40), Search (52x52) and Delete (76x60, 3 px lower) redrawn to Gboard's r03 ink, each within 2% of its ink and 1 px of its box in both themes; the pads' space (67x18, filled) and comma wedge too. Own vectors, nothing copied. | r4 |
 | C115 | Special-tone assignment of bottom-row keys (comma, emoji, period, globe) | different | P2 | Draw the emoji and globe keys (and 12/34) in the special tone with onSpecialKey glyphs, if on-device sampling confirms Gboard does. | |
 | C116 | Theme refresh on wallpaper or dynamic-colour change | different | P2 | Include a palette fingerprint in appearanceKey, for example the ARGB of system_accent1_600, accent2_100 and neutral1_50 on API 31+. | |
 | C117 | Number row height | different | P2 | Support per-row height factors (number row about 0.78x) in layout and hit-testing. | |
@@ -155,7 +155,7 @@ An emulator has no paired Mac and no password manager, so the debug build can pr
 | C119 | Mixed sp/dp and linear font scaling inside the keyboard | different | P2 | Use dp for everything in the key area and previews. For the strip and panels, use non-linear scaling capped at about 1.3x, through TypedValue.applyDimension(COMPLEX_UNIT_SP) or FontScaleConverter, then coerce. | |
 | C120 | Strip icon sizes, spacing and pressed state | different | P2 | Icon silhouettes should be Material Symbols (see the icons row). Pressed feedback should be an animated circular ripple, radius 0 to 20dp*s over about 200ms with alpha fading on release, not a static disc. Keep the … | |
 | C121 | Suggestion text style and dividers | different | P2 | Use dp (about 17dp*s) with a capped scale. Check the tonal 'auto' pill against Gboard; if Gboard shows no container, drop it or keep it as an explicit Frog choice. Divider width about 1dp. | |
-| C122 | Top-row digit hint labels | different | P3 | Use right alignment at face.right - 5dp*s, size 11dp*s, so hints sit farther from the edge than now. | |
+| C122 | Top-row digit hint labels | same | P3 | None. Hints are flush right on their ink, measured at 1000 px, with Gboard's own offsets for its "1", "2" and "5": all ten within 1 px of r03 (centroids within 0.75 px), shift and caps-lock too. | r4 |
 | C123 | Non-dynamic fallback palette (Android 8-11 or user-chosen) | different | P3 | Make the below-API-31 default match Gboard's grey Light/Dark, with a blue Enter. | |
 | C124 | Space bar label | different | P3 | Use dp (about 13dp*s) instead of sp, and consider the full language name when only one other language is active. | |
 | C125 | Space-bar trackpad glyph dimming | different | P3 | Fade to about 0-15% alpha over about 120ms and back, rather than a hard step to 35%. | |
@@ -169,12 +169,12 @@ An emulator has no paired Mac and no password manager, so the debug build can pr
 | C133 | Letter label size, weight and centring | same | P0 | None. | |
 | C134 | Vertical gap and key face height | same | P1 | None beyond the preset scaling noted above. | |
 | C135 | Dynamic (Material You) light palette | same | P1 | Letter keys are pure white (neutral1_0). If samples show Gboard keys tinted slightly (surfaceBright, about N1-10), switch to system_surface_bright_light on API 34+. Otherwise it matches. | |
-| C136 | Dynamic (Material You) dark palette | same | P1 | None apart from Enter (see the Enter row). | |
+| C136 | Dynamic (Material You) dark palette | same | P1 | None. Function keys are neutral2 700 with neutral1 100 ink (#44464F / #E2E2E9), the bottom row's ?123 / ABC accent2 200 / 900, the pads' Delete accent3 100 / 900, Enter as its row. Every rest_* key fill within 4 per channel of r03. | r4 |
 | C137 | Strip (toolbar) height and vertical placement | same | P1 | None in portrait. Landscape should use about 40dp (see the landscape row). | |
 | C138 | Horizontal gap, side padding and edge hit areas | same | P2 | Small: the 11-column override (dp(2.0f)) should be width-scaled like the rest (2.0*s). | |
 | C139 | Letter key corner radius | same | P2 | None measurable from code. Re-check against a current M3 Expressive build; if Gboard moved to a larger radius (about 8-10dp), change only this token. | |
 | C140 | Pill (stadium) keys: Enter, ?123, ABC | same | P2 | None. | |
-| C141 | Modifier labels (?123, ABC, =\<, 12/34) | same | P2 | Only the font fallback (see the font row): on non-Pixel devices this is Roboto Medium. | |
+| C141 | Modifier labels (?123, ABC, =\<, 12/34) | same | P2 | r4: refitted on the #C0C6DC key. ?123 86x33 on light and 90x34 on dark (Gboard draws it larger there), ABC 88x34: exact boxes, ink within 3.2%. Only the font fallback remains (see the font row): on non-Pixel devices this is Roboto Medium. | r4 |
 | C142 | Shift state visuals | same | P2 | Only the glyph silhouette (see the icons row). | |
 | C143 | Dark/light switching | same | P2 | None. | |
 | C144 | Bottom navigation-bar area under the keys (gesture and 3-button navigation) | same | P3 | Mostly the same. The 48dp floor is an OEM heuristic (OxygenOS). On ROMs where the system really reserves only 16-24dp and draws no IME buttons (for example Samsung with the hide-keyboard button off), Frog leaves about … | |
@@ -324,8 +324,8 @@ An emulator has no paired Mac and no password manager, so the debug build can pr
 | V24 | rest_number, rest_phone / Strip presence and keyboard top | major | Hide the strip for number and phone input types. Start the keyboard 24px (8dp) above the first key row. | |
 | V25 | rest_number, rest_phone / Numpad key shape and vertical geometry | major | Make numpad keys full pills (radius = height/2). Use a key height of 131px (about 43.7dp) with an 18-19px (6dp) row gap. Row 1 starts 24px below the keyboard top. | |
 | V26 | rest_number, rest_phone / Digit label size | major | Increase the digit text size by about 1.55x (about 22dp cap height, roughly 32sp). Use Google Sans or a similar face and centre the digits exactly. | |
-| V27 | rest_number / Right column keys (numpad) | major | Use the function key colour for the '–' and space keys. Draw a wide dash glyph about 40x7. Draw the '␣' space icon (about 48x18). Scale backspace and enter up by about 1.25x. | |
-| V28 | rest_number / Bottom row ',' and '.' keys | major | Use the normal key fill for ',' and '.', and draw the glyphs at the digit text size (comma about 16x22, period about 12x12). | |
+| V27 | rest_number / Right column keys (numpad) | major | Use the function key colour for the '–' and space keys. Draw a wide dash glyph about 40x7. Draw the '␣' space icon (about 48x18). Scale backspace and enter up by about 1.25x. r4: dash a 39x6.25 bar (exact box, ink +0.3%), space glyph filled 67x18 (ink +0.1%), Delete 76x60 in accent3 100 / 900, check 53x40 on the accent1 200 Enter. | r4 |
+| V28 | rest_number / Bottom row ',' and '.' keys | major | Use the normal key fill for ',' and '.', and draw the glyphs at the digit text size (comma about 16x22, period about 12x12). r4: comma is a slanted wedge 16x22 (ink -0.9%, heavier on dark), period within 1 px. | r4 |
 | V29 | rest_phone / Phone digit keys letter hints | major | Add the letter hints to the right of each digit (about 9-10sp, #44464f / #c5c6d0). Shift the digit plus letters left so the digit centre is about 23px left of the key centre. | |
 | V30 | rest_phone / Phone right column keys | major | Put '–' in the top right key and '␣' space in the second, both with the function key fill. Move '+' to a long-press of '0'. | |
 | V31 | rest_phone / Phone bottom row | major | Make the bottom row '*#' (combined), '0 +' (with a small '+' hint to the right), '.', enter. | |
@@ -392,16 +392,16 @@ An emulator has no paired Mac and no password manager, so the debug build can pr
 | V92 | emoji_search / Search mode layout (Frog only, no Gboard counterpart … | minor | Recapture Gboard in emoji search mode, then match the field, results strip and key geometry. Meanwhile, make the back-button style consistent with the emoji header (#ffffff / #33343a circle). | |
 | V93 | emoji_search / Underlying emoji panel (Gboard reference state) | minor | Apply the emoji-scene fixes. All emoji-scene differences also apply to this scene's reference state. | |
 | V94 | all, light+dark / Key row vertical geometry | minor | Match Gboard's row tops at 1671/1822/1973/2125 and bottoms at 1791/1942/2094/2249. Use a 30 px gap and key heights of 121/121/122/125 (about 40.3 dp, with a slightly taller bottom row). The bottom row should end at y=2249, 3 px higher than … | |
-| V95 | rest_text, rest_message, rest_search (light+dark) / Number hint glyphs on top row | minor | Place hints 11 px (about 3.7 dp) below the key top, right-aligned at about 6-7 px from the key's right edge, using the glyph's own bounds (proportional figures), so that '1' sits flush right. Grow them by about 1 px, to a cap height of … | |
+| V95 | rest_text, rest_message, rest_search (light+dark) / Number hint glyphs on top row | minor | Place hints 11 px (about 3.7 dp) below the key top, right-aligned at about 6-7 px from the key's right edge, using the glyph's own bounds (proportional figures), so that '1' sits flush right. Grow them by about 1 px, to a cap height of …. r4: all ten hints within 1 px of r03, "1" included. | r4 |
 | V96 | all, light+dark / Shift icon (unshifted) | minor | Scale the shift glyph to about 68x65 px (about 22.7x21.7 dp), matching Gboard's wide-shouldered outlined arrow. | |
-| V97 | all, light+dark / Backspace icon | minor | Enlarge the backspace glyph to about 77x63 px, with an inner x of about 28 px, centred at (990, 2033). | |
-| V98 | rest_text, rest_message (light+dark) / Enter/return icon | minor | Widen the enter glyph to about 65 px, with a longer horizontal arm. Centre the horizontal stroke on the key centre. | |
+| V97 | all, light+dark / Backspace icon | minor | Enlarge the backspace glyph to about 77x63 px, with an inner x of about 28 px, centred at (990, 2033). r4: 76x60 at y 2007-2066, ink +1.5%, IoU 0.96. | r4 |
+| V98 | rest_text, rest_message (light+dark) / Enter/return icon | minor | Widen the enter glyph to about 65 px, with a longer horizontal arm. Centre the horizontal stroke on the key centre. r4: Gboard's r03 arrow is 57x36 with square ends; drawn so (ink -1.9%, IoU 0.94). | r4 |
 | V99 | all except rest_password, light+dark / Emoji key icon | minor | Enlarge the emoji key glyph to 60x60 px (20 dp) with round 9 px eyes. | |
-| V100 | rest_search (light+dark) / Search action key icon | minor | Enlarge the search glyph to about 65 px (about 22 dp) and centre it on the key. | |
+| V100 | rest_search (light+dark) / Search action key icon | minor | Enlarge the search glyph to about 65 px (about 22 dp) and centre it on the key. r4: Gboard's r03 search is 52x52; drawn so (ink -0.2%, IoU 0.95). | r4 |
 | V101 | rest_email, rest_url / Keyboard top edge and shadow | minor | Move the keyboard top up 12px (4dp) by trimming the strip height. Replace the inner top gradient with an outer shadow of about 12px (4dp) that fades upward above the keyboard (light #e5e4eb to the background; dark about #1d1e23). | |
 | V102 | rest_email, rest_url / Letter row vertical geometry | minor | Use key heights of 121px with 30px gaps for rows 1-3 and 125px for the bottom row. Start row 1 at keyboard top+156. Bottom row: y=2125-2249. | |
-| V103 | rest_email, rest_url / Number hint glyphs on top row | minor | Make the hints about 10% larger and move them about 3px up and 5px right, to roughly 4dp from the top and 2-3dp from the right edge. | |
-| V104 | rest_email / '@' and '?123' and '.' labels | minor | Match the '@' glyph metrics (font and baseline). Raise '@' and '?123' so they sit about 2-3px above the key centre, as Gboard's do. | |
+| V103 | rest_email, rest_url / Number hint glyphs on top row | minor | Make the hints about 10% larger and move them about 3px up and 5px right, to roughly 4dp from the top and 2-3dp from the right edge. r4: same hint code as rest_text, within 1 px. | r4 |
+| V104 | rest_email / '@' and '?123' and '.' labels | minor | Match the '@' glyph metrics (font and baseline). Raise '@' and '?123' so they sit about 2-3px above the key centre, as Gboard's do. r4: @ within 1 px (it sat 2 px right), ?123 exact (86x33). | r4 |
 | V105 | all (keyboard frame) / Top-edge shadow | minor | Draw the top elevation shadow above the keyboard bounds (about 10 px, ending at #e5e4eb at the edge in light, #1d1e23 in dark) and remove the inner darker band | |
 | V106 | clip_strip / clipboard / theme_panel (keyboard) / Key row geometry (y) | minor | Use key body height 117 px (39 dp) for letter rows and 121 for bottom row, row pitch 151 px, row1 top at keyboard_top+156 | |
 | V107 | clip_strip (keyboard) / Number hint glyphs | minor | Move hint glyph 5 px right (7 px inset from right) and 2 px up (11 px from top), size 23 px tall | |
@@ -422,10 +422,10 @@ An emulator has no paired Mac and no password manager, so the debug build can pr
 | V122 | all / Strip apps-grid icon | minor | Draw the grid at 56 px (about 19 dp) with its centre at x=68 | |
 | V123 | all / Strip icon glyph shapes | minor | Use the Material outlined 'settings' gear and outlined 'content_paste' or 'assignment' icons at about 56 px | |
 | V124 | all / Key row vertical geometry | minor | Once the strip is the right height, make letter keys about 40 dp tall (119-122 px) with 10-11 dp gaps, so the rows centre at 1731, 1882, 2033, 2187 | |
-| V125 | shift / capslock / Number hint glyphs on top row | minor | Reduce the hint text size about 18% (to cap height 18 px) and place it 10 px from the top and 7 px from the right edge (right-aligned glyph bounds) | |
+| V125 | shift / capslock / Number hint glyphs on top row | minor | Reduce the hint text size about 18% (to cap height 18 px) and place it 10 px from the top and 7 px from the right edge (right-aligned glyph bounds). r4: within 1 px of r03 on shift and caps lock. | r4 |
 | V126 | shift / Shift icon (one-shot shifted) | minor | Scale the shift icon up about 20% (to about 21x19 dp) | |
-| V127 | all / Backspace icon | minor | Scale the backspace icon to about 25x21 dp (76x62 px) and centre it about 3 px further left | |
-| V128 | all / Enter icon shape | minor | Use Gboard's wider return glyph, about 65x42 px, with a long shaft and a short right stub | |
+| V127 | all / Backspace icon | minor | Scale the backspace icon to about 25x21 dp (76x62 px) and centre it about 3 px further left. r4: 76x60, ink +1.5%. | r4 |
+| V128 | all / Enter icon shape | minor | Use Gboard's wider return glyph, about 65x42 px, with a long shaft and a short right stub. r4: 57x36 with square ends, as r03 measures it. | r4 |
 | V129 | shift / capslock / Emoji key icon | minor | Scale the emoji icon to 60 px (20 dp) | |
 | V130 | symbols / Symbol glyph sizes, row 2 and row 3 | minor | Apply the same font-size increase and face change as for letters | |
 | V131 | symbols / Vertical placement of _ + * | minor | Lay symbols out on a shared font baseline the way Gboard does (do not centre each glyph's bounds), and use the Google Sans metrics | |
@@ -435,10 +435,10 @@ An emulator has no paired Mac and no password manager, so the debug build can pr
 | V135 | symbols2 / Check mark glyph | minor | Use U+2713 in a font with a light stroke (Google Sans or Noto Sans Symbols) and make it 63 px wide | |
 | V136 | symbols2 / Other glyph sizes and positions (row 1 and row 3) | minor | Same font-size and face change, with baseline-based placement | |
 | V137 | all 6 scenes / Key rows: y and heights | minor | Use key heights of about 121 px for rows 1-3 and 125 px for row 4 (40.3/41.7 dp), with 30 px (10 dp) gaps. The row-4 bottom should land at y=2249 and row 1 should start at 1671. | |
-| V138 | all 6 scenes / Number hint digits (row 1) | minor | Move the hints up 2 px (top inset 11 px) and right (right inset about 6-7 px). Use the Gboard/Google Sans style digit face (wider round 0) or a medium weight, at about 23-24 px glyph height. | |
+| V138 | all 6 scenes / Number hint digits (row 1) | minor | Move the hints up 2 px (top inset 11 px) and right (right inset about 6-7 px). Use the Gboard/Google Sans style digit face (wider round 0) or a medium weight, at about 23-24 px glyph height. r4: within 1 px of r03. | r4 |
 | V139 | all 6 scenes / Shift icon | minor | Draw the shift icon about 1.25x larger (about 22-23 dp) with a heavier stroke. | |
-| V140 | all 6 scenes / Backspace icon | minor | Scale the backspace icon about 1.28x (about 26x21 dp) and centre it. | |
-| V141 | all 6 scenes / Enter icon shape and size | minor | Use the keyboard_return glyph and widen it to about 65x42 px (about 22x14 dp). | |
+| V140 | all 6 scenes / Backspace icon | minor | Scale the backspace icon about 1.28x (about 26x21 dp) and centre it. r4: 76x60, ink +1.5%. | r4 |
+| V141 | all 6 scenes / Enter icon shape and size | minor | Use the keyboard_return glyph and widen it to about 65x42 px (about 22x14 dp). r4: 57x36 with square ends, as r03 measures it. | r4 |
 | V142 | all 6 scenes / Emoji key icon | minor | Make the emoji key smiley about 20 dp (60 px). | |
 | V143 | all 6 scenes / Strip left grid (menu) icon | minor | Make the grid icon 56 px (about 18.7 dp) and centre it at x=68 (10 px to the right). | |
 | V144 | all 6 scenes / Suggestion text size and slot centres | minor | Make the strip text about 7% larger. Lay the slots out between the grid icon and the mic like Gboard (dividers at x=391 and 684), so the outer slot centres land at 259 and 813. | |
@@ -447,7 +447,7 @@ An emulator has no paired Mac and no password manager, so the debug build can pr
 | V147 | all (preview_g) / Toolbar icon size | minor | Draw toolbar icons at 56 px (about 18.7 dp, effectively 19 dp) | |
 | V148 | all (preview_g) / Right circular toolbar button | minor | Use diameter 102 px (34 dp), centre x=1010, and show the mic glyph | |
 | V149 | all (preview_g) / Key row y-centres and heights | minor | After the toolbar fix, start row 1 at 1671 and end row 4 at 2249: keys about 121 px with 30 px gaps | |
-| V150 | all (preview_g) / Enter icon shape | minor | Use a wider return arrow (64x40 px), or widen the path's shaft | |
+| V150 | all (preview_g) / Enter icon shape | minor | Use a wider return arrow (64x40 px), or widen the path's shaft. r4: 57x36 with square ends, as r03 measures it. | r4 |
 | V151 | preview_g / Preview glyph | minor | Use the key label colour (#1a1b20 / #e2e2e9) and about 63 px glyph height | |
 | V152 | preview_q / More-keys indicator dots | minor | For keys with long-press alternatives, draw 3 dots (about 6 px each, 29 px total width) about 10 px below the preview glyph | |
 | V153 | preview_q / Preview glyph for q | minor | Same as preview_g: use the label colour and centre the glyph in the circle | |
@@ -462,8 +462,8 @@ An emulator has no paired Mac and no password manager, so the debug build can pr
 | V162 | emoji / Bottom bar vertical position | nit | Bottom bar starts at y 2134 with its centre at y 2200. | |
 | V163 | all, light+dark / Key horizontal geometry | nit | Use 13 px side margins and Gboard's rounding (92/93 px alternating). Edges then land within 1 px of Gboard: right edges at 1066 not 1067, and space starting at 385 not 387. | |
 | V164 | all, light+dark / Key corner radius and colours | nit | No colour change is needed. Optionally lower the corner radius by 1 px, to about 13 px (4.33 dp). | |
-| V165 | all, light+dark / ?123 label, comma, period | nit | Increase the ?123 text by about 5% and make the period dot about 7-8 px. | |
-| V166 | rest_password (light+dark) / Bottom row layout (no emoji key) | nit | Enlarge the done/check glyph to about 58x42 px and move it up about 4 px so that it is centred on the key. | |
+| V165 | all, light+dark / ?123 label, comma, period | nit | Increase the ?123 text by about 5% and make the period dot about 7-8 px. r4: ?123 exact (86x33 light, 90x34 dark); period 8x7 vs 8x8, ink +4.7%. | r4 |
+| V166 | rest_password (light+dark) / Bottom row layout (no emoji key) | nit | Enlarge the done/check glyph to about 58x42 px and move it up about 4 px so that it is centred on the key. r4: Gboard's r03 done check is 53x40; drawn so (ink +0.7%, IoU 0.97). | r4 |
 | V167 | all, light+dark / System nav row (collapse chevron / globe) | nit | No change needed. | |
 | V168 | rest_email, rest_url / Letter key horizontal geometry | nit | Use a 13px side inset and 92.5px key pitch slots so key edges match within 1px. | |
 | V169 | rest_email, rest_url / Key corner radius and colours | nit | No change needed. | |
@@ -476,9 +476,9 @@ An emulator has no paired Mac and no password manager, so the debug build can pr
 | V176 | menu / Drag tooltip | nit | None needed (transient onboarding); optional if a customizable menu is added | |
 | V177 | theme_panel / Keyboard geometry in this scene | nit | See clip_strip rows | |
 | V178 | all / Key horizontal geometry | nit | Shrink keys by 1 px, or apply the 1 px rounding the same way Gboard does | |
-| V179 | all / ?123 / ABC label on bottom-left pill | nit | Increase the label size about 9% and use the Google Sans face | |
+| V179 | all / ?123 / ABC label on bottom-left pill | nit | Increase the label size about 9% and use the Google Sans face. r4: ?123 / ABC exact boxes on the accent key. | r4 |
 | V180 | all 6 scenes / Key horizontal geometry and corner radii | nit | Keys from the middle to the right sit 1 px further right. Round the key x positions to Gboard's 106.67 px pitch starting at x=13 (left inset 13 px, right inset 13 px). | |
-| V181 | all 6 scenes / ?123 label, comma and period glyphs | nit | Make '?123' about 4% larger. Make the comma and period a little larger and 3 px lower (y offset 78 from the key top). | |
+| V181 | all 6 scenes / ?123 label, comma and period glyphs | nit | Make '?123' about 4% larger. Make the comma and period a little larger and 3 px lower (y offset 78 from the key top). r4: ?123 exact; comma and period within 1 px. | r4 |
 | V182 | typo_helo, nextword, emoji_suggest (and others … / Suggestion dividers | nit | Make the dividers 3 px (1 dp) wide, centred on y=1580, at x=391 and 684. | |
 | V183 | all (preview_g) / Horizontal key geometry | nit | Move the side inset 1 px inward (13 px) to match exactly | |
 | V184 | all (preview_g) / Number hint glyphs | nit | Use the same (wider) digit font as the labels and a 7 px right / 12 px top inset | |
