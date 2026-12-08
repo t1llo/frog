@@ -16,8 +16,8 @@
    "words": 100000
   },
   "en": {
-   "bigram_contexts": 20895,
-   "bytes": 3608442,
+   "bigram_contexts": 20894,
+   "bytes": 3608583,
    "chat_corpora": {
     "multiwoz": "fe0c8e65cfcd8462bd33c86e35f21addc84ca82b",
     "taskmaster": "d92cb6af3005f1dc09c39e75e7daf4a04905e00b"
@@ -79,8 +79,8 @@
     "taskmaster TM-3-2020/data/data_18.json": "28dfe3f65c1cd7bab8ed9da0e667ee1aec1561cf41237531f30c889cafb0997d",
     "taskmaster TM-3-2020/data/data_19.json": "7ae99d1237c25519269c3e6969ab0ecd88509828c436cbecb8a86831007c3868"
    },
-   "quadgram_contexts": 49663,
-   "trigram_contexts": 93938,
+   "quadgram_contexts": 49675,
+   "trigram_contexts": 93927,
    "words": 100002
   },
   "es": {

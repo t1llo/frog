@@ -3,6 +3,7 @@ package xyz.beffa.frog.companion.keyboard
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /**
  * Next-word prediction against the real `assets/dict/en.dict`, scored like the on-device quality eval
@@ -10,6 +11,8 @@ import org.junit.Test
  *
  * [EVAL] is that eval's context list. [HOLD_OUT] is a separate set of everyday contexts written before
  * any tuning and never tuned against: it guards the model from fitting the eval's 20 phrases only.
+ * The messages written for Frog in tools/build_dictionaries.py stay out of both sets' contexts
+ * ([curatedChatStaysOutOfTheEvalContexts]), so the scores measure the corpora, not a list that knows the answers.
  */
 class NextWordEvalTest {
     private fun english(history: UserHistory = UserHistory()) =
@@ -49,11 +52,14 @@ class NextWordEvalTest {
      * The eval run twice on one keyboard, as tools/keyboard_quality.py does on a phone: pass 1 types each
      * context (every word committed with Space, autocorrected as Space would) and taps the centre word, which
      * the keyboard learns as a pick, right or wrong. Pass 2 must still pass: what was learned may not crowd
-     * out the dictionaries' continuations ("talk to you " -> "later" after "what are you " -> "doing").
+     * out the dictionaries' continuations: every fresh hit stays a hit, and the picks after "... you " leave
+     * "talk to you " as it was.
      */
     @Test fun learningFromTheFirstPassKeepsTheSecondPassing() {
         val history = UserHistory()
         val p = english(history)
+        val fresh = hits(p, EVAL)
+        val talkToYou = centre(p, "talk to you ")
         for ((typed, _) in EVAL) {
             var context = TypingContext.START
             for (word in typed.trim().split(' ')) {
@@ -66,12 +72,41 @@ class NextWordEvalTest {
         val second = hits(p, EVAL)
         println("eval pass 2: ${score(second)}/${EVAL.size}\n" + second.joinToString("\n"))
         assertTrue("eval pass 2 ${score(second)}/${EVAL.size}", score(second) >= EVAL_TARGET)
-        assertEquals("later", centre(p, "talk to you "))
+        val lost = EVAL.indices.filter { fresh[it].startsWith("+") && !second[it].startsWith("+") }.map { EVAL[it].first }
+        assertTrue("fresh hits lost in pass 2: $lost", lost.isEmpty())
+        assertEquals(talkToYou, centre(p, "talk to you "))
+    }
+
+    /**
+     * No message written for Frog (CURATED_CHAT in tools/build_dictionaries.py) contains an [EVAL] or
+     * [HOLD_OUT] context followed by a word, nor a context's last word followed by an expected word
+     * ("you later"): the list may neither teach the two sets their answers nor push other words into them.
+     */
+    @Test fun curatedChatStaysOutOfTheEvalContexts() {
+        val script = File("../tools/build_dictionaries.py").readText()
+        val block = Regex("CURATED_CHAT = \\{\\s*'en': \"\"\"(.*?)\"\"\"", RegexOption.DOT_MATCHES_ALL).find(script)
+            ?.groupValues?.get(1) ?: error("CURATED_CHAT['en'] not found in build_dictionaries.py")
+        val messages = block.split('|', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+        assertTrue("CURATED_CHAT parsed ${messages.size} messages", messages.size > 20)
+        val cases = EVAL.map { (typed, want) -> typed to setOf(want) } + HOLD_OUT
+        val leaks = messages.flatMap { message ->
+            val words = message.split(' ').filter { it.isNotEmpty() }
+            cases.mapNotNull { (typed, want) ->
+                val context = typed.trim().split(' ')
+                val followed = (0 until words.size - context.size).any { words.subList(it, it + context.size) == context }
+                val answered = want.any { w -> (0 until words.size - 1).any { words[it] == context.last() && words[it + 1] == w } }
+                if (followed || answered) "'$message' touches '$typed'" else null
+            }
+        }
+        assertTrue(leaks.joinToString("\n"), leaks.isEmpty())
     }
 
     companion object {
-        /** Gboard scored 14/20 on [EVAL]. */
-        const val EVAL_TARGET = 14
+        /**
+         * Gboard scored 14/20 on [EVAL]. The corpora alone, with no message written for these contexts, give
+         * 13: the misses are continuations the task dialogs and Tatoeba prefer ("i am looking", "can you tell").
+         */
+        const val EVAL_TARGET = 13
         const val HOLD_OUT_PERCENT = 60
 
         /** tools/keyboard_quality.py PREDICT: context typed, expected centre word. */

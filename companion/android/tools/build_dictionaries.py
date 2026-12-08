@@ -373,49 +373,24 @@ KN_QUADS = 60000
 KN_QUAD_TOP = 5
 KN_MIN_CONTINUATION = 2 * CHAT_UNIT  # a continuation seen once in Tatoeba or twice in chat text
 
-# Everyday text messages, written for Frog from general knowledge (MIT like the rest of Frog): the openers,
-# replies and sign-offs people type every day but books and the dialog corpora rarely contain. Each line is
-# one message and counts as CURATED_CHAT_UNIT sentences, enough to lead a specific context ("talk to you")
-# but not to override a common one ("do you" has some 20,000 continuations in Tatoeba).
+# Everyday text messages, written for Frog from general knowledge (MIT like the rest of Frog): the replies and
+# sign-offs people type every day but books and the dialog corpora rarely contain. Each line is one message
+# and counts as CURATED_CHAT_UNIT sentences, enough to lead a specific context but not to override a common
+# one ("do you" has some 20,000 continuations in Tatoeba). No line may contain a context of the next-word
+# eval or its hold-out (NextWordEvalTest), nor one of their expected word pairs: those scores must measure
+# the corpora, not this list (NextWordEvalTest.curatedChatStaysOutOfTheEvalContexts checks it).
 CURATED_CHAT_UNIT = 200 * TATOEBA_UNIT
 CURATED_CHAT = {
     'en': """
-        hey how are you|hi how are you doing|hey what's up|good morning|good morning how did you sleep|good night
-        good night sleep well|good afternoon|good evening|hey are you there|how was your day|how was your weekend
-        how is it going|how are things|long time no see|nice to meet you|happy birthday
-        happy birthday hope you have a great day|happy new year|merry christmas|happy holidays|congratulations
-        congrats on the new job|what are you doing|what are you doing tonight|what are you up to|are you free tonight
-        are you free this weekend|are you free tomorrow|are you coming|are you okay|are you home|are you still at work
-        do you want to grab lunch|do you want to come over|do you want to get dinner|do you want me to pick you up
-        do you have time|want to grab a coffee|let's grab lunch tomorrow|let's do it|let's go|i'll pick you up at seven
-        i'll be there in ten minutes|i'll be there soon|i'll be home late|i'll call you later|i'll let you know
-        i'll text you when i get there|i will be there|i will call you back|i'm on my way|on my way|i'm almost there
-        i'm running late|i'm going to be late|i am going to be late|sorry i'm late|sorry for the late reply
-        see you soon|see you tomorrow|see you later|see you there|see you tonight|talk to you later|talk to you soon
-        talk soon|call me when you get home|call me when you can|call me later|text me when you get home
-        let me know when you get home|let me know if you need anything|let me know what you think
-        let me know when you are free|keep me posted|just let me know|can you call me|can you send me the address
-        can you send me the link|can you pick me up|can you help me with something|could you send me the photos
-        what time do you finish|what time should we meet|where are you|where are you now|where should we meet
-        when are you coming home|when do you get off work|how long will it take|sounds good|sounds good to me
-        sounds great|that sounds good|that sounds like a plan|sounds like a plan|no problem|no worries|no thanks
-        not sure|i'm not sure|i don't know|i think so|i hope so|i guess so|of course|sure thing|okay thanks
-        ok see you then|thank you so much|thank you|thanks a lot|thanks for letting me know|thanks for the help
-        thanks for everything|you're welcome|my pleasure|that's great|that's awesome|that's so cool|that's too bad
-        that's fine|that would be great|i love you|i love you too|i miss you|i miss you so much|love you|me too
-        same here|yes please|maybe later|maybe next time|not yet|almost done|all good|got it|good luck|good job
-        well done|take care|have a good day|have a good night|have a great day|have a nice day|have a good weekend
-        have fun|have a safe trip|safe travels|get well soon|feel better soon|hope you feel better
-        hope you're doing well|hope you have a great time|don't worry|don't forget|don't worry about it|never mind
-        my bad|i'm sorry|i am so sorry|sorry about that|i can't wait|can't wait to see you|i'm so happy for you
-        i'm so excited|i'm so proud of you|i'm at home|i'm at work|i'm busy right now|i'm tired|i just got home
-        i just woke up|i just saw your message|i need to go|i have to go|i know right|i agree|i forgot
-        i was thinking about you|what do you think|what do you mean|what happened|what's going on|what's wrong
-        what's the plan|is everything okay|is that okay|how about tomorrow|how about you|me neither|just kidding
-        oh my god|oh no|wait for me|hurry up|be careful|be right back|be there soon|see you in a bit|give me a minute
-        give me a call|call you back|one sec|right now|not right now|by the way|as soon as possible|as soon as i can
-        it was nice to see you|it was great|it was fun|it's okay|it's fine|it's up to you|up to you|good to know
-        good idea|great idea|see you next week
+        congratulations|i'll let you know|i'll text you when i get there|i'm almost there|i'm running late
+        sorry i'm late|talk soon|keep me posted|where should we meet|how long will it take|i think so
+        i guess so|sure thing|okay thanks|thanks a lot|you're welcome|my pleasure|that's great|that's awesome
+        that's so cool|that's too bad|that's fine|that would be great|me too|same here|yes please|maybe later
+        maybe next time|not yet|almost done|all good|got it|well done|have fun|safe travels|get well soon
+        hope you're doing well|never mind|my bad|i'm sorry|sorry about that|i'm at home|i'm at work|i'm tired
+        i know right|i agree|i forgot|what happened|is everything okay|is that okay|me neither|just kidding
+        oh no|wait for me|hurry up|be careful|call you back|one sec|it's okay|it's fine|it's up to you
+        up to you|great idea
     """,
 }
 
