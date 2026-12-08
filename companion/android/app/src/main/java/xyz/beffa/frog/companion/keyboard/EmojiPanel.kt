@@ -197,11 +197,14 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         header.invalidate()
         bar.invalidate()
         sticky.invalidate()
-        // Recently used comes first when it has anything, so the top of the grid is the opening tab.
-        jumpTo(0)
+        // Open on Recently used when it has anything, else on Smileys.
+        val open = EmojiPanelLayout.opening(
+            IntArray(sections.size) { sections[it].tab },
+            IntArray(sections.size) { sections[it].items.size },
+        )
+        jumpTo(if (open.section >= 0) grid.topOf(open.section) else 0)
         headerScroll.scrollTo(0, 0)
-        val recent = sections.firstOrNull()?.takeIf { it.tab == EmojiPanelLayout.TAB_RECENT }?.items?.size ?: 0
-        header.selectTab(EmojiPanelLayout.initialTab(recent), follow = false)
+        header.selectTab(open.tab, follow = false)
     }
 
     private fun emojiSections(): Array<Section> {

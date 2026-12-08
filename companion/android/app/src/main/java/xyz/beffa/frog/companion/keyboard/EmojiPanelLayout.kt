@@ -117,6 +117,18 @@ object EmojiPanelLayout {
     const val TAB_RECENT = 0
     const val TAB_SMILEYS = 1
 
-    /** Gboard opens on Recently used when there is something in it, else on Smileys. */
-    fun initialTab(recentCount: Int): Int = if (recentCount > 0) TAB_RECENT else TAB_SMILEYS
+    /** Where the panel opens: the header [tab] to highlight and the grid [section] to scroll to (-1: none). */
+    class Opening(val tab: Int, val section: Int)
+
+    /**
+     * Gboard opens on Recently used when there is something in it, else on the first category
+     * (Smileys). [sectionTabs] and [sectionSizes] describe the grid's sections in order; a section
+     * with nothing in it is never opened on. An empty grid (catalog still loading) highlights Smileys.
+     */
+    fun opening(sectionTabs: IntArray, sectionSizes: IntArray): Opening {
+        val n = minOf(sectionTabs.size, sectionSizes.size)
+        for (i in 0 until n) if (sectionTabs[i] == TAB_RECENT && sectionSizes[i] > 0) return Opening(TAB_RECENT, i)
+        for (i in 0 until n) if (sectionTabs[i] != TAB_RECENT && sectionSizes[i] > 0) return Opening(sectionTabs[i], i)
+        return Opening(TAB_SMILEYS, -1)
+    }
 }

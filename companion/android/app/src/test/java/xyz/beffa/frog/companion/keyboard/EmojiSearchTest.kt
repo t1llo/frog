@@ -29,6 +29,10 @@ class EmojiSearchTest {
         assertEquals("🍉", en.search("watermelon").first())
     }
 
+    @Test fun findsTheKeycapNumberSign() {
+        assertTrue("#️⃣" in en.search("keycap"))
+    }
+
     @Test fun matchesWordStartsOnly() {
         val ant = en.search("ant")
         assertEquals("🐜", ant.first())

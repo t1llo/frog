@@ -81,8 +81,33 @@ class EmojiPanelLayoutTest {
         assertEquals(EmojiPanelLayout.BAR_DELETE, EmojiPanelLayout.barItemAt(1079f, c))
     }
 
-    @Test fun opensOnRecentsOnlyWhenThereAreAny() {
-        assertEquals(EmojiPanelLayout.TAB_RECENT, EmojiPanelLayout.initialTab(3))
-        assertEquals(EmojiPanelLayout.TAB_SMILEYS, EmojiPanelLayout.initialTab(0))
+    @Test fun opensOnRecentsWhenThereAreAny() {
+        // Recently used (tab 0) first, then the nine categories (tabs 1..9).
+        val o = EmojiPanelLayout.opening(intArrayOf(0, 1, 2, 3), intArrayOf(5, 120, 300, 90))
+        assertEquals(EmojiPanelLayout.TAB_RECENT, o.tab)
+        assertEquals(0, o.section)
+    }
+
+    @Test fun opensOnSmileysWithoutRecents() {
+        // The panel leaves the Recently used section out when it is empty...
+        val absent = EmojiPanelLayout.opening(intArrayOf(1, 2, 3), intArrayOf(120, 300, 90))
+        assertEquals(EmojiPanelLayout.TAB_SMILEYS, absent.tab)
+        assertEquals(0, absent.section)
+        // ...and an empty one is skipped as well.
+        val empty = EmojiPanelLayout.opening(intArrayOf(0, 1, 2), intArrayOf(0, 120, 300))
+        assertEquals(EmojiPanelLayout.TAB_SMILEYS, empty.tab)
+        assertEquals(1, empty.section)
+    }
+
+    @Test fun opensOnRecentsWhereverTheSectionSits() {
+        val o = EmojiPanelLayout.opening(intArrayOf(1, 0, 2), intArrayOf(120, 4, 300))
+        assertEquals(EmojiPanelLayout.TAB_RECENT, o.tab)
+        assertEquals(1, o.section)
+    }
+
+    @Test fun emptyGridHighlightsSmileysAndScrollsNowhere() {
+        val o = EmojiPanelLayout.opening(IntArray(0), IntArray(0))
+        assertEquals(EmojiPanelLayout.TAB_SMILEYS, o.tab)
+        assertEquals(-1, o.section)
     }
 }
