@@ -371,7 +371,7 @@ class FrogKeyboardService :
                 when (reopenPanel) {
                     Strip.ActivePanel.CLIPBOARD -> openClipPanel(animate = false)
                     Strip.ActivePanel.LANGUAGE -> openQuickPanel(QuickPanel.Mode.LANGUAGE, animate = false)
-                    Strip.ActivePanel.APPEARANCE -> openQuickPanel(QuickPanel.Mode.APPEARANCE, animate = false)
+                    Strip.ActivePanel.APPEARANCE -> Unit
                     Strip.ActivePanel.EMOJI -> openEmoji(animate = false)
                     Strip.ActivePanel.MENU -> openMenu(animate = false)
                     Strip.ActivePanel.TEXT_EDIT -> openTextEdit(animate = false)
@@ -1332,7 +1332,7 @@ class FrogKeyboardService :
             ToolbarTool.MAC -> openQuickPanel(QuickPanel.Mode.MAC)
             ToolbarTool.CLIPBOARD -> openClipPanel()
             ToolbarTool.SETTINGS -> openApp(settings = true)
-            ToolbarTool.THEME -> openQuickPanel(QuickPanel.Mode.APPEARANCE)
+            ToolbarTool.THEME -> openThemePage()
         }
     }
 
@@ -1508,8 +1508,12 @@ class FrogKeyboardService :
         if (strip?.activePanel == Strip.ActivePanel.LANGUAGE) onBackFromPanel() else openQuickPanel(QuickPanel.Mode.LANGUAGE)
     }
 
-    override fun onAppearanceButton() {
-        if (strip?.activePanel == Strip.ActivePanel.APPEARANCE) onBackFromPanel() else openQuickPanel(QuickPanel.Mode.APPEARANCE)
+    override fun onAppearanceButton() = openThemePage()
+
+    /** Gboard's palette opens its full-screen Theme page and the keyboard steps aside; so does Frog's. */
+    private fun openThemePage() {
+        if (strip?.activePanel != Strip.ActivePanel.NONE) closePanel(animate = false)
+        openApp(theme = true)
     }
 
     private fun showPanelAnimated(target: View, animate: Boolean) {
@@ -1556,21 +1560,12 @@ class FrogKeyboardService :
         q.fixedHeight = k.height
         when (mode) {
             QuickPanel.Mode.LANGUAGE -> q.showLanguage(keyLayout, suggestionLanguages)
-            QuickPanel.Mode.APPEARANCE -> q.showAppearance(
-                prefs.themeStyle,
-                prefs.heightPreset,
-                prefs.bottomLift,
-                prefs.numberRow,
-                prefs.autocorrect,
-                prefs.autoCapitalize,
-            )
             QuickPanel.Mode.MAC -> q.showMac(macState())
         }
         k.visibility = View.INVISIBLE
         showPanelAnimated(q, animate)
         strip?.activePanel = when (mode) {
             QuickPanel.Mode.LANGUAGE -> Strip.ActivePanel.LANGUAGE
-            QuickPanel.Mode.APPEARANCE -> Strip.ActivePanel.APPEARANCE
             QuickPanel.Mode.MAC -> Strip.ActivePanel.MAC
         }
         refreshStrip()
@@ -1671,37 +1666,6 @@ class FrogKeyboardService :
         }
         quickPanel?.showLanguage(keyLayout, suggestionLanguages)
         refreshStrip()
-    }
-
-    override fun onPickThemeStyle(style: KeyboardThemeStyle) {
-        prefs.themeStyle = style
-        rebuildInputView(reopenPanel = Strip.ActivePanel.APPEARANCE)
-    }
-
-    override fun onPickHeight(height: KeyboardHeight) {
-        prefs.heightPreset = height
-        rebuildInputView(reopenPanel = Strip.ActivePanel.APPEARANCE)
-    }
-
-    override fun onPickLift(lift: KeyboardLift) {
-        prefs.bottomLift = lift
-        rebuildInputView(reopenPanel = Strip.ActivePanel.APPEARANCE)
-    }
-
-    override fun onToggleNumberRow() {
-        prefs.numberRow = !prefs.numberRow
-        rebuildInputView(reopenPanel = Strip.ActivePanel.APPEARANCE)
-    }
-
-    override fun onToggleAutocorrect() {
-        prefs.autocorrect = !prefs.autocorrect
-        quickPanel?.showAppearance(prefs.themeStyle, prefs.heightPreset, prefs.bottomLift, prefs.numberRow, prefs.autocorrect, prefs.autoCapitalize)
-    }
-
-    override fun onToggleAutoCapitalize() {
-        prefs.autoCapitalize = !prefs.autoCapitalize
-        quickPanel?.showAppearance(prefs.themeStyle, prefs.heightPreset, prefs.bottomLift, prefs.numberRow, prefs.autocorrect, prefs.autoCapitalize)
-        updateAutoShift()
     }
 
     override fun onSwitchSystemKeyboard() {
@@ -2174,12 +2138,14 @@ class FrogKeyboardService :
         return runCatching { ic.commitContent(info, InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null) }.getOrDefault(false)
     }
 
-    private fun openApp(settings: Boolean = false) {
-        startActivity(
-            Intent(this, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                .putExtra(MainActivity.EXTRA_OPEN_SETTINGS, settings),
-        )
+    /** Opens the app: its Settings, the keyboard's Theme page alone (no animation, like Gboard's), or Home. */
+    private fun openApp(settings: Boolean = false, theme: Boolean = false) {
+        val intent = Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(MainActivity.EXTRA_OPEN_SETTINGS, settings)
+            .putExtra(MainActivity.EXTRA_OPEN_THEME, theme)
+        if (theme) intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        startActivity(intent)
     }
 
     // endregion
