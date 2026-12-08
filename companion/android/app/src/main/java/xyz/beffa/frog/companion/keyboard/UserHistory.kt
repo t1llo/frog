@@ -17,7 +17,8 @@ import java.util.Locale
  */
 class UserHistory(
     private val maxWords: Int = 3_000,
-    private val maxPairs: Int = 5_000,
+    /** Continuations kept, after one word and after two words alike (each word typed adds up to two). */
+    private val maxPairs: Int = 10_000,
     private val maxBlocked: Int = 1_000,
 ) {
     class Word(var display: String, var count: Int)
