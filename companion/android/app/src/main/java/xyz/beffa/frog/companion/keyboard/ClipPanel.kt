@@ -307,6 +307,8 @@ class ClipPanel(
      * [Listener.onMacTap]; there is no edit mode or touch-and-hold menu here. [resetScroll] on a fresh open.
      */
     fun showMac(page: MacPageModel.Page, resetScroll: Boolean = false) {
+        // A refresh that changes nothing (a link or history emission) keeps the tiles as they are.
+        if (!resetScroll && page == mac) return
         mac = page
         entries = page.macClips.take(MAX_ITEMS)
         enabled = true
@@ -346,36 +348,33 @@ class ClipPanel(
         }
     }
 
-    /**
-     * The Mac page, top to bottom ([MacPageModel.sections]): labels spaced as the clipboard's (the first
-     * baseline 29 px down, a later one 65 px under what is above it), then the pill or the tiles.
-     */
+    /** The Mac page, top to bottom, as [MacPageModel.layout] lays it out. */
     private fun renderMac(page: MacPageModel.Page) {
         content.removeAllViews()
-        for ((i, section) in MacPageModel.sections(page).withIndex()) {
-            val label = MacPageModel.label(section, page)
-            val topGap = if (i == 0) ClipPanelModel.LABEL_FIRST_BASELINE_DP else ClipPanelModel.LABEL_NEXT_BASELINE_DP
-            if (label != null) content.addView(LabelView(label, theme.dp(topGap)))
-            when (section) {
-                MacPageModel.Section.PAIR -> content.addView(pairPill())
-                // The status label stands alone over the send tile's label.
-                MacPageModel.Section.STATUS -> Unit
-                MacPageModel.Section.SEND -> content.addView(grid(listOf(sendTile(page)), labelled = true))
-                MacPageModel.Section.FROM_MAC -> content.addView(grid(entries.map(::clipTile), labelled = true))
-                MacPageModel.Section.TIPS -> content.addView(grid(MacPageModel.tips(page).map(::tipTile), labelled = true))
+        for (block in MacPageModel.layout(page)) {
+            when (block) {
+                is MacPageModel.Block.Label -> content.addView(LabelView(block.text, theme.dp(block.topGapDp)))
+                MacPageModel.Block.PairPill -> content.addView(pairPill())
+                is MacPageModel.Block.Grid -> content.addView(grid(block.tiles.map(::macTile), labelled = true))
             }
         }
+    }
+
+    private fun macTile(tile: MacPageModel.Tile): TileView = when (tile) {
+        is MacPageModel.Tile.Send -> sendTile(tile)
+        is MacPageModel.Tile.Clip -> clipTile(tile.entry)
+        is MacPageModel.Tile.TipCard -> tipTile(tile.tip)
     }
 
     /**
      * "SEND TO MAC": a clip tile holding what is on the clipboard now (two lines at most) with the
      * send glyph where a clip's badges go; a tap sends it. With nothing to send it is drawn disabled.
      */
-    private fun sendTile(page: MacPageModel.Page): TileView {
-        val clip = page.clip
-        val tap = MacPageModel.sendTap(page)
+    private fun sendTile(tile: MacPageModel.Tile.Send): TileView {
+        val tap = tile.tap
+        val clip = tile.text.takeIf { tap != null }
         return TileView(
-            clip ?: MacPageModel.NO_CLIP_TEXT,
+            tile.text,
             null,
             null,
             maxLines = MacPageModel.SEND_MAX_LINES,

@@ -55,7 +55,82 @@ class MacPageModelTest {
         assertEquals(1, tips.size)
         assertEquals(ClipPanelModel.TipIcon.PAIR, tips[0].icon)
         assertEquals("Mac", MacPageModel.title(p))
-        assertEquals(MacPageModel.Tap.Pair, MacPageModel.Tap.Pair)
+        // Laid out: the pill first (no label over it), then the TIPS label and its one tip card.
+        assertEquals(
+            listOf(
+                MacPageModel.Block.PairPill,
+                MacPageModel.Block.Label("TIPS", ClipPanelModel.LABEL_NEXT_BASELINE_DP),
+                MacPageModel.Block.Grid(listOf(MacPageModel.Tile.TipCard(tips[0]))),
+            ),
+            MacPageModel.layout(p),
+        )
+    }
+
+    @Test fun pairedLayoutIsLabelsAndClipboardGrids() {
+        val clips = listOf(mac("a", 3), mac("b", 2), mac("c", 1))
+        val p = page(clips = clips)
+        val blocks = MacPageModel.layout(p)
+        val first = ClipPanelModel.LABEL_FIRST_BASELINE_DP
+        val next = ClipPanelModel.LABEL_NEXT_BASELINE_DP
+        assertEquals(
+            listOf(
+                MacPageModel.Block.Label("MY MAC · CONNECTED", first),
+                MacPageModel.Block.Label("SEND TO MAC", next),
+                MacPageModel.Block.Grid(listOf(MacPageModel.Tile.Send("Call Anna back", MacPageModel.Tap.Send))),
+                MacPageModel.Block.Label("FROM YOUR MAC", next),
+                MacPageModel.Block.Grid(clips.map { MacPageModel.Tile.Clip(it) }),
+                MacPageModel.Block.Label("TIPS", next),
+                MacPageModel.Block.Grid(MacPageModel.tips(p).map { MacPageModel.Tile.TipCard(it) }),
+            ),
+            blocks,
+        )
+        // No pill on a paired page; every tile sits in a grid, the clipboard's two columns.
+        assertTrue(blocks.none { it == MacPageModel.Block.PairPill })
+        val fromMac = blocks[4] as MacPageModel.Block.Grid
+        val h = ClipPanelModel.cardHeightDp(1, ClipPanelModel.CLIP_FIRST_BASELINE_DP).toInt()
+        val n = fromMac.tiles.size
+        val columns = IntArray(n)
+        val tops = IntArray(n)
+        ClipPanelModel.place(IntArray(n) { h }, n, 8, columns, tops)
+        assertEquals(listOf(0, 1, 0), columns.toList())
+        // Nothing to send: the send tile says so and has no tap.
+        val empty = MacPageModel.layout(page(clip = null))
+        assertEquals(MacPageModel.Block.Grid(listOf(MacPageModel.Tile.Send(MacPageModel.NO_CLIP_TEXT, null))), empty[2])
+        // Without Mac clips there is no FROM YOUR MAC label or grid.
+        assertTrue(empty.none { it is MacPageModel.Block.Label && it.text == "FROM YOUR MAC" })
+    }
+
+    @Test fun theLaidOutMacTileTapPastesAndTheSendTileSends() {
+        val clip = mac("a", 1, text = "from the Mac")
+        val blocks = MacPageModel.layout(page(clips = listOf(clip)))
+        val tiles = blocks.filterIsInstance<MacPageModel.Block.Grid>().flatMap { it.tiles }
+        val listener = RecordingListener()
+        MacPageModel.dispatch(tiles.filterIsInstance<MacPageModel.Tile.Clip>().single().tap, listener)
+        assertSame(clip, listener.pasted)
+        assertEquals(0, listener.sends)
+        MacPageModel.dispatch(tiles.filterIsInstance<MacPageModel.Tile.Send>().single().tap!!, listener)
+        assertEquals(1, listener.sends)
+    }
+
+    @Test fun theSendPreviewIsReadAgainOnlyWhenTheClipboardChanges() {
+        val cache = MacPageModel.PreviewCache()
+        var reads = 0
+        fun read(text: String?): () -> String? = { reads++; text }
+        // Copy A, open the page: read once; refreshes with the same clip do not read it again.
+        assertEquals("A", cache.get(100L, read("A")))
+        assertEquals("A", cache.get(100L, read("ignored")))
+        assertEquals(1, reads)
+        // Copy B while the page is open: the next refresh shows (and so sends) B.
+        assertEquals("B", cache.get(200L, read("B")))
+        assertEquals(2, reads)
+        // The clipboard cleared: nothing to send, then a new copy is read.
+        assertNull(cache.get(null, read("never")))
+        assertEquals(2, reads)
+        assertEquals("C", cache.get(200L, read("C")))
+        // A clip without a timestamp is read every time.
+        assertEquals("D", cache.get(0L, read("D")))
+        assertEquals("E", cache.get(0L, read("E")))
+        assertEquals(5, reads)
     }
 
     @Test fun fromYourMacListsOnlyTheMacsClipsNewestFirstAtTheClipboardsCap() {

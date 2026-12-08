@@ -232,6 +232,7 @@ class FrogKeyboardService :
         audioManager = getSystemService(AudioManager::class.java)
         sync = ClipSync(this) { copy -> onLocalCopy(copy) }
         sync.start()
+        runCatching { clipboardManager()?.addPrimaryClipChangedListener(macClipListener) }
         glideEngine = GlideEngine()
 
         val controller = CompanionApp.controller(this)
@@ -263,6 +264,7 @@ class FrogKeyboardService :
         stripRefresher.cancel()
         strip?.removeCallbacks(chipTimer)
         sync.stop()
+        runCatching { clipboardManager()?.removePrimaryClipChangedListener(macClipListener) }
         suggestionEngine.close()
         glideEngine?.close()
         scope.cancel()
@@ -293,7 +295,7 @@ class FrogKeyboardService :
         appliedAppearanceKey = appearanceKey()
         floating = floatingPrefs.load(landscape())
         val keyboard = KeyboardView(this, theme, this)
-        val stripView = Strip(this, theme, this)
+        val stripView = Strip(this, theme, this).apply { floatingOn = floating.enabled }
         val searchBar = EmojiSearchBar(this, theme, this).apply { visibility = View.GONE }
         val clips = ClipPanel(this, theme, this).apply { visibility = View.GONE }
         val quick = QuickPanel(this, theme, this).apply { visibility = View.GONE }
@@ -2222,9 +2224,15 @@ class FrogKeyboardService :
      */
     private fun clipPreview(): String? {
         val cm = clipboardManager() ?: return null
-        val desc = runCatching { cm.primaryClipDescription }.getOrNull() ?: return null
+        val desc = runCatching { cm.primaryClipDescription }.getOrNull()
+        // The clip itself is read only when it changed ([MacPageModel.PreviewCache]).
+        return macPreview.get(desc?.timestamp) { desc?.let { readClipPreview(cm, it) } }
+    }
+
+    private fun readClipPreview(cm: android.content.ClipboardManager, desc: android.content.ClipDescription): String? {
         val item = runCatching { cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0) }.getOrNull() ?: return null
-        val text = item.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        val text = item.text?.let { it.subSequence(0, minOf(it.length, MacPageModel.PREVIEW_CHARS * 2)) }
+            ?.toString()?.trim()?.takeIf { it.isNotEmpty() }
         if (text != null) {
             val sensitive = desc.extras?.getBoolean(ClipSync.EXTRA_IS_SENSITIVE, false) == true && !ClipRules.isOneTimeCode(text)
             return if (sensitive) MacPageModel.MASKED else text.take(MacPageModel.PREVIEW_CHARS)
@@ -2234,6 +2242,17 @@ class FrogKeyboardService :
             desc.hasMimeType("image/*") -> "Image"
             else -> "File"
         }
+    }
+
+    /** The send tile's preview, kept until the clipboard changes. */
+    private val macPreview = MacPageModel.PreviewCache()
+
+    /**
+     * Any clipboard change (also a clip ClipSync skips: Frog's own Mac clip, a sensitive or unreadable
+     * one) refreshes an open Mac page, so its send tile shows, and sends, what is on the clipboard now.
+     */
+    private val macClipListener = android.content.ClipboardManager.OnPrimaryClipChangedListener {
+        if (strip?.activePanel == Strip.ActivePanel.MAC) showMacPage()
     }
 
     /** The Mac page and its header (title, send-copies switch), from the current link. */

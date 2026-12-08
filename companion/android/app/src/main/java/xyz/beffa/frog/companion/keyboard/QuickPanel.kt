@@ -117,10 +117,78 @@ object MacPageModel {
             )
         }
 
+    /** One piece of the page, top to bottom ([layout]); [ClipPanel] turns each into its own view. */
+    sealed interface Block {
+        /** A "RECENT"-style label whose baseline sits [topGapDp] under what is above it. */
+        data class Label(val text: String, val topGapDp: Float) : Block
+        /** The tonal "Pair a Mac" pill; a tap is [Tap.Pair]. */
+        data object PairPill : Block
+        /** Tiles in the clipboard's two-column staggered grid ([ClipPanelModel.place]). */
+        data class Grid(val tiles: List<Tile>) : Block
+    }
+
+    /** A grid tile: the send tile, a clip from the Mac, or a tip card. */
+    sealed interface Tile {
+        /** "SEND TO MAC": [text] in at most [SEND_MAX_LINES] lines; drawn disabled when [tap] is null. */
+        data class Send(val text: String, val tap: Tap?) : Tile
+        /** A clip from the Mac, drawn as a clipboard tile; a tap pastes it ([clipTap]). */
+        data class Clip(val entry: ClipEntry) : Tile {
+            val tap: Tap get() = clipTap(entry)
+        }
+        data class TipCard(val tip: ClipPanelModel.Tip) : Tile
+    }
+
+    /**
+     * The page, top to bottom: each section's label (the first baseline 29 px under the top, a later
+     * one 65 px under what is above, as on the clipboard), then the pill or its grid. The status label
+     * stands alone over the send tile's label.
+     */
+    fun layout(page: Page): List<Block> = buildList {
+        for ((i, section) in sections(page).withIndex()) {
+            val gap = if (i == 0) ClipPanelModel.LABEL_FIRST_BASELINE_DP else ClipPanelModel.LABEL_NEXT_BASELINE_DP
+            label(section, page)?.let { add(Block.Label(it, gap)) }
+            when (section) {
+                Section.PAIR -> add(Block.PairPill)
+                Section.STATUS -> Unit
+                Section.SEND -> add(Block.Grid(listOf(Tile.Send(page.clip ?: NO_CLIP_TEXT, sendTap(page)))))
+                Section.FROM_MAC -> add(Block.Grid(page.macClips.take(ClipPanelModel.MAX_CLIPS).map { Tile.Clip(it) }))
+                Section.TIPS -> add(Block.Grid(tips(page).map { Tile.TipCard(it) }))
+            }
+        }
+    }
+
     /** The send tile's tap: nothing while there is nothing to send (the tile is disabled then). */
     fun sendTap(page: Page): Tap? = if (page.clip != null) Tap.Send else null
 
     fun clipTap(entry: ClipEntry): Tap = Tap.Paste(entry)
+
+    /**
+     * The send tile's preview, read from the clipboard again only when the clip changed: keyed by its
+     * description's timestamp, so a page refresh (a link or history change) never copies a large clip
+     * across the binder on the main thread. A clipboard without a clip has no preview; a clip without a
+     * timestamp (0) is read every time.
+     */
+    class PreviewCache {
+        private var stamp = NONE
+        private var preview: String? = null
+
+        /** [stamp]: the clip description's timestamp, or null for an empty clipboard; [read] reads the clip. */
+        fun get(stamp: Long?, read: () -> String?): String? {
+            if (stamp == null) {
+                this.stamp = NONE
+                preview = null
+                return null
+            }
+            if (stamp > 0L && stamp == this.stamp) return preview
+            preview = read()
+            this.stamp = if (stamp > 0L) stamp else NONE
+            return preview
+        }
+
+        private companion object {
+            const val NONE = Long.MIN_VALUE
+        }
+    }
 
     /** Runs [tap] on [listener]: the same calls the service makes for the clipboard and the Mac button. */
     fun dispatch(tap: Tap, listener: QuickPanel.Listener) = when (tap) {
