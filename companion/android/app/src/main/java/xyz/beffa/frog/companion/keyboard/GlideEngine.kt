@@ -76,7 +76,8 @@ class GlideEngine {
                 Log.w(TAG, "no glide words for $languages on keys '$keyChars'; glide typing is off")
                 indexes = null
             } else {
-                val learnedIndex = if (learned.isEmpty()) null else GlideIndex.build(keyChars, listOf(LearnedLexicon(learned, minCount = LEARNED_MIN_COUNT)))
+                // The person's own words are common to them: the strip shows them while a glide is drawn.
+                val learnedIndex = if (learned.isEmpty()) null else GlideIndex.build(keyChars, listOf(LearnedLexicon(learned, minCount = LEARNED_MIN_COUNT)), commonFrom = Float.NEGATIVE_INFINITY)
                 val learnedWords = learned.filter { it.second >= LEARNED_MIN_COUNT }
                 indexes = Indexes(baseKey, base, learnedIndex?.takeIf { it.wordCount > 0 }, sources, languages, learnedWords)
             }
@@ -136,7 +137,7 @@ class GlideEngine {
                 }
             // Enough candidates, looking far enough below the best, for GlideRules.liveGuess to pass over
             // rare words half the path happens to fit.
-            val result = decoder.decode(stroke.keyboard, stroke.xs, stroke.ys, stroke.size, context, max = LIVE_CANDIDATES, margin = GlideRules.LIVE_RARE_MARGIN)
+            val result = decoder.decode(stroke.keyboard, stroke.xs, stroke.ys, stroke.size, context, max = LIVE_CANDIDATES, margin = GlideRules.LIVE_DECODE_MARGIN)
             main.post { if (seq == liveSeq) onResult(result) }
         }, LIVE, SystemClock.uptimeMillis())
     }

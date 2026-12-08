@@ -95,45 +95,75 @@ object GlideRules {
 
     /**
      * The live word to show for a glide in progress, from the decoder's [candidates] (best first, from a
-     * decode as wide as [LIVE_MARGIN]), or null to keep what is shown. Half a path often fits a rare word
-     * best ("wiki" or "Wei" halfway through w-o-r-l-d, "hajj" through h-e-l-l-o), where Gboard shows
-     * the common word the stroke is heading for ("would", "work", "hell"). So the guess is the best
-     * common word (prior at least [COMMON_PRIOR]) within [LIVE_MARGIN] of the best score whose path
-     * the trace resembles (a [GestureDecoder.Candidate.fit] of at least -[LIVE_MIN_FIT]), ranked with
-     * [LIVE_PRIOR_WEIGHT] more weight on how common it is, an apostrophe form giving way to its plain
-     * twin ("hell", not "he'll"). A rare word is shown only when the path fits it about as well as a
-     * finished glide fits its word (a [GestureDecoder.Candidate.fit] of at least -[LIVE_RARE_FIT]) and no
-     * common word comes within [LIVE_RARE_MARGIN] of it: the path then surely means it. Otherwise, with
-     * no common word close enough, null. The finished glide decides on its own (a rare word the whole
-     * path fits is typed).
+     * decode as wide as [LIVE_DECODE_MARGIN]), or null to keep what is shown; [GlideLiveGuess] adds what
+     * successive updates tell. Half a path often fits a rare word best ("wiki" or "Wei" halfway through
+     * w-o-r-l-d, "hajj" through h-e-l-l-o), where Gboard shows the common word the stroke is heading
+     * for ("would", "work", "hell"). So the guess is the best scoring common word
+     * ([GestureDecoder.Candidate.common]) within [LIVE_MARGIN] of the best score whose path the trace
+     * resembles (a [GestureDecoder.Candidate.fit] of at least -[minFit]), an apostrophe form giving
+     * way to its plain twin ("hell", not "he'll").
+     *
+     * A rare best word is shown instead when no such common word comes within [LIVE_RARE_LEAD] of it and
+     * the path fits it as a finished glide fits its word: a fit of at least -[LIVE_RARE_FIT] with a lead
+     * of [LIVE_RARE_CLEAR] over every other word, or, for a long word (whose fit adds up over more
+     * keys), a lead of [LIVE_CLEAR_LEAD].
+     * A rare name ("Wei", "Weldon") must fit within [LIVE_NAME_FIT] and lead the common words by
+     * [LIVE_NAME_LEAD]; an acronym of a rare word ("HF", "WWII") never shows. Otherwise, with no common
+     * word close enough, null. The finished glide decides on its own (a rare word the whole path fits is
+     * typed).
      */
-    fun liveGuess(candidates: List<GestureDecoder.Candidate>): String? {
+    fun liveGuess(candidates: List<GestureDecoder.Candidate>, minFit: Float = LIVE_MIN_FIT): String? {
         val best = candidates.firstOrNull() ?: return null
         var pick: GestureDecoder.Candidate? = null
-        var pickScore = -Float.MAX_VALUE
-        var bestCommon = -Float.MAX_VALUE
         for (c in candidates) {
-            if (c.prior < COMMON_PRIOR) continue
-            if (c.score > bestCommon) bestCommon = c.score
-            if (best.score - c.score > LIVE_MARGIN || c.fit < -LIVE_MIN_FIT || hasPlainTwin(c.word, candidates)) continue
-            val s = c.score + LIVE_PRIOR_WEIGHT * c.prior
-            if (s > pickScore) {
-                pick = c
-                pickScore = s
-            }
+            if (!c.common || best.score - c.score > LIVE_MARGIN || c.fit < -minFit || hasPlainTwin(c.word, candidates)) continue
+            if (pick == null || c.score > pick.score) pick = c
         }
-        if (best.prior < COMMON_PRIOR && best.fit >= -LIVE_RARE_FIT && best.score - bestCommon >= LIVE_RARE_MARGIN) return best.word
+        if (!best.common && rareShows(best, pick, candidates)) return best.word
         return pick?.word
     }
+
+    private fun rareShows(best: GestureDecoder.Candidate, pick: GestureDecoder.Candidate?, candidates: List<GestureDecoder.Candidate>): Boolean {
+        if (isAcronym(best.word)) return false
+        val name = best.word[0].isUpperCase()
+        if (pick != null && best.score - pick.score < if (name) LIVE_NAME_LEAD else LIVE_RARE_LEAD) return false
+        val lead = lead(candidates)
+        if (best.fit >= -(if (name) LIVE_NAME_FIT else LIVE_RARE_FIT) && lead >= LIVE_RARE_CLEAR) return true
+        return best.fit >= -LIVE_MIN_FIT && lead >= LIVE_CLEAR_LEAD
+    }
+
+    /**
+     * Whether the best of [candidates], when it was the best of the last update too and fits no worse
+     * than it did then by more than [LIVE_STEADY_DROP] ([GlideLiveGuess]), is shown whatever its
+     * frequency: the path keeps meaning it, as at the end of a glide, where a half-drawn path that
+     * happened to fit a word moves on ("wiki" fits w-o-r-l-d less with every step past the i). It must
+     * fit within [LIVE_STEADY_FIT], or within [LIVE_MIN_FIT] leading every other word by
+     * [LIVE_STEADY_LEAD], and not be an acronym of a rare word.
+     */
+    fun steadyShows(candidates: List<GestureDecoder.Candidate>): Boolean {
+        val best = candidates.firstOrNull() ?: return false
+        if (!best.common && isAcronym(best.word)) return false
+        return best.fit >= -LIVE_STEADY_FIT || (best.fit >= -LIVE_MIN_FIT && lead(candidates) >= LIVE_STEADY_LEAD)
+    }
+
+    /** How far the best of [candidates] scores above the next one. */
+    private fun lead(candidates: List<GestureDecoder.Candidate>): Float =
+        if (candidates.size < 2) Float.MAX_VALUE else candidates[0].score - candidates[1].score
+
+    /** All capitals, two or more ("HF", "WWII"). */
+    private fun isAcronym(word: String): Boolean = word.count { it.isUpperCase() } >= 2 && word.none { it.isLowerCase() }
 
     /**
      * Whether [word] is an apostrophe form ("he'll", "world's") whose plain twin, the same letters
      * without the apostrophe ("hell", "worlds"), is among [candidates]: the strip offers the plain one.
      */
-    fun hasPlainTwin(word: String, candidates: List<GestureDecoder.Candidate>): Boolean {
-        if (word.none { it == '\'' || it == '’' }) return false
-        for (c in candidates) if (c.word != word && plainTwins(c.word, word)) return true
-        return false
+    fun hasPlainTwin(word: String, candidates: List<GestureDecoder.Candidate>): Boolean = plainTwin(word, candidates) != null
+
+    /** The plain twin of the apostrophe form [word] among [candidates] ([hasPlainTwin]), or null. */
+    fun plainTwin(word: String, candidates: List<GestureDecoder.Candidate>): String? {
+        if (word.none { it == '\'' || it == '’' }) return null
+        for (c in candidates) if (c.word != word && plainTwins(c.word, word)) return c.word
+        return null
     }
 
     /** True when [plain] has no apostrophe and is [word] without its apostrophes, any case. */
@@ -181,23 +211,18 @@ object GlideRules {
     }
 
     /**
-     * Prior (natural log, 0 for the most common word; about -ln of its rank) from which a word is common:
-     * about the 1800 most common words. Rarer ones ("wiki", "hajj", "whorl", "halo") are not offered
-     * while a glide is drawn, nor beside a glided word, unless the path fits them clearly best.
+     * Prior (natural log, 0 for the most common word; about -ln of its rank) from which a word is common
+     * ([GlideIndex.common], before a second language's penalty): about the 1800 most common words.
+     * Rarer ones ("wiki", "hajj", "whorl", "halo") are not offered while a glide is drawn, nor beside a
+     * glided word, unless the path fits them clearly best. The person's own words are all common.
      */
     const val COMMON_PRIOR = -7.5f
 
-    /** How far (nats) below the best fit a common word may be to be the live guess. */
+    /** How far (nats) below the best score a common word may be to be the live guess. */
     const val LIVE_MARGIN = 6f
 
-    /** Extra weight on the prior when ranking the live guess (common words lead a half-drawn path). */
-    const val LIVE_PRIOR_WEIGHT = 0.5f
-
-    /**
-     * How far a rare word must beat every common one to be the live guess; the live decode looks this
-     * far below its best word.
-     */
-    const val LIVE_RARE_MARGIN = 8f
+    /** How far below its best word the live decode looks (GlideEngine.decodeLive). */
+    const val LIVE_DECODE_MARGIN = 8f
 
     /**
      * How poorly (nats below a perfect fit) the path may fit a common word for it to be the live guess:
@@ -205,8 +230,43 @@ object GlideRules {
      */
     const val LIVE_MIN_FIT = 8f
 
-    /** How well (nats below a perfect fit) the path must fit a rare word for it to be the live guess. */
-    const val LIVE_RARE_FIT = 1.5f
+    /**
+     * [LIVE_MIN_FIT] for a glide's first live word ([GlideLiveGuess]): Gboard puts a word up within a
+     * frame of the trail, whatever it is ("https" for h-e), so the first word is any common one the
+     * start of the path comes near ("hug" for h-e), and the strip is not left empty for 150 ms.
+     */
+    const val LIVE_FIRST_MIN_FIT = 15f
+
+    /**
+     * How well the path must fit a rare word for it to be the live guess ([liveGuess]): about as a
+     * finished glide fits its word, which half a path also does now and then ("wept" through
+     * w-o-r-l-d, at -0.7)...
+     */
+    const val LIVE_RARE_FIT = 3f
+
+    /** ...so it must also score this far above every common word that fits the path... */
+    const val LIVE_RARE_LEAD = 5f
+
+    /** ...and this far above any other word ("wiki" leads "Willi" by 3.6 through w-o-r-l-d). */
+    const val LIVE_RARE_CLEAR = 4f
+
+    /** A long rare word fitting less well than [LIVE_RARE_FIT] shows when it leads every word by this much. */
+    const val LIVE_CLEAR_LEAD = 6f
+
+    /** How well the path must fit a rare name ("Weldon" fits half of w-o-r-l-d at -0.9)... */
+    const val LIVE_NAME_FIT = 1.5f
+
+    /** ...and how far it must lead every common word. */
+    const val LIVE_NAME_LEAD = 8f
+
+    /** How far the steady best word's fit may fall from one update to the next ([steadyShows]). */
+    const val LIVE_STEADY_DROP = 0.5f
+
+    /** How well the path must fit the steady best word... */
+    const val LIVE_STEADY_FIT = 4f
+
+    /** ...or, fitting less well (a long word), how far it must lead every other word. */
+    const val LIVE_STEADY_LEAD = 5f
 
     /**
      * The decoder's bonus for the words the suggestion engine predicts after the previous word, best
