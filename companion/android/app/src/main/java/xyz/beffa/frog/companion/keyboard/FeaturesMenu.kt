@@ -84,8 +84,8 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
 
     private val stripH get() = theme.stripHeight
     private val rowCenterY get() = FeaturesMenuLayout.rowCenterY(theme.stripRowCenter)
-    private val leftAnchorX get() = theme.dp(22.83f)
-    private val rightAnchorX get() = width - theme.dp(23.17f)
+    private val leftAnchorX get() = theme.dp(FeaturesMenuLayout.LEFT_ANCHOR_DP)
+    private val rightAnchorX get() = width - theme.dp(FeaturesMenuLayout.RIGHT_ANCHOR_INSET_DP)
     private var contentHeight = 0f
     private var gridTop = 0f
     private var hintBaseline = 0f
@@ -198,13 +198,12 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
         if (w <= 0) return
         // Top row: the bar's 7-slot pitch, each tool on a 46 x 32 dp tile (Gboard's 139 x 96 px),
         // centred on the bar's own content row so nothing moves when the menu opens.
-        val slots = ToolbarConfig.SLOTS + 1
-        val pitch = (rightAnchorX - leftAnchorX) / slots
+        val pitch = (rightAnchorX - leftAnchorX) / (ToolbarConfig.SLOTS + 1)
         val tileW = min(theme.dp(FeaturesMenuLayout.TOP_TILE_WIDTH_DP), pitch - theme.dp(6f))
         val tileH = theme.dp(FeaturesMenuLayout.TOP_TILE_HEIGHT_DP)
         val cy = rowCenterY
         for (i in 0 until ToolbarConfig.SLOTS) {
-            val cx = leftAnchorX + pitch * (i + 1)
+            val cx = FeaturesMenuLayout.slotCenterX(i, leftAnchorX, rightAnchorX)
             topRects[i].set(cx - tileW / 2f, cy - tileH / 2f, cx + tileW / 2f, cy + tileH / 2f)
         }
         // Grid: Gboard's 4 columns of 75 x 47 dp cards, 10 dp apart, 73 dp row pitch.
@@ -288,7 +287,7 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
         // Gboard's glow around the slot the tip points at: half-strength tip colour, from 2 dp
         // inside the tile's edge to 5 dp outside it.
         if (tipShowing() && hoverSlot < 0) {
-            val r = topRects[ToolbarConfig.SLOTS - 1]
+            val r = topRects[FeaturesMenuLayout.tipSlot(dragging = dragTool != null, hoverSlot = hoverSlot)]
             val inner = theme.dp(FeaturesMenuLayout.GLOW_INNER_DP)
             val outer = theme.dp(FeaturesMenuLayout.GLOW_OUTER_DP)
             val mid = (outer - inner) / 2f
@@ -369,19 +368,25 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
 
     /**
      * Gboard's tip, above the keyboard's top edge: a 38 dp pink pill with 14 sp text and a pointer
-     * down to the slot it names (the last slot, or the one under a dragged tile).
+     * down to the slot it names (the last replaceable slot, or the one under a dragged tile). The
+     * Mac button holds Gboard's mic position but cannot be replaced, so the tip never names it.
+     * When the floating card sits too close to the screen top for that, the tip hangs below the
+     * row instead, pointing up.
      */
-    override fun drawAbove(canvas: Canvas) {
-        val slot = if (dragTool != null && hoverSlot >= 0) hoverSlot else ToolbarConfig.SLOTS - 1
+    override fun drawAbove(canvas: Canvas, room: Float) {
+        val slot = FeaturesMenuLayout.tipSlot(dragging = dragTool != null, hoverSlot = hoverSlot)
         val anchorX = topRects[slot].centerX()
-        val bottom = -theme.dp(FeaturesMenuLayout.TIP_GAP_DP)
+        val gap = theme.dp(FeaturesMenuLayout.TIP_GAP_DP)
         val h = theme.dp(FeaturesMenuLayout.TIP_HEIGHT_DP)
+        val below = FeaturesMenuLayout.tipBelow(room, h, gap)
+        val edge = if (below) topRects[slot].bottom + gap else -gap
         val left = FeaturesMenuLayout.tipLeft(anchorX, tipWidth, width.toFloat(), theme.dp(FeaturesMenuLayout.TIP_MARGIN_DP))
-        tipBody.set(left, bottom - h, left + tipWidth, bottom)
+        if (below) tipBody.set(left, edge, left + tipWidth, edge + h) else tipBody.set(left, edge - h, left + tipWidth, edge)
         paint.color = tipFill
         canvas.drawRoundRect(tipBody, h / 2f, h / 2f, paint)
         canvas.save()
-        canvas.translate(anchorX, bottom)
+        canvas.translate(anchorX, edge)
+        if (below) canvas.scale(1f, -1f)
         canvas.drawPath(tipPointer, paint)
         canvas.restore()
         tipPaint.color = tipInk
@@ -610,6 +615,29 @@ object FeaturesMenuLayout {
      * bar's own content row, so opening the menu moves nothing (Gboard: tiles y 1533-1628).
      */
     fun rowCenterY(stripRowCenter: Float): Float = stripRowCenter
+
+    /** The top row's ends: the back circle's centre from the left, the Mac button's from the right. */
+    const val LEFT_ANCHOR_DP = 22.83f
+    const val RIGHT_ANCHOR_INSET_DP = 23.17f
+
+    /** Centre x of pinned [slot]: the bar's 7-position pitch between the two anchors, as in the strip. */
+    fun slotCenterX(slot: Int, leftAnchor: Float, rightAnchor: Float): Float =
+        leftAnchor + (rightAnchor - leftAnchor) / (ToolbarConfig.SLOTS + 1) * (slot + 1)
+
+    /**
+     * The pinned slot the tip and its glow name: the one under a dragged tile, otherwise the last
+     * replaceable slot. Gboard names its mic at the far right; Frog's Mac button holds that place
+     * but is fixed, so "Drag here to replace" names the slot a drop really replaces.
+     */
+    fun tipSlot(dragging: Boolean, hoverSlot: Int): Int =
+        if (dragging && hoverSlot in 0 until ToolbarConfig.SLOTS) hoverSlot else ToolbarConfig.SLOTS - 1
+
+    /**
+     * Whether the tip hangs below the top row (pointer up) rather than above the keyboard: when the
+     * [room] above the menu, inside the keyboard window, cannot hold the tip and its gap. Only a
+     * floating card near the screen top lacks it; docked, the window's headroom always fits it.
+     */
+    fun tipBelow(room: Float, tipHeight: Float, gap: Float): Boolean = room < tipHeight + gap
 
     /** The tip shows until the bar has been customised once, and again during every drag. */
     fun showTip(customized: Boolean, dragging: Boolean): Boolean = !customized || dragging

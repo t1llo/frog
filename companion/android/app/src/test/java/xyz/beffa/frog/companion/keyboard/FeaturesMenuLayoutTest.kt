@@ -46,9 +46,17 @@ class FeaturesMenuLayoutTest {
         val width = 1080f
         val margin = FeaturesMenuLayout.TIP_MARGIN_DP * density
         val body = 488f // Gboard's tip, x 585-1072
-        // Over the last slot the body is pushed in from the right edge, as on Gboard.
-        val left = FeaturesMenuLayout.tipLeft(anchorX = 1010.5f, bodyWidth = body, width = width, margin = margin)
+        // The tip names the last replaceable slot (the 5th pinned one), never the fixed Mac button.
+        val leftAnchor = FeaturesMenuLayout.LEFT_ANCHOR_DP * density
+        val rightAnchor = width - FeaturesMenuLayout.RIGHT_ANCHOR_INSET_DP * density
+        val anchorX = FeaturesMenuLayout.slotCenterX(FeaturesMenuLayout.tipSlot(dragging = false, hoverSlot = -1), leftAnchor, rightAnchor)
+        assertEquals(853.5f, anchorX, 0.5f)
+        assertTrue(anchorX < rightAnchor)
+        // Over it the body is pushed in from the right edge, to Gboard's x 585-1072, with the
+        // pointer still under the body.
+        val left = FeaturesMenuLayout.tipLeft(anchorX = anchorX, bodyWidth = body, width = width, margin = margin)
         assertEquals(585f, left, 1.5f)
+        assertTrue(anchorX in left..(left + body))
         // In the middle it is centred on the slot.
         assertEquals(540f - body / 2f, FeaturesMenuLayout.tipLeft(540f, body, width, margin), 0f)
         // At the far left it is kept off the edge.
@@ -58,6 +66,37 @@ class FeaturesMenuLayoutTest {
         // Gboard's body is 38 dp tall and ends 8 dp above the keyboard (y 1377-1490).
         assertEquals(114f, FeaturesMenuLayout.TIP_HEIGHT_DP * density, 0.5f)
         assertEquals(keyboardTop - 1491f, FeaturesMenuLayout.TIP_GAP_DP * density, 1f)
+    }
+
+    @Test fun slotsFollowTheBarsPitch() {
+        // The strip's 7 positions between the back circle and the Mac button: slots 1-5 in between.
+        val leftAnchor = 68.5f
+        val rightAnchor = 1010.5f
+        val pitch = (rightAnchor - leftAnchor) / 6f
+        for (i in 0 until ToolbarConfig.SLOTS) {
+            assertEquals(leftAnchor + pitch * (i + 1), FeaturesMenuLayout.slotCenterX(i, leftAnchor, rightAnchor), 0.01f)
+        }
+    }
+
+    @Test fun tipNamesTheHoveredSlotWhileDragging() {
+        val last = ToolbarConfig.SLOTS - 1
+        assertEquals(last, FeaturesMenuLayout.tipSlot(dragging = false, hoverSlot = -1))
+        assertEquals(last, FeaturesMenuLayout.tipSlot(dragging = false, hoverSlot = 1))
+        assertEquals(1, FeaturesMenuLayout.tipSlot(dragging = true, hoverSlot = 1))
+        assertEquals(last, FeaturesMenuLayout.tipSlot(dragging = true, hoverSlot = -1))
+        assertEquals(last, FeaturesMenuLayout.tipSlot(dragging = true, hoverSlot = ToolbarConfig.SLOTS))
+    }
+
+    @Test fun tipHangsBelowTheRowWhenTheCardIsAtTheScreenTop() {
+        val h = FeaturesMenuLayout.TIP_HEIGHT_DP * density
+        val gap = FeaturesMenuLayout.TIP_GAP_DP * density
+        // Docked, the window's 96 dp headroom always holds it above the keyboard.
+        assertFalse(FeaturesMenuLayout.tipBelow(KeyboardGeometry.OVERLAY_HEADROOM_DP * density, h, gap))
+        // A floating card with exactly enough room keeps it above.
+        assertFalse(FeaturesMenuLayout.tipBelow(h + gap, h, gap))
+        // Dragged to the top of the screen, there is no room: it goes below, still on screen.
+        assertTrue(FeaturesMenuLayout.tipBelow(h + gap - 1f, h, gap))
+        assertTrue(FeaturesMenuLayout.tipBelow(0f, h, gap))
     }
 
     @Test fun theGridNeverOffersTheMac() {

@@ -41,11 +41,12 @@ class KeyboardFrame(
 
     /**
      * Something a view inside the keyboard draws over the app above the keyboard's top edge, like
-     * the features menu's "Drag here to replace" tip. Drawn in that view's own coordinates.
+     * the features menu's "Drag here to replace" tip. Drawn in that view's own coordinates; [room]
+     * is how far this window reaches above the view's top (px), so it can stay on screen.
      */
     interface Above {
         val aboveVisible: Boolean
-        fun drawAbove(canvas: Canvas)
+        fun drawAbove(canvas: Canvas, room: Float)
     }
 
     var floatingListener: FloatingListener? = null
@@ -91,6 +92,8 @@ class KeyboardFrame(
             // The card is elevated, which would draw it over a later sibling: lift the overlay
             // above it so previews and long-press panels stay on top. It has no outline, so no shadow.
             overlay.translationZ = theme.dp(FloatingState.ELEVATION_DP + 1f)
+            // The overlay is not clipped to the card: round its long-press scrim to the card's corners.
+            (overlay as? KeyOverlay)?.scrimRadius = theme.dp(FloatingState.CORNER_DP)
         }
         addView(overlay, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
@@ -179,8 +182,9 @@ class KeyboardFrame(
         v.getLocationInWindow(aboveLoc)
         getLocationInWindow(loc)
         val saved = canvas.save()
-        canvas.translate((aboveLoc[0] - loc[0]).toFloat(), (aboveLoc[1] - loc[1]).toFloat())
-        a.drawAbove(canvas)
+        val room = (aboveLoc[1] - loc[1]).toFloat()
+        canvas.translate((aboveLoc[0] - loc[0]).toFloat(), room)
+        a.drawAbove(canvas, room)
         canvas.restoreToCount(saved)
     }
 
