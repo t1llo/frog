@@ -30,8 +30,8 @@ import kotlin.math.round
  * - Number row: password fields show the digits 1-0 over the top-row keys, without the side buttons.
  * - Autofill: the password manager's chips cover the middle (drawn by [AutofillRow]).
  * - Panel header: back circle, title and the panel's own header actions.
- * - Empty: the side buttons alone, for a moment after a space-bar cursor drag, during which the strip
- *   keeps what it showed ([holdForCursorDrag]).
+ * - During a space-bar cursor drag the strip keeps what it showed, and after it until the strip for the
+ *   new cursor position is ready ([holdForCursorDrag]); it is never empty.
  * Everything sits on Gboard's content row, [KeyboardTheme.stripRowCenter] below the strip top, and
  * switches between kinds in one frame, as Gboard does (its recordings show no crossfade).
  */
@@ -158,9 +158,13 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     val mode: StripMode
         get() = StripModeRules.resolve(passwordField, panelOpen, autofillShowing, hasWords, chip?.kind, freeze.hold, freeze.held)
 
-    /** A space-bar cursor drag's hold: while not live the strip is not rebuilt and ignores taps. */
+    /**
+     * A space-bar cursor drag's hold: frozen, the strip is not rebuilt; settling, it is rebuilt but keeps
+     * drawing what it held until the new content is in. While not live it ignores taps.
+     */
     private val freeze = StripFreeze()
     val live: Boolean get() = freeze.live
+    val hold: StripHold get() = freeze.hold
 
     /** The space bar became a cursor trackpad: the strip keeps what it shows now (Gboard keeps its words). */
     fun holdForCursorDrag() {
@@ -168,10 +172,13 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         clearPress()
     }
 
-    /** The drag ended: true when the strip went empty and [settleCursorDrag] is due after [StripModeRules.SETTLE_MS]. */
-    fun releaseCursorDrag(): Boolean = freeze.dragEnd().also { if (it) invalidate() }
+    /**
+     * The drag ended: true when the strip must be rebuilt for the new cursor position now. It still draws
+     * what it held until [settleCursorDrag], at most [StripModeRules.SETTLE_MS] later.
+     */
+    fun releaseCursorDrag(): Boolean = freeze.dragEnd()
 
-    /** The empty moment is over: true when the strip must now be rebuilt for the new cursor position. */
+    /** The new content is in: the strip switches to it in this frame. True when it was settling. */
     fun settleCursorDrag(): Boolean = freeze.settle().also { if (it) invalidate() }
 
     /** A new field: no hold. */

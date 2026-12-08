@@ -6,28 +6,40 @@ import kotlin.math.min
 import kotlin.math.round
 
 /**
- * What the strip shows; exactly one at a time, decided by [StripModeRules]. [EMPTY] is the side buttons
- * alone, the moment between a space-bar cursor drag and the strip for the new cursor position.
+ * What the strip shows; exactly one at a time, decided by [StripModeRules]. [StripModeRules] never resolves
+ * to [EMPTY] (Gboard's strip goes from one kind of content to the next in one frame); it stays for
+ * callers that handle every mode.
  */
 enum class StripMode { PANEL_HEADER, AUTOFILL, SUGGESTIONS, CHIP, UNDO, NUMBER_ROW, TOOLBAR, EMPTY }
 
 /**
  * The strip around a space-bar cursor drag, as in Gboard's rec_accent_cursor: [FROZEN] while the space
  * bar is a trackpad (the strip keeps what it showed when the drag began: no rebuild, taps ignored), then
- * [SETTLING] for [StripModeRules.SETTLE_MS] (an empty strip), then [LIVE] again.
+ * [SETTLING] from the lift until the strip for the new cursor position is ready (it still shows what it
+ * held, at most [StripModeRules.SETTLE_MS]), then [LIVE] again: one frame from the old to the new content.
  */
 enum class StripHold { LIVE, FROZEN, SETTLING }
 
 /**
  * The single place that decides what the strip shows, as Gboard does:
  * an open panel's header first, then a password manager's chips, then suggestions while there are
- * words to show, then the centred chip (a recent clip, or Undo), then the number row of a password
- * field, and otherwise the toolbar. A space-bar cursor drag holds the strip ([StripHold]). Pure, so
- * every captured scene is a JVM test.
+ * words to show (the word being typed, else next-word predictions), then the centred chip (a recent
+ * clip, or Undo), then the number row of a password field, and otherwise the toolbar. A space-bar
+ * cursor drag holds the strip ([StripHold]). Pure, so every captured scene is a JVM test.
  */
 object StripModeRules {
-    /** How long the strip stays empty after a cursor drag (Gboard: one frame, at most 250 ms). */
-    const val SETTLE_MS = 100L
+    /**
+     * Longest the strip keeps a cursor drag's content after the lift while the new position's words
+     * are computed; then it shows the new state without them. Gboard switches in one frame.
+     */
+    const val SETTLE_MS = 150L
+
+    /**
+     * Longest a rebuild waits for the words of the word being typed when the strip shows something
+     * else (a chip, Undo or the toolbar), so the first letter never shows a frame of that state. The
+     * rebuild runs on the frame after the key's edit, so the wait never delays the edit itself.
+     */
+    const val WORDS_WAIT_MS = 12L
 
     /** The field as far as the strip cares: its [inputType] (EditorInfo.inputType). */
     data class FieldInfo(val inputType: Int) {
@@ -53,8 +65,8 @@ object StripModeRules {
         resolve(field.password, state.panelOpen, state.autofill, state.words, state.chip, state.hold, state.held)
 
     /**
-     * Allocation-free form for drawing. While a cursor drag [hold]s the strip it keeps [held] and then
-     * shows [StripMode.EMPTY]; an open panel and a password manager's chips are never held back.
+     * Allocation-free form for drawing. While a cursor drag [hold]s the strip (frozen or settling) it
+     * keeps [held]; an open panel and a password manager's chips are never held back.
      */
     fun resolve(
         password: Boolean,
@@ -74,8 +86,64 @@ object StripModeRules {
             password -> StripMode.NUMBER_ROW
             else -> StripMode.TOOLBAR
         }
-        if (hold == StripHold.LIVE || live == StripMode.PANEL_HEADER || live == StripMode.AUTOFILL) return live
-        return if (hold == StripHold.FROZEN) held else StripMode.EMPTY
+        if (hold == StripHold.LIVE || !holdable(live)) return live
+        // Only content the strip still has is held: never an empty strip, nor logins or a panel gone meanwhile.
+        return if (holdable(held)) held else live
+    }
+
+    /** Panel headers and logins are never held back, and there is nothing to hold in an empty strip. */
+    private fun holdable(mode: StripMode): Boolean =
+        mode != StripMode.PANEL_HEADER && mode != StripMode.AUTOFILL && mode != StripMode.EMPTY
+
+    /**
+     * Whether a rebuild waits up to [WORDS_WAIT_MS] for words not computed yet: only for a word being
+     * [typed] while the strip [showing] is something its words replace. Suggestions already showing stay
+     * until the new ones come, and words never cover a panel header or a password manager's logins.
+     */
+    fun waitsForWords(typed: Boolean, showing: StripMode): Boolean = typed && when (showing) {
+        StripMode.CHIP, StripMode.UNDO, StripMode.NUMBER_ROW, StripMode.TOOLBAR, StripMode.EMPTY -> true
+        StripMode.SUGGESTIONS, StripMode.AUTOFILL, StripMode.PANEL_HEADER -> false
+    }
+
+    /** What a rebuild does with the strip's words ([planWords]). */
+    sealed class Words<out A> {
+        /** The new state has no words to compute (a glide, or nothing to suggest): apply it now. */
+        object None : Words<Nothing>()
+
+        /** The words are in: apply them with the rest of the new state, in this frame. */
+        data class Ready<A>(val answer: A) : Words<A>()
+
+        /** Not in yet: ask for them and apply the rest of the new state now; they follow when they arrive. */
+        object Pending : Words<Nothing>()
+
+        /**
+         * Not in yet while a cursor drag settles: ask for them and keep the drag's held content, so the
+         * strip goes from it to the new state in one frame when they arrive (or [SETTLE_MS] gives up).
+         */
+        object Hold : Words<Nothing>()
+    }
+
+    /**
+     * The words part of a rebuild, decided in one place: for [query] (null when the state has none), an
+     * answer that is [ready] (arrived, or computed before) is used at once; otherwise a word being
+     * [typed] over a state its words replace ([waitsForWords]) [await]s them briefly. Still missing,
+     * they are [Words.Pending], or [Words.Hold] while a cursor drag is [settling].
+     */
+    inline fun <Q : Any, A : Any> planWords(
+        query: Q?,
+        typed: Boolean,
+        showing: StripMode,
+        settling: Boolean,
+        ready: (Q) -> A?,
+        await: (Q) -> A?,
+    ): Words<A> {
+        if (query == null) return Words.None
+        val answer = ready(query) ?: if (waitsForWords(typed, showing)) await(query) else null
+        return when {
+            answer != null -> Words.Ready(answer)
+            settling -> Words.Hold
+            else -> Words.Pending
+        }
     }
 
     /** Text password fields (plain, visible and web): Gboard puts a 1-0 number row in the strip. */
@@ -119,14 +187,15 @@ object StripModeRules {
 
 /**
  * The hold a space-bar cursor drag puts on the strip ([StripHold]): [dragStart] freezes what the strip
- * shows, [dragEnd] blanks it, [settle] (after [StripModeRules.SETTLE_MS]) lets it resolve again. While
- * not [live] the strip is not rebuilt and ignores taps.
+ * shows, [dragEnd] starts settling (the strip is rebuilt for the new cursor at once and keeps the held
+ * content only while words it needs are computed), [settle] makes it live again in the frame the new
+ * content is applied. While not [live] the strip ignores taps.
  */
 class StripFreeze {
     var hold: StripHold = StripHold.LIVE
         private set
 
-    /** What the strip showed when the drag began, kept while [StripHold.FROZEN]. */
+    /** What the strip showed when the drag began, kept while the hold lasts. */
     var held: StripMode = StripMode.TOOLBAR
         private set
 
@@ -134,22 +203,25 @@ class StripFreeze {
 
     /**
      * The space bar became a trackpad while the strip showed [showing]. A drag that starts while the
-     * last one is still settling ([showing] is then [StripMode.EMPTY]) keeps what that one held: the
-     * strip was not rebuilt in between, so a quick second drag still shows the words.
+     * last one is still settling keeps what that one held: the strip was not rebuilt in between, so a
+     * quick second drag still shows the words.
      */
     fun dragStart(showing: StripMode) {
         if (hold == StripHold.LIVE) held = showing
         hold = StripHold.FROZEN
     }
 
-    /** The drag ended: true when the strip turned empty and [settle] is due after [StripModeRules.SETTLE_MS]. */
+    /**
+     * The drag ended: true when the strip must now be rebuilt for the new cursor position (it keeps
+     * the held content until that rebuild [settle]s it, at most [StripModeRules.SETTLE_MS]).
+     */
     fun dragEnd(): Boolean {
         if (hold != StripHold.FROZEN) return false
         hold = StripHold.SETTLING
         return true
     }
 
-    /** The empty moment is over: true when the strip must be rebuilt for the new cursor position. */
+    /** The new content is applied: true when the strip turned live again. */
     fun settle(): Boolean {
         if (hold != StripHold.SETTLING) return false
         hold = StripHold.LIVE
