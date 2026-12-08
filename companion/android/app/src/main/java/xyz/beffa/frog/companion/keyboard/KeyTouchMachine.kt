@@ -31,7 +31,10 @@ interface TouchOutput<S : Any> {
     fun commitKey(slot: S)
     /** Types a long-press choice (cased by the current Shift state). */
     fun commitChoice(text: String)
-    /** Delete: 0 on touch-down, then 1, 2, 3, … while held. */
+    /**
+     * Delete: 0 for a tap (on its release, or as another key lands while it is down), else 1, 2, 3, …
+     * for a hold's repeats (from 400 ms, every 50 ms). Touch-down deletes nothing.
+     */
     fun delete(repeat: Int)
     /** Thinned feedback for a held Delete (every other repeat, like LatinIME). */
     fun deleteRepeatFeedback()
@@ -71,7 +74,8 @@ interface TouchOutput<S : Any> {
  * - Rollover: every finger stays live until it lifts. When a finger lifts, older fingers still down
  *   are typed first (LatinIME's releaseAllPointersOlderThan), so two-thumb typing keeps its exact
  *   order and an older finger can still slide to fix its key. A modifier (Shift, ?123, ABC, =\<)
- *   going down types every older finger first, and so does Delete, which acts on touch-down.
+ *   going down types every older finger first, and so does Delete, whose repeat may start while
+ *   they are still down. A key landing while Delete waits for its release deletes first.
  * - Shift: shown on touch-down; a tap gives one capital, a second press within 300 ms of the first
  *   tap's release locks caps (a quick second tap after the tap that unlocks is ignored); held while
  *   typing with the other thumb it types capitals and drops on release; slid onto a letter it types
@@ -80,8 +84,10 @@ interface TouchOutput<S : Any> {
  * - Long-press (300 ms): the panel opens with the default item selected, right above the finger;
  *   from then on the cell nearest to where the finger really is gets selected (a finger still on
  *   the key picks from the bottom row); lifting types the selection.
- * - Delete fires on touch-down, repeats after 400 ms every 50 ms, then whole words; a swipe left
- *   selects words to delete.
+ * - Delete, as on Gboard: touch-down deletes nothing; a tap deletes one character on release; a hold
+ *   lets go of the pressed look and deletes its first character at 400 ms, then one every 50 ms
+ *   (never whole words), with nothing more on release; a swipe left before 400 ms selects words to
+ *   delete, nothing gone until it ends.
  * - Space types on release; a horizontal drag turns it into a cursor trackpad. Its long-press (the
  *   language card) is armed only with 2+ languages, after 500 ms, and never steals a drag: moving
  *   past touch slop first cancels it, and a sideways drag after it fired closes the card and moves
@@ -198,8 +204,8 @@ class KeyTouchMachine<S : Any>(
         val type = board.keyOf(slot).type
         when {
             isModifier(type) -> releaseAll(except = null, time = time)
-            // Delete acts on touch-down, so older fingers are typed first to keep the exact order.
-            type == KeyType.DELETE -> flushBeforeDownAction(time)
+            // Delete rolls over like a letter: older fingers stay live and type on their own release,
+            // or just before Delete first acts on the text (its first repeat or a swipe).
             else -> for (i in 0 until active.size) settleForNewKey(active[i])
         }
         if (type != KeyType.SHIFT) clearShiftTap()
@@ -211,10 +217,8 @@ class KeyTouchMachine<S : Any>(
                 out.showPreview(id, slot)
                 scheduleLongPress(p, time)
             }
-            KeyType.DELETE -> {
-                out.delete(0)
-                p.repeatAt = time + TouchConfig.REPEAT_START_MS
-            }
+            // Nothing is deleted yet: a tap deletes on release, a hold from its first repeat.
+            KeyType.DELETE -> p.repeatAt = time + TouchConfig.REPEAT_START_MS
             KeyType.SHIFT -> pressShift(p, time)
             KeyType.TO_SYMBOLS -> {
                 p.chord = CHORD_SYMBOL
@@ -373,7 +377,7 @@ class KeyTouchMachine<S : Any>(
             KeyType.CHAR -> slideChar(p, x, y, time)
             KeyType.SHIFT, KeyType.TO_SYMBOLS -> if (p.chord != CHORD_NONE && !p.chordTyped) slideFromModifier(p, x, y, time)
             KeyType.SPACE -> moveSpace(p, x, y)
-            KeyType.DELETE -> moveDelete(p, x)
+            KeyType.DELETE -> moveDelete(p, x, time)
             KeyType.ENTER, KeyType.EMOJI, KeyType.LANGUAGE -> slideOff(p, x, y, config.actionSlideOff)
             KeyType.TO_LETTERS, KeyType.TO_MORE_SYMBOLS, KeyType.TO_NUMBERS -> Unit
         }
@@ -448,11 +452,13 @@ class KeyTouchMachine<S : Any>(
         }
     }
 
-    private fun moveDelete(p: Pointer<S>, x: Float) {
+    private fun moveDelete(p: Pointer<S>, x: Float, time: Long) {
         if (p.repeats > 0) return
         val dx = p.downX - x
         if (!p.dragging) {
             if (dx <= config.deleteSwipeStart) return
+            // Older fingers type before the swipe starts marking words, so they never land in its selection.
+            releaseOlderThan(p, time)
             p.dragging = true
             p.repeatAt = NO_DEADLINE
         }
@@ -506,12 +512,14 @@ class KeyTouchMachine<S : Any>(
     }
 
     private fun fireRepeat(p: Pointer<S>, now: Long) {
+        // Older fingers still down type before the first delete, keeping the order they landed in.
+        if (p.repeats == 0) releaseOlderThan(p, now)
         p.repeats++
+        // Gboard's held Delete shows its rest colour from the first repeat on, in one frame (no fade).
+        if (p.repeats == 1) out.press(p.slot, false)
         if (p.repeats % 2 == 1) out.deleteRepeatFeedback()
         out.delete(p.repeats)
-        // The wait before a repeat matches what that repeat deletes: a character or a whole word.
-        val interval = if (TouchRules.deletesWord(p.repeats + 1)) TouchConfig.REPEAT_WORD_INTERVAL_MS else TouchConfig.REPEAT_INTERVAL_MS
-        p.repeatAt = now + interval
+        p.repeatAt = now + TouchConfig.REPEAT_INTERVAL_MS
     }
 
     private fun pressShift(p: Pointer<S>, time: Long) {
@@ -581,18 +589,10 @@ class KeyTouchMachine<S : Any>(
     // region rollover
 
     /**
-     * A key that acts on touch-down (Delete) went down: older fingers are typed now, before it acts,
-     * so text keeps the order the fingers landed in. Held modifiers and drags stay live.
+     * A non-modifier key went down: older fingers stay live, but stop long-pressing and repeating. A
+     * Delete still waiting for its release deletes now, before the new key acts (as a rolled-over
+     * letter types before the next); one already repeating just stops.
      */
-    private fun flushBeforeDownAction(time: Long) {
-        for (i in 0 until active.size) {
-            val o = active[i]
-            if (o.ignored || o.released) continue
-            if (isHeldModifier(o) || inGesture(o)) settleForNewKey(o) else release(o, time)
-        }
-    }
-
-    /** A non-modifier key went down: older fingers stay live, but stop long-pressing and repeating. */
     private fun settleForNewKey(o: Pointer<S>) {
         if (o.ignored || o.released) return
         when (board.keyOf(o.slot).type) {
@@ -601,6 +601,7 @@ class KeyTouchMachine<S : Any>(
                 o.repeatAt = NO_DEADLINE
                 o.released = true
                 out.press(o.slot, false)
+                if (o.repeats == 0) out.delete(0)
                 out.deleteRelease()
             }
             KeyType.SHIFT, KeyType.TO_SYMBOLS -> if (o.chord != CHORD_NONE) o.chordTyped = true
@@ -656,7 +657,13 @@ class KeyTouchMachine<S : Any>(
             KeyType.SHIFT -> releaseShift(p, time, slidOntoKey = false)
             KeyType.TO_SYMBOLS -> if (p.chord == CHORD_SYMBOL && p.chordTyped) out.symbolChordEnd()
             KeyType.SPACE -> if (p.dragging) endTrackpad(p) else if (!p.longPressed && !p.slidOff) out.space()
-            KeyType.DELETE -> if (p.dragging) out.deleteSwipeEnd(p.swipeWords > 0) else out.deleteRelease()
+            KeyType.DELETE -> if (p.dragging) {
+                out.deleteSwipeEnd(p.swipeWords > 0)
+            } else {
+                // A tap deletes on its release; a hold already deleted from its first repeat on.
+                if (p.repeats == 0) out.delete(0)
+                out.deleteRelease()
+            }
             KeyType.ENTER -> if (!p.slidOff) out.enter()
             KeyType.EMOJI -> if (!p.slidOff) out.switchKey(KeyType.EMOJI)
             KeyType.LANGUAGE -> if (!p.longPressed && !p.slidOff) out.switchKey(KeyType.LANGUAGE)

@@ -8,14 +8,11 @@ package xyz.beffa.frog.companion.keyboard
  */
 object OverlayStyle {
     /**
-     * Whether the keyboard is dimmed behind an open long-press panel. Gboard 15.1 does not dim it
-     * (only the pressed key's label fades), but the rating criteria (popups 8) still ask for "keyboard
-     * dimmed behind it"; this turns off once that criterion is amended.
+     * Whether the keyboard is dimmed behind an open long-press panel: no. Gboard 15.1 leaves the keys
+     * and the strip as they are (accent_e, accent_period, rec_accent_cursor in both themes); only the
+     * pressed key's label fades ([PreviewTiming.labelAlpha]) and the panel casts its own shadow.
      */
-    const val DIM_BEHIND = true
-
-    /** The dim: the keyboard background at this alpha (0..255) over keys and strip. */
-    const val SCRIM_ALPHA = 153
+    const val DIM_BEHIND = false
 
     /**
      * The panel's shadow, two layers like a Material elevation shadow: a tight key shadow just under
@@ -125,6 +122,32 @@ object OverlayStyle {
         }
         return 0.2126 * lin((color shr 16) and 0xFF) + 0.7152 * lin((color shr 8) and 0xFF) + 0.0722 * lin(color and 0xFF)
     }
+
+    /**
+     * The key preview bubble, fitted to Gboard's "q" (edge) and "g" (centre) bubbles (preview_q,
+     * preview_g, r04, both themes): a [PREVIEW_DIAMETER_DP] circle centred [PREVIEW_RISE_DP] above
+     * its key's centre (159.4 px at 1080 px wide: Gboard's top edge sat 0.8 px and its bottom edge
+     * 0.3 px lower than Frog's at 160 px), moved sideways only to stay on screen ([previewCentreX]).
+     * Its glyph is centred by its ink, as Gboard centres every key glyph ([previewGlyphDx]), with three
+     * [PREVIEW_DOT_STEP_DP]-spaced dots [PREVIEW_DOT_DY_DP] below the centre when the key has
+     * long-press choices.
+     */
+    const val PREVIEW_DIAMETER_DP = 54f
+    const val PREVIEW_RISE_DP = 159.4f / 3f
+    const val PREVIEW_DOT_STEP_DP = 11.5f / 3f
+    const val PREVIEW_DOT_DY_DP = 59.25f / 3f
+
+    /** The bubble's centre x for a key centred at [keyCenterX] in an overlay [width] wide: over the key, kept on screen. */
+    fun previewCentreX(keyCenterX: Float, diameter: Float, width: Float): Float =
+        keyCenterX.coerceIn(diameter / 2f, maxOf(diameter / 2f, width - diameter / 2f))
+
+    /**
+     * How far right of the bubble centre a one-glyph preview is drawn (centre-aligned) so its ink, not
+     * its advance, is centred there: the key label's own ink offset [labelInkDx] (at the key's text
+     * size) times the preview's [scale] of that size. Gboard's "r" sits 2.35 px left and its "q" 0.8 px
+     * right of an advance-centred Frog glyph (rec_typing, preview_q, r04); this moves them 2.1 and 1.1.
+     */
+    fun previewGlyphDx(labelInkDx: Float, scale: Float): Float = labelInkDx * scale
 
     /**
      * Preview glyphs of lower-case letters with a descender and no long-press choices (no dots row: "g"

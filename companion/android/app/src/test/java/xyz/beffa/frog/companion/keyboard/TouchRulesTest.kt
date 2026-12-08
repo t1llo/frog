@@ -38,10 +38,17 @@ class TouchRulesTest {
         assertEquals(0, TouchRules.clampCursorStep(-1, roomBefore = 0, roomAfter = 5))
     }
 
-    @Test fun deleteRemovesWordsAfterTwentyCharacterRepeats() {
-        assertFalse(TouchRules.deletesWord(0))
-        assertFalse(TouchRules.deletesWord(TouchConfig.DELETE_WORDS_AFTER_REPEATS))
-        assertTrue(TouchRules.deletesWord(TouchConfig.DELETE_WORDS_AFTER_REPEATS + 1))
+    @Test fun aHeldDeleteNeverSpeedsUpToWords() {
+        // Gboard (rec_delete_hold): one character every 50 ms for over 4 s of holding, never a word.
+        for (repeat in 0..200) assertFalse(TouchRules.deletesWord(repeat))
+    }
+
+    @Test fun onlyAPresssFirstDeleteUndoesAnAutocorrection() {
+        // A tap's delete (0) or a hold's first repeat (1); later repeats are plain deletes.
+        assertTrue(TouchRules.isFirstOfPress(0))
+        assertTrue(TouchRules.isFirstOfPress(1))
+        assertFalse(TouchRules.isFirstOfPress(2))
+        assertFalse(TouchRules.isFirstOfPress(40))
     }
 
     @Test fun doubleSpaceWindowIsGboards() {

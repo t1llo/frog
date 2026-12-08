@@ -683,8 +683,17 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         // Measured on lower-case letters only (preview_g, rec_typing); capitals keep the shared rule,
         // and the overlay ink-centres only a glyph with a descender.
         val centreInk = !dots && lower && label.length == 1 && label[0].isLetter()
+        // Sideways, every one-glyph preview is centred by its ink, like its key label (same face, the
+        // label's offset scaled to the preview size); a label the key does not draw itself gets none.
+        val labelInkDx = when {
+            label.length != 1 -> 0f
+            shifted && label == slot.upper -> inkDxOf(slot, upper = true)
+            !shifted && label == slot.label -> inkDxOf(slot, upper = false)
+            else -> 0f
+        }
+        val dx = OverlayStyle.previewGlyphDx(labelInkDx, PREVIEW_SCALE)
         val keyId = slot.row * PREVIEW_KEY_ROW_STRIDE + slot.col
-        o.showPreview(pointerId, faceInOverlay(slot), label, KeyOverlay.PreviewStyle(size, baseline, dots, centreInk), keyId)
+        o.showPreview(pointerId, faceInOverlay(slot), label, KeyOverlay.PreviewStyle(size, baseline, dots, centreInk, dx), keyId)
     }
 
     /** A character as typed now: upper case while Shift is on, preserving ß in popups cleanly. */
@@ -820,6 +829,10 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         try {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    // Every sample of this gesture (all its fingers) as it comes, not batched to the next
+                    // vsync: a slide, trackpad drag or glide never runs a frame behind the finger. The
+                    // framework honours this on ACTION_DOWN only, for the whole gesture.
+                    requestUnbufferedDispatch(event)
                     // A new gesture: any pointer still tracked lost its UP.
                     glide.cancel()
                     if (machine.pointerCount > 0) machine.cancelAll()
@@ -830,7 +843,8 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                     if (!glide.isGliding) pointerDown(event, event.actionIndex)
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    // Replay batched samples too, so fast flicks on the trackpad and slides lose no travel.
+                    // Replay historical samples too (should the system still batch some), so fast flicks
+                    // on the trackpad and slides lose no travel.
                     val history = event.historySize
                     for (i in 0 until event.pointerCount) {
                         val id = event.getPointerId(i)
@@ -1105,7 +1119,7 @@ private class KeyText {
  * Key previews and long-press panels drawn above the keyboard and strip. Previews pop in, stay fully
  * opaque for [PreviewTiming.LINGER_MS] after their own key-up and then go in a single frame, each on
  * its own ([PreviewTiming.Pool]), so fast typing shows two or three solid bubbles at once, the newest
- * on top, as Gboard does. While a long-press panel is open the keyboard may be dimmed behind it
+ * on top, as Gboard does. While a long-press panel is open nothing behind it is dimmed
  * ([OverlayStyle.DIM_BEHIND]); the panel itself is Gboard's: the key colour, a soft two-layer shadow,
  * rounded ends and a round selection in the Enter key's colours, popping in from its bottom centre
  * ([MoreKeysStyle]) and, once a choice is typed, staying a moment while the strip updates
@@ -1116,9 +1130,10 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
     /**
      * How a key preview draws its glyph: text size, baseline below the bubble centre and more-keys
      * dots; with [centreInk] a glyph with a descender gets a baseline that centres its own ink instead
-     * ([OverlayStyle.previewBaseline]).
+     * ([OverlayStyle.previewBaseline]). [dx] moves it right of the bubble centre so its ink is centred
+     * there ([OverlayStyle.previewGlyphDx]).
      */
-    class PreviewStyle(val textSize: Float, val baseline: Float, val dots: Boolean, val centreInk: Boolean = false)
+    class PreviewStyle(val textSize: Float, val baseline: Float, val dots: Boolean, val centreInk: Boolean = false, val dx: Float = 0f)
 
     /** What a bubble shows; its timing lives in [pool] at the same index. */
     private class PreviewEntry {
@@ -1130,17 +1145,12 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
     }
 
     /**
-     * Top of the keyboard in this view. The overlay also covers [KeyboardFrame]'s transparent headroom
-     * band above the keys, which the long-press scrim must leave alone (it sits over the app).
+     * Top of the keyboard in this view (the overlay also covers [KeyboardFrame]'s headroom band over
+     * the app) and the floating card's corner radius. [KeyboardFrame] still reports both; nothing uses
+     * them since the overlay no longer dims anything behind a long-press panel ([OverlayStyle.DIM_BEHIND]).
      */
     var scrimTop = 0f
-        set(value) {
-            if (field != value) { field = value; invalidate() }
-        }
-
-    /** Corner radius of the long-press scrim: the floating card's, so it never dims the app past its corners. */
     var scrimRadius = 0f
-    private val scrimRect = RectF()
 
     /** A small pool of bubbles, held and lingering; nothing is allocated per key. */
     private val pool = PreviewTiming.Pool(MAX_PREVIEWS)
@@ -1188,9 +1198,6 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
     /** The glide trail, drawn under previews and popups. */
     val glideTrail = GlideTrail(theme)
 
-    /** The keys and strip behind a long-press panel, dimmed with the keyboard background at 60% ([OverlayStyle.DIM_BEHIND]). */
-    private val scrim = ColorUtils.setAlphaComponent(theme.background, OverlayStyle.SCRIM_ALPHA)
-
     init {
         isClickable = false
         isFocusable = false
@@ -1204,17 +1211,18 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
     }
 
     /**
-     * Shows Gboard's key preview: a 54 dp circle in the key colour, centred 53.3 dp above the key and
-     * free to rise above the keyboard's top edge, shifted sideways only to stay on screen. Bubbles of
-     * keys already let go keep lingering; [keyId] (any stable number per key) lets a key pressed again
-     * while its bubble lingers take that bubble back instead of stacking a second one.
+     * Shows Gboard's key preview: a 54 dp circle in the key colour, centred 53.1 dp above the key and
+     * free to rise above the keyboard's top edge, shifted sideways only to stay on screen
+     * ([OverlayStyle.PREVIEW_RISE_DP]). Bubbles of keys already let go keep lingering; [keyId] (any
+     * stable number per key) lets a key pressed again while its bubble lingers take that bubble back
+     * instead of stacking a second one.
      */
     fun showPreview(pointerId: Int, key: RectF, label: String, style: PreviewStyle? = null, keyId: Int = PreviewTiming.Pool.NO_KEY) {
         val now = SystemClock.uptimeMillis()
         val m = theme.metrics
-        val d = m.glyph(PREVIEW_DIAMETER_DP)
-        val cx = key.centerX().coerceIn(d / 2f, max(d / 2f, width - d / 2f))
-        val cy = key.centerY() - m.glyph(PREVIEW_RISE_DP)
+        val d = m.glyph(OverlayStyle.PREVIEW_DIAMETER_DP)
+        val cx = OverlayStyle.previewCentreX(key.centerX(), d, width.toFloat())
+        val cy = key.centerY() - m.glyph(OverlayStyle.PREVIEW_RISE_DP)
         val e = previews[pool.show(pointerId, now, keyId)]
         e.rect.set(cx - d / 2f, cy - d / 2f, cx + d / 2f, cy + d / 2f)
         e.label = label
@@ -1344,14 +1352,14 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
         val style = e.style
         if (style != null) {
             text.textSize = style.textSize
-            canvas.drawText(e.label, r.centerX(), r.centerY() + e.baseline, text)
+            canvas.drawText(e.label, r.centerX() + style.dx, r.centerY() + e.baseline, text)
             if (style.dots) {
                 // Three dots under the glyph: this key has long-press choices.
                 bg.color = theme.ink
                 bg.alpha = alpha
                 val dotR = m.glyph(1f)
-                val step = m.glyph(PREVIEW_DOT_STEP_DP)
-                val dy = r.centerY() + m.glyph(PREVIEW_DOT_DY_DP)
+                val step = m.glyph(OverlayStyle.PREVIEW_DOT_STEP_DP)
+                val dy = r.centerY() + m.glyph(OverlayStyle.PREVIEW_DOT_DY_DP)
                 for (k in -1..1) canvas.drawCircle(r.centerX() + k * step, dy, dotR, bg)
             }
         } else {
@@ -1364,15 +1372,7 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
 
     /** Draws the panel at [now]; true while it is still popping in. */
     private fun drawChoices(canvas: Canvas, panel: MoreKeysPanel, now: Long): Boolean {
-        if (OverlayStyle.DIM_BEHIND) {
-            bg.color = scrim
-            if (scrimRadius > 0f) {
-                scrimRect.set(0f, scrimTop, width.toFloat(), height.toFloat())
-                canvas.drawRoundRect(scrimRect, scrimRadius, scrimRadius, bg)
-            } else {
-                canvas.drawRect(0f, scrimTop, width.toFloat(), height.toFloat(), bg)
-            }
-        }
+        // Nothing behind the panel is dimmed (Gboard): only the panel and its shadow are drawn.
         val m = theme.metrics
         val dx = choicesDx
         val dy = choicesDy
@@ -1447,10 +1447,6 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
     }
 
     private companion object {
-        const val PREVIEW_DIAMETER_DP = 54f
-        const val PREVIEW_RISE_DP = 160f / 3f
-        const val PREVIEW_DOT_STEP_DP = 11.5f / 3f
-        const val PREVIEW_DOT_DY_DP = 59.5f / 3f
         // Two shadow layers (blur radius, drop, alpha), fitted to Gboard's light-theme bubble.
         const val PREVIEW_SHADOW_NEAR_RADIUS_DP = 0.7f
         const val PREVIEW_SHADOW_NEAR_DY_DP = 1.2f

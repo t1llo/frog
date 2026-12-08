@@ -134,10 +134,7 @@ class FrogKeyboardService :
     private var swipeDeleteBeforeText = ""
     private var swipeDeleteSpan = 0
     private var pendingRecomposeAfterDelete = false
-    /** What the last Delete press removed from the composing word, put back if that press turns into a swipe, and the cursor before it. */
-    private var tapDeleteRestore: String? = null
-    private var tapDeleteAnchor = -1
-    /** Where the cursor lands after the last Delete press outside a composing word, until onUpdateSelection reports it; -1 = known. */
+    /** Where the cursor lands after the last delete outside a composing word, until onUpdateSelection reports it; -1 = known. */
     private var tapDeleteCursor = -1
     /** The text before the cursor from the keyboard's own reads, so Delete can remove a whole emoji without a read. */
     private val beforeCursor = BeforeCursorMirror()
@@ -858,19 +855,12 @@ class FrogKeyboardService :
     }
 
     override fun onDelete(repeat: Int) {
-        if (repeat == 0) {
-            tapDeleteRestore = null
-            tapDeleteCursor = -1
-        }
+        // Delete takes one character (one whole emoji) per call, tap or held repeat: Gboard never speeds up to words.
+        val first = TouchRules.isFirstOfPress(repeat)
+        tapDeleteCursor = -1
         if (emojiSearchActive) {
             if (emojiQuery.isNotEmpty()) {
-                val cut = if (TouchRules.deletesWord(repeat)) {
-                    val trimmed = emojiQuery.trimEnd()
-                    emojiQuery.length - trimmed.length + (TextRules.wordBefore(trimmed).length.takeIf { it > 0 } ?: Graphemes.lastLength(trimmed))
-                } else {
-                    Graphemes.lastLength(emojiQuery)
-                }
-                emojiQuery.setLength((emojiQuery.length - cut).coerceAtLeast(0))
+                emojiQuery.setLength((emojiQuery.length - Graphemes.lastLength(emojiQuery)).coerceAtLeast(0))
                 refreshEmojiSearch()
             }
             return
@@ -883,12 +873,13 @@ class FrogKeyboardService :
             selStart = beforeCursor.expectedStart
             selEnd = beforeCursor.expectedEnd
         }
-        if (deleteGlidedWord(repeat)) return
+        // A press's first delete (a tap, or a hold's first repeat) takes a glided word whole.
+        if (deleteGlidedWord(if (first) 0 else repeat)) return
         autoSpace = false
         lastCommittedWord = null
 
         // Backspace right after a double-space period puts back the two spaces that were typed (Gboard, LatinIME).
-        if (repeat == 0 && doubleSpaceUndo) {
+        if (first && doubleSpaceUndo) {
             doubleSpaceUndo = false
             lastSpaceAt = 0L
             // Only with the cursor still right after the ". ": an edit since (a pasted clip) moved it.
@@ -910,7 +901,7 @@ class FrogKeyboardService :
         // counts it once and leaves that word alone for the rest of the session.
         val undo = correction
         correction = null
-        if (repeat == 0 && undo != null) {
+        if (first && undo != null) {
             val expected = undo.corrected + undo.separator
             val mirrored = beforeCursor.at(selStart, selEnd)
             if (mirrored?.endsWith(expected) ?: (ic.getTextBeforeCursor(expected.length, 0)?.toString() == expected)) {
@@ -930,18 +921,11 @@ class FrogKeyboardService :
             }
         }
         if (composing.isNotEmpty()) {
-            if (TouchRules.deletesWord(repeat)) {
-                recordDelete(composing, held = repeat > 0, wordGone = true)
-                composing.clear()
-            } else {
-                val end = composing.length
-                val cut = end - Graphemes.lastLength(composing)
-                val removed = composing.substring(cut, end)
-                if (repeat == 0) rememberTapDelete(removed)
-                // The word being typed went entirely: a whole word is gone.
-                recordDelete(removed, held = repeat > 0, wordGone = cut == 0)
-                composing.setLength(cut)
-            }
+            val end = composing.length
+            val cut = end - Graphemes.lastLength(composing)
+            // The word being typed went entirely: a whole word is gone.
+            recordDelete(composing.substring(cut, end), held = repeat > 0, wordGone = cut == 0)
+            composing.setLength(cut)
             ic.setComposingText(composingText(composing), 1)
             beforeCursor.composing(composing.length)
             if (composing.isEmpty()) {
@@ -955,25 +939,11 @@ class FrogKeyboardService :
         }
         beforeCursor.notComposing()
         if (selEnd > selStart) {
-            if (repeat == 0) tapDeleteCursor = selStart
+            tapDeleteCursor = selStart
             // A selection was cut, not deleted by the run: Gboard offers no Undo for it.
             clipChip.endDeleteRun()
             ic.commitText("", 1)
             beforeCursor.selectionDeleted()
-        } else if (TouchRules.deletesWord(repeat)) {
-            val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
-            val trimmed = before.trimEnd()
-            val wordLength = TextRules.wordBefore(trimmed).length.takeIf { it > 0 } ?: Graphemes.lastLength(trimmed)
-            val count = (before.length - trimmed.length) + wordLength
-            if (count > 0) {
-                ic.deleteSurroundingText(count, 0)
-                recordDelete(before.substring(before.length - count), held = repeat > 0, wordGone = true)
-                beforeCursor.deleted(before, count, requested = 64)
-            } else {
-                clipChip.endDeleteRun()
-                ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
-                beforeCursor.clear()
-            }
         } else {
             // One whole emoji (👍🏽, 🇨🇭, 👨‍👩‍👧‍👦) or one character, deleted synchronously so the cursor and
             // selection stay in sync (no async KEYCODE_DEL race). The text before the cursor comes from
@@ -982,8 +952,8 @@ class FrogKeyboardService :
             val mirrored = beforeCursor.at(selStart, selEnd)
             val before = mirrored ?: ic.getTextBeforeCursor(GRAPHEME_LOOKBACK, 0)
             val count = if (before != null) Graphemes.lastLength(before) else 0
-            // A swipe that starts from this press anchors where this delete leaves the cursor.
-            if (repeat == 0 && selStart > 0) tapDeleteCursor = (selStart - count.coerceAtLeast(1)).coerceAtLeast(0)
+            // A swipe on the next press, before the editor reports this delete, anchors where it leaves the cursor.
+            if (selStart > 0) tapDeleteCursor = (selStart - count.coerceAtLeast(1)).coerceAtLeast(0)
             if (before == null || count == 0 || !ic.deleteSurroundingText(count, 0)) {
                 beforeCursor.clear()
                 clipChip.endDeleteRun()
@@ -1018,50 +988,32 @@ class FrogKeyboardService :
 
     private fun deleteUndoAllowed(): Boolean = field != FieldKind.PASSWORD && StripModeRules.deleteUndoAllowed(stripField.inputType)
 
-    private fun rememberTapDelete(removed: String?) {
-        tapDeleteRestore = removed
-        tapDeleteAnchor = selEnd
-    }
-
     override fun canDeleteBeforeCursor(): Boolean =
         if (emojiSearchActive) emojiQuery.isNotEmpty() else composing.isNotEmpty() || selEnd > selStart || selStart > 0
 
     /** Gboard-style non-destructive swipe-delete: highlights N words while dragging left/right. */
     override fun onDeleteSwipeUpdate(wordCount: Int) {
         val ic = currentInputConnection ?: return
-        // The swipe restores, selects and deletes text the mirror does not follow.
-        beforeCursor.clear()
         if (swipeDeleteAnchorEnd < 0) {
-            // The press that started this swipe already deleted a character on touch-down. Inside a
-            // composing word it is put back, so the swipe removes exactly the highlighted words, anchored
-            // where the cursor was before. Elsewhere it is not known without a blocking read on the key
-            // path, so the swipe measures words from the text after that delete, which removes the same
-            // words unless the deleted character was a word of its own.
-            val restore = tapDeleteRestore
-            tapDeleteRestore = null
-            var anchor = if (tapDeleteCursor >= 0) tapDeleteCursor else selEnd.coerceAtLeast(selStart)
-            tapDeleteCursor = -1
-            ic.beginBatchEdit()
-            if (restore != null) {
-                // The press's delete is put back, so the run forgets it.
-                clipChip.deleteUndo.unrecordLast(restore)
-                if (composing.isNotEmpty()) {
-                    composing.append(restore)
-                    ic.setComposingText(composingText(composing), 1)
-                } else {
-                    ic.commitText(restore, 1)
-                }
-                if (tapDeleteAnchor >= 0) anchor = tapDeleteAnchor
+            // The press that started this swipe deleted nothing (Delete acts on release or from its
+            // repeat), so the swipe takes exactly the highlighted words before the cursor: where the
+            // keyboard's own edits leave it, even before the editor reports them.
+            val anchor = when {
+                beforeCursor.tracking -> beforeCursor.expectedEnd
+                tapDeleteCursor >= 0 -> tapDeleteCursor
+                else -> selEnd.coerceAtLeast(selStart)
             }
+            tapDeleteCursor = -1
             if (composing.isNotEmpty()) {
                 ic.finishComposingText()
                 composing.clear()
             }
-            ic.endBatchEdit()
             swipeDeleteAnchorEnd = anchor
             swipeDeleteBeforeText = ic.getTextBeforeCursor(SWIPE_DELETE_LOOKBEHIND, 0)?.toString().orEmpty()
             swipeDeleteSpan = 0
         }
+        // The swipe selects and deletes text the mirror does not follow.
+        beforeCursor.clear()
         val span = TouchRules.spanForWordsFromEnd(swipeDeleteBeforeText, wordCount)
         swipeDeleteSpan = span
         val start = (swipeDeleteAnchorEnd - span).coerceAtLeast(0)
