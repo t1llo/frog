@@ -710,6 +710,19 @@ class KeyTouchMachineTest {
         assertEquals("3", typed.toString())
     }
 
+    @Test fun aChoiceIsTypedInTheSameEventThatClosesThePanel() {
+        down(0, "e", 0)
+        machine.onTimer(300)
+        val (ex, ey) = center("e")
+        machine.move(0, ex + 40f, ey, 350)
+        events.clear()
+        machine.up(0, ex + 40f, ey, 400)
+        // One up event: the text first, then the panel goes; nothing is left for a later frame.
+        assertEquals(listOf("text:é", "hideMoreKeys"), events.filter { it.startsWith("text:") || it == "hideMoreKeys" })
+        assertEquals(KeyTouchMachine.NO_DEADLINE, machine.nextDeadline())
+        assertFalse(machine.isMoreKeysOpen)
+    }
+
     @Test fun popupChoiceFollowsShift() {
         board.shiftState = ShiftState.ON
         down(0, "e", 0)

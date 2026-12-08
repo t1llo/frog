@@ -21,7 +21,7 @@ class MoreKeysMetrics(
     val wideCell: Float,
     /** Padding between the panel edge and its cells (Gboard: 10dp). */
     val padding: Float,
-    /** Gap between the panel's bottom edge and the pressed key's top (Gboard: about 6.5dp). */
+    /** Gap between the panel's bottom edge and the pressed key's top (Gboard: 17.5 px at 480 dpi). */
     val gapAboveKey: Float,
     /** How far the finger may stray past the panel (or below its home on the key) before nothing is selected (LatinIME's slide allowance). */
     val slideAllowance: Float,
@@ -33,7 +33,7 @@ class MoreKeysMetrics(
             cell = 40f * density,
             wideCell = 34f * density,
             padding = 10f * density,
-            gapAboveKey = 6.5f * density,
+            gapAboveKey = 35f / 6f * density,
             slideAllowance = 40f * density,
             hysteresis = 4f * density,
         )

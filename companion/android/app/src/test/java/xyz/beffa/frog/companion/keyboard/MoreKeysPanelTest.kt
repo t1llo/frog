@@ -29,11 +29,11 @@ class MoreKeysPanelTest {
         // The digit sits right above the finger; cells are 40 dp (120 px).
         assertEquals(271f, panel.cellCenterX(0), 0.01f)
         assertEquals(120f, panel.cellWidth, 0.01f)
-        // Panel edges as measured: x 61..481, bottom 19.5 px above the key, top at 1352.5.
+        // Panel edges: x 61..481, bottom 17.5 px above the key (r02: Frog ended 2 px above Gboard at 19.5).
         assertEquals(61f, panel.left, 0.01f)
         assertEquals(481f, panel.right, 0.01f)
-        assertEquals(1652.5f, panel.bottom, 0.01f)
-        assertEquals(1352.5f, panel.top, 0.01f)
+        assertEquals(1654.5f, panel.bottom, 0.01f)
+        assertEquals(1354.5f, panel.top, 0.01f)
     }
 
     @Test fun periodMatchesGboard() {

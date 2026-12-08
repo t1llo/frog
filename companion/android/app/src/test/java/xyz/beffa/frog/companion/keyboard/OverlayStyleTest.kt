@@ -50,6 +50,53 @@ class OverlayStyleTest {
         assertEquals(80f, MoreKeysStyle.highlightDiameter(80f, 120f), 0f)
     }
 
+    @Test fun panelPopsInLikeGboards() {
+        // Gboard's "e" panel (rec_accent_cursor, light): about 35%, 65%, 97% and full size at 0, 20, 58
+        // and 75 ms, translucent at first.
+        near(0.35f, MoreKeysStyle.popInScale(0), 0.02f, "scale at 0 ms")
+        near(0.65f, MoreKeysStyle.popInScale(20), 0.02f, "scale at 20 ms")
+        near(0.97f, MoreKeysStyle.popInScale(58), 0.02f, "scale at 58 ms")
+        assertEquals(1f, MoreKeysStyle.popInScale(75), 0f)
+        assertEquals(1f, MoreKeysStyle.popInScale(500), 0f)
+        near(0.4f, MoreKeysStyle.popInAlpha(0), 0.01f, "alpha at 0 ms")
+        assertEquals(1f, MoreKeysStyle.popInAlpha(75), 0f)
+        // It decelerates: most of the growth happens early.
+        assertTrue(MoreKeysStyle.popInScale(20) - MoreKeysStyle.popInScale(0) > MoreKeysStyle.popInScale(75) - MoreKeysStyle.popInScale(55))
+    }
+
+    @Test fun panelSitsWhereGboardsDoes() {
+        // Gboard's "e" panel covers rows 1353..1652. Frog's r02 panel ended at 1651 with the 19.5 px
+        // gap, so its "e" face top is at 1670.5; the 17.5 px gap puts the edges where Gboard's are.
+        val panel = MoreKeysPanel().apply {
+            layout(6, keyCenterX = 271f, keyTop = 1670.5f, boardWidth = 1080f, minTop = -1000f, metrics = MoreKeysMetrics.forDensity(3f))
+        }
+        near(1653f, panel.bottom, 0.5f, "panel bottom")
+        near(1353f, panel.top, 0.5f, "panel top")
+    }
+
+    @Test fun selectionEnlargesItsGlyphAndTheDefaultCellKeepsItsLook() {
+        // A selected "3" or "é" is 62 px tall against 49 unselected.
+        near(62f / 49f, MoreKeysStyle.SELECTED_GLYPH_SCALE, 0.02f, "selected glyph scale")
+        // Default selected: only it is enlarged, in the on-accent colour.
+        assertTrue(MoreKeysStyle.isEnlarged(0, selected = 0))
+        assertTrue(MoreKeysStyle.usesAccentInk(0))
+        assertTrue(!MoreKeysStyle.isEnlarged(2, selected = 0))
+        // "é" selected: it is enlarged in the ink colour, and "3" keeps its on-accent look without the
+        // circle, so on the light theme it disappears into the panel as on Gboard.
+        assertTrue(MoreKeysStyle.isEnlarged(2, selected = 2))
+        assertTrue(!MoreKeysStyle.usesAccentInk(2))
+        assertTrue(MoreKeysStyle.isEnlarged(0, selected = 2))
+        assertTrue(!MoreKeysStyle.isEnlarged(1, selected = 2))
+    }
+
+    @Test fun widePanelGlyphsAreSmaller() {
+        // Gboard's period panel: "&" 43 px, "%" 42, "?" 42, "(" 54 tall against 49, 49, 48 and 60 at the accent size.
+        for ((gboard, full) in listOf(43f to 49f, 42f to 49f, 42f to 48f, 54f to 60f)) {
+            near(gboard, full * MoreKeysStyle.glyphScale(wide = true), 1.5f, "wide glyph of $full px")
+        }
+        assertEquals(1f, MoreKeysStyle.glyphScale(wide = false), 0f)
+    }
+
     @Test fun panelGlyphsAreALittleSmallerThanKeyLetters() {
         // 47 px caps against the key's 50 at 1080 px.
         assertEquals(47f, ref.glyph(MoreKeysStyle.GLYPH_CAP_DP), 0.01f)
