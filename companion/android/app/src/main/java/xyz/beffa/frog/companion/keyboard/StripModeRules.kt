@@ -1,0 +1,238 @@
+package xyz.beffa.frog.companion.keyboard
+
+import android.text.InputType
+import kotlin.math.floor
+import kotlin.math.min
+import kotlin.math.round
+
+/** What the strip shows; exactly one at a time, decided by [StripModeRules]. */
+enum class StripMode { PANEL_HEADER, AUTOFILL, SUGGESTIONS, CHIP, UNDO, NUMBER_ROW, TOOLBAR }
+
+/**
+ * The single place that decides what the strip shows, as Gboard does:
+ * an open panel's header first, then a password manager's chips, then suggestions while there are
+ * words to show, then the centred chip (a recent clip, or Undo), then the number row of a password
+ * field, and otherwise the toolbar. Pure, so every captured scene is a JVM test.
+ */
+object StripModeRules {
+    /** The field as far as the strip cares: its [inputType] (EditorInfo.inputType). */
+    data class FieldInfo(val inputType: Int) {
+        val password: Boolean get() = isPassword(inputType)
+        val pad: Boolean get() = isPad(inputType)
+    }
+
+    /**
+     * What else is going on: a panel is open, autofill chips came in, the suggestion slots hold at least
+     * one word or emoji, and which chip (if any) is on offer.
+     */
+    data class State(
+        val panelOpen: Boolean = false,
+        val autofill: Boolean = false,
+        val words: Boolean = false,
+        val chip: Strip.ChipKind? = null,
+    )
+
+    fun resolve(field: FieldInfo, state: State): StripMode =
+        resolve(field.password, state.panelOpen, state.autofill, state.words, state.chip)
+
+    /** Allocation-free form for drawing. */
+    fun resolve(password: Boolean, panelOpen: Boolean, autofill: Boolean, words: Boolean, chip: Strip.ChipKind?): StripMode = when {
+        panelOpen -> StripMode.PANEL_HEADER
+        autofill -> StripMode.AUTOFILL
+        words -> StripMode.SUGGESTIONS
+        chip == Strip.ChipKind.UNDO -> StripMode.UNDO
+        chip != null -> StripMode.CHIP
+        password -> StripMode.NUMBER_ROW
+        else -> StripMode.TOOLBAR
+    }
+
+    /** Text password fields (plain, visible and web): Gboard puts a 1-0 number row in the strip. */
+    fun isPassword(inputType: Int): Boolean {
+        if (inputType and InputType.TYPE_MASK_CLASS != InputType.TYPE_CLASS_TEXT) return false
+        val variation = inputType and InputType.TYPE_MASK_VARIATION
+        return variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+            variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+            variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+    }
+
+    /** Number, phone and date fields get a stand-alone pad. */
+    fun isPad(inputType: Int): Boolean = when (inputType and InputType.TYPE_MASK_CLASS) {
+        InputType.TYPE_CLASS_NUMBER, InputType.TYPE_CLASS_PHONE, InputType.TYPE_CLASS_DATETIME -> true
+        else -> false
+    }
+
+    /**
+     * Whether a run of deletes may offer Undo here: not in passwords (no copy of them is kept) and not
+     * on the stand-alone pads, which have no strip to offer it in.
+     */
+    fun deleteUndoAllowed(inputType: Int): Boolean = !isPassword(inputType) && !isPad(inputType)
+
+    /** Grid and Mac buttons: hidden in password fields (Gboard shows only the digits or the chip there). */
+    fun showsSideButtons(mode: StripMode, password: Boolean): Boolean = mode == StripMode.PANEL_HEADER || !password
+
+    /** Stand-alone pads show only the keys unless a clip or a login is waiting. */
+    fun collapses(mode: StripMode, pad: Boolean): Boolean = pad && mode == StripMode.TOOLBAR
+
+    /** True when the slots hold something to draw: a toolbar shows instead of three empty slots. */
+    fun hasWords(words: List<String>, emoji: List<String>): Boolean {
+        if (emoji.isNotEmpty()) return true
+        for (i in words.indices) if (words[i].isNotEmpty()) return true
+        return false
+    }
+}
+
+/** What a touch on the strip's content row lands on, before the strip refines it (which tool, slot or digit). */
+enum class StripHit { NONE, MENU, MAC, CHIP, DIGIT, TOOLS, SUGGESTIONS }
+
+/**
+ * The strip's measured layout in px, plain Kotlin so it is unit-tested. Numbers are Gboard's on a
+ * 1080 px, 360 dp screen (3 px per dp): side anchors 22.8 / 23.2 dp in, the chip 32 dp tall and at
+ * most 130 dp wide with its glyph centred 13.8 dp in and its text starting 28 dp in, digits of the
+ * password number row over the top-row key centres.
+ */
+class StripGeometry(
+    val width: Float,
+    val height: Float,
+    private val density: Float,
+    /** Width scale against a 411 dp phone ([KeyboardTheme.widthScale]). */
+    private val widthScale: Float,
+    /** Centre of the content row below the strip top ([KeyboardTheme.stripRowCenter]). */
+    val rowCenter: Float,
+    /** Key area side padding ([KeyboardMetrics.sidePad]): the number row follows the key columns. */
+    private val keySidePad: Float,
+) {
+    private fun dp(v: Float) = v * density
+
+    val leftAnchorX: Float get() = dp(22.83f)
+    val rightAnchorX: Float get() = width - dp(23.17f)
+    val sideHit: Float get() = dp(46f * widthScale)
+
+    // Chip ------------------------------------------------------------------------------------------
+
+    val chipHeight: Float get() = dp(CHIP_HEIGHT_DP)
+    val chipTop: Float get() = round(rowCenter - chipHeight / 2f)
+    val chipBottom: Float get() = chipTop + round(chipHeight)
+    val chipRadius: Float get() = dp(8f)
+    /** Square the chip glyph is drawn in (its board fills about 46 x 51 px of it at 3x). */
+    val chipIconBox: Float get() = dp(CHIP_ICON_BOX_DP)
+
+    /** Widest chip this strip allows: Gboard's 130 dp, kept clear of the side buttons. */
+    private val chipMaxWidth: Float get() = min(dp(CHIP_MAX_DP), width - 2f * (sideHit + dp(4f)))
+
+    /** True when text [textWidth] px wide fits the chip without an ellipsis. */
+    fun chipFits(textWidth: Float): Boolean = dp(CHIP_TEXT_DP) + textWidth + dp(CHIP_END_DP) <= chipMaxWidth
+
+    /** Chip width for a label [textWidth] px wide (null when the strip is too narrow for any chip). */
+    fun chipWidth(textWidth: Float): Float? {
+        val max = chipMaxWidth
+        if (max < dp(64f)) return null
+        return (dp(CHIP_TEXT_DP) + textWidth + dp(CHIP_END_DP)).coerceIn(dp(64f), max)
+    }
+
+    fun chipLeft(chipWidth: Float): Float = round((width - chipWidth) / 2f)
+    fun chipIconCenterX(chipLeft: Float): Float = chipLeft + dp(CHIP_ICON_DP)
+    fun chipTextX(chipLeft: Float): Float = chipLeft + dp(CHIP_TEXT_DP)
+
+    /** Right edge the label may reach: the ellipsis of a long clip ends 50 px (16.7 dp) before the edge. */
+    fun chipTextLimit(chipRight: Float, fits: Boolean): Float = chipRight - dp(if (fits) CHIP_END_DP else CHIP_ELLIPSIS_END_DP)
+
+    // Password number row ------------------------------------------------------------------------------
+
+    private val keyColumn: Float get() = (width - 2f * keySidePad) / 10f
+
+    /** Centre of digit slot [i] (0 = "1" … 9 = "0"), over the top-row key centres. */
+    fun digitCenterX(i: Int): Float = keySidePad + (i + 0.5f) * keyColumn
+
+    /** Slot under [x] (0..9). */
+    fun digitSlotAt(x: Float): Int = floor((x - keySidePad) / keyColumn).toInt().coerceIn(0, 9)
+
+    /** The digit typed for a tap at [x]: "1".."9", then "0". */
+    fun digitAt(x: Float): Char = DIGITS[digitSlotAt(x)]
+
+    // Clipboard header -----------------------------------------------------------------------------------
+
+    /** Centre of the clipboard's on/off switch circle (Gboard: 861 px of 1080, 50 dp left of the pencil). */
+    val clipToggleX: Float get() = rightAnchorX - dp(50f)
+
+    /** Tip of the pointer joining the "turn on" card to the switch, below the strip top. */
+    val clipPointerTipY: Float get() = rowCenter + dp(22.2f)
+
+    // Hit test ---------------------------------------------------------------------------------------------
+
+    /**
+     * What a touch at ([x], [y]) hits in [mode]; [sides] says whether the grid and Mac buttons are shown,
+     * [chipLeft]..[chipRight] is the chip when one is drawn. Panel headers are hit-tested by the strip.
+     */
+    fun hit(x: Float, y: Float, mode: StripMode, sides: Boolean, chipLeft: Float = 0f, chipRight: Float = 0f): StripHit {
+        if (y < -dp(8f) || y > height + dp(8f)) return StripHit.NONE
+        if (sides && x < sideHit) return StripHit.MENU
+        if (sides && x > width - sideHit) return StripHit.MAC
+        return when (mode) {
+            StripMode.PANEL_HEADER, StripMode.AUTOFILL -> StripHit.NONE
+            StripMode.NUMBER_ROW -> StripHit.DIGIT
+            StripMode.SUGGESTIONS -> StripHit.SUGGESTIONS
+            StripMode.CHIP, StripMode.UNDO ->
+                if (chipRight > chipLeft && x >= chipLeft - dp(6f) && x <= chipRight + dp(6f)) StripHit.CHIP else StripHit.NONE
+            StripMode.TOOLBAR -> StripHit.TOOLS
+        }
+    }
+
+    companion object {
+        const val CHIP_HEIGHT_DP = 32f
+        const val CHIP_MAX_DP = 130f
+        const val CHIP_ICON_DP = 41.5f / 3f
+        const val CHIP_ICON_BOX_DP = 18f
+        /** Text origin: Gboard's first glyph ink sits 86 px in, 2 px of it side bearing. */
+        const val CHIP_TEXT_DP = 28f
+        /** Room after a label that fits ("Undo": 225 px chip). */
+        const val CHIP_END_DP = 12f
+        const val CHIP_ELLIPSIS_END_DP = 50f / 3f
+
+        /** Gboard's chip text: "Call" 70 px wide where Frog's 15 sp drew 77 px (13.6 sp). */
+        const val CHIP_TEXT_SP = 13.6f
+
+        /** Gboard's emoji suggestions are 48 px wide where the word-sized ones were 43 px. */
+        const val EMOJI_SCALE = 48f / 43f
+
+        fun emojiTextSize(wordTextSize: Float): Float = wordTextSize * EMOJI_SCALE
+
+        private val DIGITS = charArrayOf('1', '2', '3', '4', '5', '6', '7', '8', '9', '0')
+    }
+}
+
+/**
+ * Runs [action] once on the next frame however often it is asked for before then, so the strip is
+ * rebuilt after a key's edit reached the app instead of inside the key handler. [schedule] posts the
+ * frame callback that calls [frame]; [unschedule] removes it.
+ */
+class FrameCoalescer(
+    private val schedule: () -> Unit,
+    private val unschedule: () -> Unit,
+    private val action: () -> Unit,
+) {
+    var pending = false
+        private set
+
+    /** Asks for one run on the next frame. */
+    fun request() {
+        if (pending) return
+        pending = true
+        schedule()
+    }
+
+    /** The frame came: runs the action if it is still wanted. */
+    fun frame() {
+        if (!pending) return
+        pending = false
+        action()
+    }
+
+    /** Runs the action now, for paths that must show the result before returning; a queued run is dropped. */
+    fun runNow() {
+        if (pending) {
+            pending = false
+            unschedule()
+        }
+        action()
+    }
+}
