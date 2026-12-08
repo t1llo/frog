@@ -170,6 +170,15 @@ class EmojiPanelLayoutTest {
         }
     }
 
+    @Test fun scrollThumbShowsOnOpeningThenFadesLikeThePlatforms() {
+        // Opening holds it past Gboard's 1.2 s capture; a scroll later gets the platform's own delay.
+        assertEquals(EmojiPanelLayout.OPEN_THUMB_MS.toInt(), EmojiPanelLayout.thumbDelay(1200, 0L))
+        assertTrue(EmojiPanelLayout.thumbDelay(300, 1200L) + 1200L >= 1500L)
+        assertTrue(EmojiPanelLayout.OPEN_THUMB_MS + 250L < 2000L)
+        assertEquals(300, EmojiPanelLayout.thumbDelay(300, 5000L))
+        assertEquals(300, EmojiPanelLayout.thumbDelay(300, -1L))
+    }
+
     /** The People tab's first cell, long-pressed at (71, 1413) in the captures: Gboard's popup. */
     private fun topRowPopup(anchorTop: Float = 1352f, rows: Int = 3, cols: Int = 6): EmojiPanelLayout.PopupBox {
         val density = 3f

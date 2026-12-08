@@ -17,6 +17,7 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.animation.AnimationUtils
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ScrollView
@@ -161,11 +162,12 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
     }
     private val grid = Grid()
     private var jumping = false
-    private val scroll = ScrollView(context).apply {
+    private val scroll = GridScroll().apply {
         setBackgroundColor(gridBg)
         isVerticalScrollBarEnabled = true
-        // Gboard's thumb stays on screen at rest: 4 dp wide at the right edge, at least 8 dp long.
-        isScrollbarFadingEnabled = false
+        // Gboard's thumb, 4 dp wide at the right edge and at least 8 dp long, shows on opening and while
+        // the finger scrolls, then fades like any Android scroll bar ([EmojiPanelLayout.OPEN_THUMB_MS]).
+        isScrollbarFadingEnabled = true
         scrollBarStyle = SCROLLBARS_INSIDE_OVERLAY
         overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
         if (Build.VERSION.SDK_INT >= 29) {
@@ -247,6 +249,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
             }
         }
         rebuild()
+        scroll.showThumbOnOpen()
         // Warm up the search index while the panel is open, so Search answers from the first letter.
         EmojiData.prepare(context, prefs.suggestionLanguages)
     }
@@ -332,10 +335,34 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
     /** Jumps without animation (Gboard does not animate tab jumps) and stops any fling in progress. */
     private fun jumpTo(y: Int) {
         jumping = true
+        // A jump does not wake the scroll thumb (Gboard's is gone from the People tab after its jump).
+        scroll.quiet = true
         scroll.scrollTo(0, y)
         // A zero-velocity fling from the new position replaces a running fling, so it cannot pull back.
         scroll.fling(0)
+        scroll.quiet = false
         jumping = false
+    }
+
+    /**
+     * The grid's scroll view. Its thumb wakes only when the panel opens ([showThumbOnOpen], held for
+     * [EmojiPanelLayout.OPEN_THUMB_MS]) and when the finger scrolls, never for a jump ([quiet]).
+     */
+    @SuppressLint("ViewConstructor")
+    private inner class GridScroll : ScrollView(context) {
+        var quiet = false
+        private var openedAt = -1L
+
+        fun showThumbOnOpen() {
+            openedAt = AnimationUtils.currentAnimationTimeMillis()
+            awakenScrollBars(EmojiPanelLayout.OPEN_THUMB_MS.toInt(), true)
+        }
+
+        override fun awakenScrollBars(startDelay: Int, invalidate: Boolean): Boolean {
+            if (quiet) return false
+            val since = if (openedAt < 0) -1L else AnimationUtils.currentAnimationTimeMillis() - openedAt
+            return super.awakenScrollBars(EmojiPanelLayout.thumbDelay(startDelay, since), invalidate)
+        }
     }
 
     private fun setMode(m: Mode) {

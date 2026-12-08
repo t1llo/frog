@@ -233,6 +233,22 @@ object EmojiPanelLayout {
         return PopupBox(left, top, left + w, top + h, cw, ch, pad, scale)
     }
 
+    // Scroll thumb ------------------------------------------------------------------------------------
+
+    /**
+     * Gboard's thumb is on screen 1.2 s after the panel opens (emoji__gboard, every round) but gone
+     * from skin_tone__gboard, taken 2 s after a tab jump: it shows on opening, then fades like any
+     * Android scroll bar. Frog holds it this long after opening, then lets the platform fade it.
+     * Tab jumps do not wake it; a scroll by the finger does, with the platform's own delay.
+     */
+    const val OPEN_THUMB_MS = 1700L
+
+    /** How long to keep the thumb up when the platform asks for [requested] ms, [sinceOpen] ms after opening. */
+    fun thumbDelay(requested: Int, sinceOpen: Long): Int {
+        val hold = OPEN_THUMB_MS - sinceOpen
+        return if (sinceOpen >= 0 && hold > requested) hold.toInt() else requested
+    }
+
     // Opening tab --------------------------------------------------------------------------------------
 
     const val TAB_RECENT = 0
