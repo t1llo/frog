@@ -43,6 +43,7 @@ import xyz.beffa.frog.companion.service.CompanionStatus
 import xyz.beffa.frog.companion.service.Link
 import xyz.beffa.frog.companion.service.SendResult
 import xyz.beffa.frog.companion.ui.MainActivity
+import xyz.beffa.frog.companion.ui.MainRoute
 
 /**
  * Frog Keyboard: a Gboard-grade keyboard that is also Frog's clipboard bridge. While it is the
@@ -2141,10 +2142,9 @@ class FrogKeyboardService :
     /** Opens the app: its Settings, the keyboard's Theme page alone (no animation, like Gboard's), or Home. */
     private fun openApp(settings: Boolean = false, theme: Boolean = false) {
         val intent = Intent(this, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .addFlags(MainRoute.launchFlags(theme))
             .putExtra(MainActivity.EXTRA_OPEN_SETTINGS, settings)
             .putExtra(MainActivity.EXTRA_OPEN_THEME, theme)
-        if (theme) intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
         startActivity(intent)
     }
 
