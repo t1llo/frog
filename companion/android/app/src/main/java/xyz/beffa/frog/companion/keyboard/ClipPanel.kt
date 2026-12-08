@@ -71,8 +71,11 @@ object ClipPanelModel {
     const val LABEL_FIRST_BASELINE_DP = 29f / 3f
     const val LABEL_NEXT_BASELINE_DP = 65f / 3f
     const val LABEL_TO_CARDS_DP = 9f
-    /** Labels start 28 px in ('R' of RECENT inks at x 33, 'T' of TIPS at 31). */
-    const val LABEL_X_DP = 28f / 3f
+    /**
+     * Labels start 30 px in: with the bundled face's side bearings 'R' of RECENT then inks at x 33
+     * and 'T' of TIPS at 31, as on Gboard (measured on the emulator capture).
+     */
+    const val LABEL_X_DP = 30f / 3f
 
     /**
      * A card's text: 14.75 sp (a 280 px wide "Call Anna back"), 64 px between lines, the first
@@ -223,6 +226,11 @@ class ClipPanel(
 
     init {
         setBackgroundColor(theme.background)
+        // A copy arrives as key events (out of touch mode), and the rebuilt list then hands focus to
+        // the ScrollView, which drew Android's default focus highlight over the whole panel: the
+        // body and cards came out 4 % darker. Nothing here takes key focus, as on Gboard.
+        isFocusable = false
+        descendantFocusability = FOCUS_BLOCK_DESCENDANTS
         addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(menuHost, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }

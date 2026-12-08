@@ -147,7 +147,7 @@ class ClipRetentionTest {
         assertEquals(29, px(ClipPanelModel.LABEL_FIRST_BASELINE_DP))
         assertEquals(27, px(ClipPanelModel.LABEL_TO_CARDS_DP))
         assertEquals(65, px(ClipPanelModel.LABEL_NEXT_BASELINE_DP))
-        assertEquals(28, px(ClipPanelModel.LABEL_X_DP))
+        assertEquals(30, px(ClipPanelModel.LABEL_X_DP))
     }
 
     @Test fun tipsEndWithFrogsMacTip() {
