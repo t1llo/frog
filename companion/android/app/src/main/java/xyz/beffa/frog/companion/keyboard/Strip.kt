@@ -253,7 +253,10 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     // 391 and 684 px of 1080, outer slot centres at 259 and 813 px, the centre slot 36% of the span.
     private val sugLeft get() = theme.dp(48.3f * s)
     private val sugRight get() = width - theme.dp(52.5f * s)
-    private val iconBox get() = theme.dp(22.4f)
+    private val iconBox get() = theme.dp(22.4f) * theme.stripControlScale
+    // The round buttons' radii, smaller one-handed ([KeyboardTheme.stripControlScale]).
+    private val buttonR get() = theme.dp(17f) * theme.stripControlScale
+    private val toolR get() = theme.dp(18f) * theme.stripControlScale
 
     // The pointer joining the clipboard's "turn on" card to the switch, rebuilt only when the size changes.
     private val pointer = Path()
@@ -272,6 +275,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         widthScale = theme.widthScale,
         rowCenter = theme.stripRowCenter,
         keySidePad = theme.metrics.sidePad,
+        controlScale = theme.stripControlScale,
     )
 
     /** Left edge of suggestion slot [i] (0..2); [i] = 3 gives the right edge of the last slot. */
@@ -521,7 +525,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         val bx = leftAnchorX
         // Gboard's header circles are key-coloured (white in the light theme).
         paint.color = if (pressedArea == Area.BACK) theme.pressedKey else theme.key
-        canvas.drawCircle(bx, cy, theme.dp(17f), paint)
+        canvas.drawCircle(bx, cy, buttonR, paint)
         ToolbarIcons.draw(canvas, ToolbarIcons.Kind.BACK, bx, cy, iconBox, theme.ink, iconPaint)
 
         val clipEdit = activePanel == ActivePanel.CLIPBOARD && clipEditing
@@ -542,8 +546,8 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         titlePaint.color = theme.ink
         val titleX = bx + theme.dp(29f)
         val actionsLeft = when (activePanel) {
-            ActivePanel.CLIPBOARD -> if (clipEdit) secondActionX() - theme.dp(22f) else geometry.clipToggleX - theme.dp(17f)
-            ActivePanel.MAC -> if (macPaired) geometry.clipToggleX - theme.dp(17f) else width - sideHit
+            ActivePanel.CLIPBOARD -> if (clipEdit) secondActionX() - theme.dp(22f) else geometry.clipToggleX - buttonR
+            ActivePanel.MAC -> if (macPaired) geometry.clipToggleX - buttonR else width - sideHit
             ActivePanel.LANGUAGE -> width - sideHit
             else -> width - theme.dp(12f)
         }
@@ -561,12 +565,12 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
                 val tx = geometry.clipToggleX
                 if (!clipboardEnabled) drawPointer(canvas, tx)
                 paint.color = if (pressedArea == Area.CLIP_TOGGLE) theme.pressedKey else theme.key
-                canvas.drawCircle(tx, cy, theme.dp(17f), paint)
+                canvas.drawCircle(tx, cy, buttonR, paint)
                 val toggle = if (clipboardEnabled) ChipGlyphs.Kind.TOGGLE_ON else ChipGlyphs.Kind.TOGGLE_OFF
                 ChipGlyphs.draw(canvas, toggle, tx, cy, theme.dp(24f), theme.ink, iconPaint)
                 if (clipboardEnabled) {
                     paint.color = if (pressedArea == Area.CLIP_EDIT) theme.pressedKey else theme.key
-                    canvas.drawCircle(rightAnchorX, cy, theme.dp(17f), paint)
+                    canvas.drawCircle(rightAnchorX, cy, buttonR, paint)
                     ToolbarIcons.draw(canvas, ToolbarIcons.Kind.PENCIL_FILLED, rightAnchorX, cy, iconBox, theme.ink, iconPaint)
                 } else {
                     ToolbarIcons.draw(canvas, ToolbarIcons.Kind.PENCIL_FILLED, rightAnchorX, cy, iconBox, disabledInk(), iconPaint)
@@ -578,7 +582,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
                 if (macPaired) {
                     val tx = geometry.clipToggleX
                     paint.color = if (pressedArea == Area.MAC_TOGGLE) theme.pressedKey else theme.key
-                    canvas.drawCircle(tx, cy, theme.dp(17f), paint)
+                    canvas.drawCircle(tx, cy, buttonR, paint)
                     val toggle = if (macSendCopies) ChipGlyphs.Kind.TOGGLE_ON else ChipGlyphs.Kind.TOGGLE_OFF
                     ChipGlyphs.draw(canvas, toggle, tx, cy, theme.dp(24f), theme.ink, iconPaint)
                 }
@@ -618,7 +622,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         val cx = leftAnchorX
         if (pressedArea == Area.MENU) {
             paint.color = theme.pressedKey
-            canvas.drawCircle(cx, cy, theme.dp(18f), paint)
+            canvas.drawCircle(cx, cy, toolR, paint)
         }
         ToolbarIcons.draw(canvas, ToolbarIcons.Kind.GRID, cx, cy, iconBox, theme.ink, iconPaint)
     }
@@ -632,7 +636,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
             connected -> ColorUtils.blendARGB(theme.key, theme.good, if (theme.dark) 0.26f else 0.16f)
             else -> theme.key
         }
-        canvas.drawCircle(cx, cy, theme.dp(17f), paint)
+        canvas.drawCircle(cx, cy, buttonR, paint)
         ToolbarIcons.draw(canvas, ToolbarIcons.Kind.MAC, cx, cy, theme.dp(21f), if (connected) theme.good else theme.ink, iconPaint)
         if (linkTone == Tone.WAITING) {
             val dx = cx + theme.dp(11.5f)
@@ -649,7 +653,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
             val x = toolX(i)
             if (pressedArea == Area.TOOL && pressedIndex == i) {
                 paint.color = theme.pressedKey
-                canvas.drawCircle(x, cy, theme.dp(18f), paint)
+                canvas.drawCircle(x, cy, toolR, paint)
             }
             ToolbarIcons.draw(canvas, ToolbarIcons.forTool(tools[i]), x, cy, iconBox, theme.ink, iconPaint)
         }
@@ -665,7 +669,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
             val x = geometry.digitCenterX(i)
             if (pressedArea == Area.DIGIT && pressedIndex == i) {
                 paint.color = theme.pressedKey
-                canvas.drawCircle(x, cy, theme.dp(17f), paint)
+                canvas.drawCircle(x, cy, buttonR, paint)
             }
             canvas.drawText(DIGIT_LABELS[i], x - digitWidths[i] / 2f, baseline, textPaint)
         }
@@ -674,7 +678,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     private fun drawIcon(canvas: Canvas, area: Area, kind: ToolbarIcons.Kind, cx: Float, cy: Float, tint: Int) {
         if (pressedArea == area) {
             paint.color = theme.pressedKey
-            canvas.drawCircle(cx, cy, theme.dp(18f), paint)
+            canvas.drawCircle(cx, cy, toolR, paint)
         }
         ToolbarIcons.draw(canvas, kind, cx, cy, iconBox, tint, iconPaint)
     }

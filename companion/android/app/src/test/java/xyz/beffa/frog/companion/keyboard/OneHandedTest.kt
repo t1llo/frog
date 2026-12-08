@@ -145,9 +145,9 @@ class OneHandedTest {
         for (side in listOf(OneHandedSide.RIGHT, OneHandedSide.LEFT)) {
             val spans = OneHandedGeometry.compute(1080, side, minRailPx = 90)
             val w = spans.keysWidth.toFloat()
-            val g = StripGeometry(w, 143f, 3f, widthDp / 411f, 70f, 9f)
-            val grid = spans.keysLeft + g.leftAnchorX * s
-            val mic = spans.keysLeft + w - (w - g.rightAnchorX) * s
+            val g = StripGeometry(w, 143f, 3f, widthDp / 411f, 70f, 9f, controlScale = s)
+            val grid = spans.keysLeft + g.leftAnchorX
+            val mic = spans.keysLeft + g.rightAnchorX
             val (wantGrid, wantMic) = if (side == OneHandedSide.RIGHT) 190.5f to 1009.5f else 1080f - 1009.5f to 1080f - 190.5f
             near(wantGrid, grid, "$side grid centre", 1f)
             near(wantMic, mic, "$side mic centre", 1f)

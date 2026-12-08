@@ -183,11 +183,16 @@ class StripGeometry(
     val rowCenter: Float,
     /** Key area side padding ([KeyboardMetrics.sidePad]): the number row follows the key columns. */
     private val keySidePad: Float,
+    /**
+     * Scale of the round side buttons and their anchors' inset ([KeyboardTheme.stripControlScale]):
+     * one-handed, Gboard's 96 px circles instead of 102.
+     */
+    private val controlScale: Float = 1f,
 ) {
     private fun dp(v: Float) = v * density
 
-    val leftAnchorX: Float get() = dp(22.83f)
-    val rightAnchorX: Float get() = width - dp(23.17f)
+    val leftAnchorX: Float get() = dp(22.83f) * controlScale
+    val rightAnchorX: Float get() = width - dp(23.17f) * controlScale
     val sideHit: Float get() = dp(46f * widthScale)
 
     // Chip ------------------------------------------------------------------------------------------
