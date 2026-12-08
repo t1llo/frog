@@ -38,12 +38,32 @@ object TextRules {
     fun typingContext(before: CharSequence): TypingContext {
         var i = skipSpaces(before, before.length)
         if (i <= 0 || before[i - 1] in SENTENCE_END) return TypingContext.START
-        val previous = wordEndingAt(before, i) ?: return TypingContext.NONE
-        i -= previous.length
-        val j = skipSpaces(before, i)
-        val beforePrevious = if (j in 1 until i) wordEndingAt(before, j) else null
-        return TypingContext(previous.trim('\'', '’'), beforePrevious?.trim('\'', '’'), sentenceStart = false)
+        val words = arrayOfNulls<String>(MAX_CONTEXT_WORDS)
+        var count = 0
+        var firstOfSentence = 0
+        while (count < MAX_CONTEXT_WORDS) {
+            val word = wordEndingAt(before, i) ?: break
+            words[count++] = word.trim('\'', '’')
+            i -= word.length
+            // The word starts its sentence when only spaces separate it from the field start, a new line
+            // or ". ", "! ", "? ".
+            val j = skipSpaces(before, i)
+            if (j <= 0 || before[j - 1] in SENTENCE_END) {
+                firstOfSentence = count
+                break
+            }
+            if (j == i) break
+            i = j
+        }
+        if (count == 0) return TypingContext.NONE
+        return TypingContext(words[0], words[1], sentenceStart = false, third = words[2], firstOfSentence = firstOfSentence)
     }
+
+    /**
+     * True when the next word starts a sentence and nothing of it is typed (the field start, ". ", a new
+     * line): the strip then shows its toolbar rather than next-word predictions, as Gboard does.
+     */
+    fun showsToolbarAt(context: TypingContext): Boolean = context.sentenceStart
 
     /** Index after the last non-space char at or before [end], or -1 when a new line comes first. */
     private fun skipSpaces(text: CharSequence, end: Int): Int {
@@ -93,13 +113,20 @@ object TextRules {
         return StripSlots(listOf(typed, centre, right), if (autoCorrection != null) 1 else -1, shownEmoji)
     }
 
-    /** Next-word predictions, best first, laid out best in the centre, second left, third right. */
-    fun arrangePredictions(predictions: List<String>): StripSlots {
+    /**
+     * Next-word predictions, best first, laid out best in the centre, second left, third right. With
+     * [emoji] for the word just committed ("hello " -> 👋 🤗), the emoji take the right slot, as in Gboard.
+     */
+    fun arrangePredictions(predictions: List<String>, emoji: List<String> = emptyList()): StripSlots {
         if (predictions.isEmpty()) return StripSlots.EMPTY
-        return StripSlots(listOf(predictions.getOrElse(1) { "" }, predictions[0], predictions.getOrElse(2) { "" }))
+        val shownEmoji = emoji.take(MAX_STRIP_EMOJI)
+        val right = if (shownEmoji.isNotEmpty()) "" else predictions.getOrElse(2) { "" }
+        return StripSlots(listOf(predictions.getOrElse(1) { "" }, predictions[0], right), emoji = shownEmoji)
     }
 
     private const val MAX_STRIP_EMOJI = 2
+    /** Words of context read before the cursor: enough for 4-gram predictions. */
+    private const val MAX_CONTEXT_WORDS = 3
     private const val SENTENCE_END = ".!?…"
     /** Chars a word may follow without a space and still stand on its own. */
     private const val OPENERS = "([{\"'“‘«¿¡-–—"

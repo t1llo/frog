@@ -12,7 +12,33 @@ data class TypingContext(
     val beforePrevious: String? = null,
     /** True at the start of a sentence: the field start, or after ". ", "! ", "? " or a new line. */
     val sentenceStart: Boolean = false,
+    /** The word before [beforePrevious], or null. */
+    val third: String? = null,
+    /**
+     * Which of the words before starts its sentence: 1 = [previous] ("Good |"), 2 = [beforePrevious],
+     * 3 = [third]; 0 when none of them is known to.
+     */
+    val firstOfSentence: Int = 0,
 ) {
+    /** The context of the word after [word], typed in this context and followed by a space. */
+    fun then(word: String): TypingContext = TypingContext(
+        previous = word,
+        beforePrevious = previous,
+        third = beforePrevious,
+        firstOfSentence = when {
+            sentenceStart -> 1
+            firstOfSentence in 1..2 -> firstOfSentence + 1
+            else -> 0
+        },
+    )
+
+    /**
+     * The word before [previous] as [UserHistory] keys its two-word contexts: [UserHistory.SENTENCE_START]
+     * when [previous] starts the sentence, null when unknown.
+     */
+    val secondWord: String?
+        get() = if (firstOfSentence == 1) UserHistory.SENTENCE_START else beforePrevious
+
     companion object {
         val NONE = TypingContext()
         val START = TypingContext(sentenceStart = true)
@@ -34,7 +60,7 @@ class WordPredictor(
     private val lexicons: List<Lexicon>,
     private val history: UserHistory,
     keyLayout: KeyLayout,
-) {
+) : SuggestionEngine.Predictor {
     /** What the strip shows for a word being typed. */
     class Result(
         val typed: String,
@@ -84,13 +110,14 @@ class WordPredictor(
     private val contextPrev = IntArray(lexicons.size)
     private val contextBigrams = arrayOfNulls<Lexicon.Followers>(lexicons.size)
     private val contextTrigrams = arrayOfNulls<Lexicon.Followers>(lexicons.size)
+    private val contextQuads = arrayOfNulls<Lexicon.Followers>(lexicons.size)
 
     private val locale: Locale = SuggestionLanguage.byId(lexicons.firstOrNull()?.language.orEmpty())?.locale ?: Locale.ROOT
 
     val languages: List<String> get() = lexicons.map { it.language }
 
     /** Tells the language mix which word was just committed. */
-    fun noteCommitted(word: String) {
+    override fun noteCommitted(word: String) {
         if (lexicons.size < 2) return
         val key = UserHistory.keyOf(word)
         var hits = 0
@@ -104,7 +131,7 @@ class WordPredictor(
 
     // region suggestions
 
-    fun suggest(typed: String, context: TypingContext, allowAutoCorrect: Boolean = true): Result {
+    override fun suggest(typed: String, context: TypingContext, allowAutoCorrect: Boolean): Result {
         if (typed.isEmpty()) return Result.EMPTY
         val key = UserHistory.keyOf(typed)
         resolveContext(context)
@@ -481,15 +508,24 @@ class WordPredictor(
         contextKey = context
         for (lx in lexicons.indices) {
             val lex = lexicons[lx]
-            val prev = context.previous?.let { lex.find(UserHistory.keyOf(it)) } ?: -1
-            val prev2 = context.beforePrevious?.let { lex.find(UserHistory.keyOf(it)) } ?: -1
+            fun find(word: String?): Int = word?.let { lex.find(UserHistory.keyOf(it)) } ?: -1
+            // The sentence start is a context word of its own: "Good |" is (start, good), "what are you |"
+            // at the start is (start, what, are, you), of which the last three are used.
+            val prev = find(context.previous)
+            val prev2 = if (context.firstOfSentence == 1) Lexicon.SENTENCE_START else find(context.beforePrevious)
+            val prev3 = when (context.firstOfSentence) {
+                1 -> -1
+                2 -> Lexicon.SENTENCE_START
+                else -> find(context.third)
+            }
             contextPrev[lx] = prev
             contextBigrams[lx] = when {
                 prev >= 0 -> lex.followers(prev)
-                context.sentenceStart -> lex.followers(-1)
+                context.sentenceStart -> lex.followers(Lexicon.SENTENCE_START)
                 else -> null
             }
-            contextTrigrams[lx] = lex.followers(prev2, prev)
+            contextTrigrams[lx] = if (prev >= 0 && prev2 != -1) lex.followers(prev2, prev) else null
+            contextQuads[lx] = if (prev >= 0 && prev2 >= 0 && prev3 != -1) lex.followers(prev3, prev2, prev) else null
         }
     }
 
@@ -497,8 +533,12 @@ class WordPredictor(
 
     // region next word and emoji
 
-    /** The [limit] most likely next words after [context], best first ("how are" -> "you", "things"). */
-    fun predict(context: TypingContext, limit: Int = 3): List<String> {
+    /**
+     * The [limit] most likely next words after [context], best first ("how are" -> "you", "things"): the
+     * dictionaries' n-grams, mixed with what this person wrote after the same words ([historyMix]). Never
+     * the word just written again, nor a removed or offensive word.
+     */
+    override fun predict(context: TypingContext, limit: Int): List<String> {
         resolveContext(context)
         val scores = HashMap<String, Float>()
         val shown = HashMap<String, String>()
@@ -511,33 +551,120 @@ class WordPredictor(
         for (lx in lexicons.indices) {
             val lex = lexicons[lx]
             val share = languageShare[lx]
-            val tri = contextTrigrams[lx]
-            val bi = contextBigrams[lx]
-            val triWeight = if (tri != null) 0.55f else 0f
-            val biWeight = if (bi != null) 1f - triWeight else 0f
-            tri?.let { for (i in 0 until it.count) if (predictable(lex, it.word(i))) add(lex.display(it.word(i)), share * triWeight * exp(-it.cost(i))) }
-            bi?.let { for (i in 0 until it.count) if (predictable(lex, it.word(i))) add(lex.display(it.word(i)), share * biWeight * exp(-it.cost(i))) }
-        }
-        context.previous?.let { prev ->
-            val total = history.followerTotal(prev)
-            history.followers(prev).forEach { (key, count) ->
-                if (count >= 2) add(history.word(key)?.display ?: key, USER_PAIR_WEIGHT * count / (total + 2f))
+            if (lex.version >= 2) {
+                // Every word a context lists, each once, scored through the back-off chain; and the most
+                // common words, which a context that lists few words leaves most of its probability to.
+                val quad = contextQuads[lx]
+                val tri = contextTrigrams[lx]
+                val bi = contextBigrams[lx]
+                fun offer(w: Int) {
+                    if (predictable(lex, w)) add(lex.display(w), share * nextWordProbability(lx, w))
+                }
+                quad?.let { for (i in 0 until it.count) offer(it.word(i)) }
+                tri?.let { for (i in 0 until it.count) if (quad.lacks(it.word(i))) offer(it.word(i)) }
+                bi?.let { for (i in 0 until it.count) if (quad.lacks(it.word(i)) && tri.lacks(it.word(i))) offer(it.word(i)) }
+                for (rank in 0 until minOf(COMMON_CANDIDATES, lex.size)) {
+                    val w = lex.wordByRank(rank)
+                    if (quad.lacks(w) && tri.lacks(w) && bi.lacks(w)) offer(w)
+                }
+            } else {
+                val tri = contextTrigrams[lx]
+                val bi = contextBigrams[lx]
+                val triWeight = if (tri != null) 0.55f else 0f
+                val biWeight = if (bi != null) 1f - triWeight else 0f
+                tri?.let { for (i in 0 until it.count) if (predictable(lex, it.word(i))) add(lex.display(it.word(i)), share * triWeight * exp(-it.cost(i))) }
+                bi?.let { for (i in 0 until it.count) if (predictable(lex, it.word(i))) add(lex.display(it.word(i)), share * biWeight * exp(-it.cost(i))) }
             }
         }
+        historyMix(context, scores, shown)
+        // Like Gboard, never "the the": the word just written is not offered again.
+        val previousKey = context.previous?.let(UserHistory::keyOf)
+        if (previousKey != null) scores.remove(previousKey)
         // Back off to the most common words so the strip keeps three predictions.
         val primary = lexicons.firstOrNull()
         var rank = 0
         while (primary != null && scores.size < limit && rank < primary.size) {
             val w = primary.wordByRank(rank++)
-            if (predictable(primary, w)) add(primary.display(w), 1e-6f * exp(-primary.cost(w)))
+            if (predictable(primary, w) && UserHistory.keyOf(primary.display(w)) != previousKey) add(primary.display(w), 1e-9f * exp(-primary.cost(w)))
         }
-        return scores.entries.sortedByDescending { it.value }.take(limit).map { shown.getValue(it.key) }
+        return scores.entries.sortedWith(compareByDescending<Map.Entry<String, Float>> { it.value }.thenBy { it.key })
+            .take(limit).map { shown.getValue(it.key) }
+    }
+
+    private fun Lexicon.Followers?.lacks(w: Int): Boolean = this == null || costOf(w).isNaN()
+
+    /**
+     * P(word [w] of lexicon [lx] | context) from a version 2 dictionary: its probability in the longest
+     * context that lists it, scaled by the back-off weights of the longer contexts that do not.
+     */
+    private fun nextWordProbability(lx: Int, w: Int): Float {
+        var scale = 1f
+        for (list in arrayOf(contextQuads[lx], contextTrigrams[lx], contextBigrams[lx])) {
+            if (list == null) continue
+            val cost = list.costOf(w)
+            if (!cost.isNaN()) return scale * exp(-cost)
+            if (!list.backoff.isNaN()) scale *= list.backoff
+        }
+        return scale * exp(-lexicons[lx].cost(w))
+    }
+
+    /**
+     * Mixes this person's own continuations of the context into [scores], as a model of its own:
+     * P = (1 - λ) P(dictionaries) + λ P(person), where λ = n / (n + [HISTORY_K]) grows with how often they
+     * continued these words (n). Their continuations of the last two words count fully, those of the last
+     * word alone ([HISTORY_BIGRAM_SHARE]) less. One pick of "going" after "are you" thus does not change
+     * what follows "talk to you", and needs a second pick to beat a continuation the dictionaries give 0.3.
+     */
+    private fun historyMix(context: TypingContext, scores: HashMap<String, Float>, shown: HashMap<String, String>) {
+        val prev = context.previous ?: return
+        val second = context.secondWord
+        val pairs = history.followers(prev)
+        val triples = second?.let { history.followers(it, prev) }.orEmpty()
+        val n2 = pairs.values.sum()
+        val n3 = triples.values.sum()
+        if (n2 == 0 && n3 == 0) return
+        val l3 = n3 / (n3 + HISTORY_K)
+        val l2 = (1f - l3) * HISTORY_BIGRAM_SHARE * n2 / (n2 + HISTORY_K)
+        val keep = 1f - l3 - l2
+        for (e in scores.entries) e.setValue(e.value * keep)
+        fun mine(key: String, p: Float) {
+            if (history.isBlocked(key) || isOffensive(key)) return
+            if (key !in scores) scores[key] = keep * dictionaryProbability(key)
+            scores[key] = scores.getValue(key) + p
+            shown.putIfAbsent(key, history.word(key)?.display ?: key)
+        }
+        triples.forEach { (key, count) -> mine(key, l3 * count / n3) }
+        pairs.forEach { (key, count) -> mine(key, l2 * count / n2) }
+    }
+
+    /** P(key | context) from the version 2 dictionaries, for a word only this person's history offers. */
+    private fun dictionaryProbability(key: String): Float {
+        var p = 0f
+        for (lx in lexicons.indices) {
+            val lex = lexicons[lx]
+            if (lex.version < 2) continue
+            val w = lex.find(key)
+            if (w >= 0 && predictable(lex, w)) p += languageShare[lx] * nextWordProbability(lx, w)
+        }
+        return p
+    }
+
+    /** True when every language that knows [key] flags it as offensive. */
+    private fun isOffensive(key: String): Boolean {
+        var known = false
+        for (lex in lexicons) {
+            val first = lex.find(key)
+            if (first < 0) continue
+            known = true
+            for (w in first until lex.sameKeyEnd(first)) if (!lex.isOffensive(w)) return false
+        }
+        return known
     }
 
     private fun predictable(lex: Lexicon, w: Int): Boolean = !lex.isOffensive(w) && !lex.isName(w)
 
     /** Emoji for [word] ("pizza" -> 🍕), from the first language that has some. */
-    fun emojiFor(word: String): List<String> {
+    override fun emojiFor(word: String): List<String> {
         val key = UserHistory.keyOf(word)
         for (lex in lexicons) {
             val list = lex.emojiFor(key)
@@ -643,5 +770,17 @@ class WordPredictor(
         private const val USER_SMOOTHING = 200f
         private const val USER_PAIR_WEIGHT = 0.5f
         private const val LANGUAGE_RATE = 0.2f
+
+        /** Common words scored as candidates in every context of a version 2 dictionary. */
+        private const val COMMON_CANDIDATES = 12
+        /**
+         * How many uses of a continuation (a pick counts [UserHistory.PICK], a typed word 1) make this
+         * person's model weigh as much as the dictionaries'. One pick (counted after the last two words
+         * and after the last word) gives the picked word 0.20 against 0.80 x 0.3 = 0.24 for a word the
+         * dictionaries give 0.3, so it stays behind; two picks give it 0.34 against 0.66 x 0.3 = 0.20.
+         */
+        private const val HISTORY_K = 12f
+        /** The weight of what followed the last word alone, against what followed the last two. */
+        private const val HISTORY_BIGRAM_SHARE = 0.5f
     }
 }

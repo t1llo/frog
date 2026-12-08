@@ -1,5 +1,7 @@
 package xyz.beffa.frog.companion.keyboard
 
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -25,18 +27,53 @@ class NextWordEvalTest {
             (if (UserHistory.keyOf(got) == want) "+ " else "- ") + "'$typed' -> $got (want $want)"
         }
 
-    @Test fun reportsTheScores() {
+    private fun score(lines: List<String>) = lines.count { it.startsWith("+") }
+
+    @Test fun freshKeyboardPassesTheEval() {
         val fresh = hits(english(), EVAL)
-        println("eval fresh: ${fresh.count { it.startsWith("+") }}/${EVAL.size}\n" + fresh.joinToString("\n"))
+        println("eval fresh: ${score(fresh)}/${EVAL.size}\n" + fresh.joinToString("\n"))
+        assertTrue("eval fresh ${score(fresh)}/${EVAL.size}", score(fresh) >= EVAL_TARGET)
+    }
+
+    @Test fun holdOutFindsTheExpectedWordInTheTopThree() {
         val p = english()
         val top3 = HOLD_OUT.map { (typed, want) ->
             val got = predictions(p, typed).take(3).map(UserHistory::keyOf)
             (if (got.any { it in want }) "+ " else "- ") + "'$typed' -> $got (want ${want.joinToString("|")})"
         }
-        println("hold-out top-3: ${top3.count { it.startsWith("+") }}/${HOLD_OUT.size}\n" + top3.joinToString("\n"))
+        println("hold-out top-3: ${score(top3)}/${HOLD_OUT.size}\n" + top3.joinToString("\n"))
+        assertTrue("hold-out ${score(top3)}/${HOLD_OUT.size}", score(top3) * 100 >= HOLD_OUT.size * HOLD_OUT_PERCENT)
+    }
+
+    /**
+     * The eval run twice on one keyboard, as tools/keyboard_quality.py does on a phone: pass 1 types each
+     * context (every word committed with Space, autocorrected as Space would) and taps the centre word, which
+     * the keyboard learns as a pick, right or wrong. Pass 2 must still pass: what was learned may not crowd
+     * out the dictionaries' continuations ("talk to you " -> "later" after "what are you " -> "doing").
+     */
+    @Test fun learningFromTheFirstPassKeepsTheSecondPassing() {
+        val history = UserHistory()
+        val p = english(history)
+        for ((typed, _) in EVAL) {
+            var context = TypingContext.START
+            for (word in typed.trim().split(' ')) {
+                val committed = p.suggest(word, context).autoCorrection ?: word
+                history.learn(committed, context.previous, 1, context.sentenceStart, context.secondWord)
+                context = context.then(committed)
+            }
+            history.learn(centre(p, typed), context.previous, 1, false, context.secondWord, picked = true)
+        }
+        val second = hits(p, EVAL)
+        println("eval pass 2: ${score(second)}/${EVAL.size}\n" + second.joinToString("\n"))
+        assertTrue("eval pass 2 ${score(second)}/${EVAL.size}", score(second) >= EVAL_TARGET)
+        assertEquals("later", centre(p, "talk to you "))
     }
 
     companion object {
+        /** Gboard scored 14/20 on [EVAL]. */
+        const val EVAL_TARGET = 14
+        const val HOLD_OUT_PERCENT = 60
+
         /** tools/keyboard_quality.py PREDICT: context typed, expected centre word. */
         val EVAL = listOf(
             "how are " to "you", "thank " to "you", "see you " to "tomorrow", "i am " to "going",

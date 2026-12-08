@@ -6,7 +6,8 @@ usage: build_dictionaries.py [--cache DIR] [--out DIR] [--langs en,de,...] [--wo
 One binary file per language holds everything the on-device predictor needs:
   * the top ~100k words with a unigram log-probability, their casing and an "offensive" flag,
   * forced corrections ("im" -> "I'm") from the AOSP English whitelist and CURATED_CONTRACTIONS,
-  * bigram and trigram next-word continuations plus sentence-start predictions,
+  * bigram and trigram next-word continuations plus sentence-start predictions (English also 4-grams,
+    estimated with interpolated Kneser-Ney, see build_ngrams_kn),
   * keyword -> emoji suggestions.
 
 Sources (downloaded into --cache when missing; every input is pinned by SHA-256):
@@ -16,6 +17,10 @@ Sources (downloaded into --cache when missing; every input is pinned by SHA-256)
     a byte-identical rebuild needs the cached exports the shipped files were built from (keep --cache).
     --new-corpus accepts a newer export instead; its hashes are then recorded in SOURCES.json and should
     replace TATOEBA_SHA256 below in the same commit as the rebuilt dictionaries.
+  * English only: the user turns of two task-oriented dialog corpora, for conversational next words
+    (n-grams only; the unigram costs still come from AOSP and Tatoeba), pinned by commit and SHA-256:
+    Taskmaster-1/2/3 by Google LLC, CC BY 4.0, https://github.com/google-research-datasets/Taskmaster
+    MultiWOZ 2.2, MIT License, https://github.com/budzianowski/multiwoz
   * Unicode CLDR emoji annotations (cldr-json) and emoji-test.txt, Unicode License v3
   * a short keyword -> emoji and chat-word list written for Frog (CURATED_* below, MIT like the rest of Frog)
 
@@ -23,7 +28,7 @@ Only the Python standard library is used. The output is byte-for-byte determinis
 assets/dict/NOTICE.txt carries the attributions and licence texts for the shipped files; keep it with them.
 
 File format (all integers big-endian; varint = unsigned LEB128):
-  "FDIC" u8 version
+  "FDIC" u8 version   (1, or 2 for the Kneser-Ney n-gram tables marked v2 below)
   u8 len + ASCII language code
   u16 K, K x u16      key alphabet (lower-case chars; a key char is stored as its index + 1)
   u32 N               words, sorted by lower-case key, then by display form
@@ -33,10 +38,14 @@ File format (all integers big-endian; varint = unsigned LEB128):
                       bit 3 name (kept out of next-word predictions)
   u32 E, E x (varint word-index delta, u8 len, UTF-8)          explicit display forms
   u16 W, W x (u8 len, UTF-8 typed, u8 len, UTF-8 target)        whitelist
-  u32 B, B x (varint context-index delta, u8 k, k x (varint word rank, u8 cost))
+  u32 B, B x (varint context-index delta, [v2: u8 backoff], u8 k, k x (varint word rank, u8 cost))
                       bigrams; context N = sentence start; cost = round(-ln P(word | context) * 16)
-  u32 T, T x (varint ctx1 delta, varint ctx2 (delta when ctx1 repeats), u8 k, k x (varint word rank, u8 cost))
-                      trigrams, sorted by (ctx1, ctx2)
+  u32 T, T x (varint ctx1 delta, varint ctx2 (delta when ctx1 repeats), [v2: u8 backoff], u8 k, k x (...))
+                      trigrams, sorted by (ctx1, ctx2); in v2 ctx1 may be N (the sentence start)
+  v2 only: u32 Q, Q x (varint ctx1 delta, varint ctx2 (delta when ctx1 repeats), varint ctx3 (delta when ctx1
+                      and ctx2 repeat), u8 backoff, u8 k, k x (...))      4-grams, sorted by (ctx1, ctx2, ctx3)
+  In v2, P(word | context) is the interpolated Kneser-Ney estimate and backoff = round(-ln gamma * 16), gamma
+  being the mass a context leaves to the next shorter one: a word it does not list has P ~ gamma * P(shorter).
   A word's rank is its position when all words are ordered by (unigram cost, index): frequent words get
   short varints.
   u16 M, M x (u8 len, UTF-8 keyword, u8 len, UTF-8 emoji separated by spaces)
@@ -79,6 +88,66 @@ TATOEBA_SHA256 = {
     'por': '3a3a3edfb11100bfbfe63b089fae8926dba6c237eb734c29d4a07d31cac1b319',
     'nld': 'b8a96bf62b7d95b1a5967429c46c852d95aafe7c4575c4a317c9bb7ebe9ce2ab',
 }
+# Conversational next words for English: the user turns of task-oriented dialogs (people typing requests and
+# replies), pinned by commit and SHA-256. Each file is cached as <cache>/<name>/<path with '/' as '_'>.
+CHAT_CORPORA = [
+    dict(name='taskmaster', commit='d92cb6af3005f1dc09c39e75e7daf4a04905e00b',
+         url='https://raw.githubusercontent.com/google-research-datasets/Taskmaster/%s/%s', files={
+             'TM-1-2019/self-dialogs.json': '1e590ed0ccee279e40c2fb9e083d3b9417477c6bfe35ce5b2277167698dd858d',
+             'TM-1-2019/woz-dialogs.json': 'cd3bc4e968487315d412c044d30af2bf0a4b33c3ef8b74c589f1e1fa832bf72f',
+             'TM-2-2020/data/flights.json': '86b37b5ae25f530fd18ced78800d30c3b54f7b34bb208ecb51842718f04e760b',
+             'TM-2-2020/data/food-ordering.json': '0a042e566a816a5d0abebe6f7e8cfd6abaa89729ffc42f433d327df7342b12f8',
+             'TM-2-2020/data/hotels.json': '975b0242f1e37ea1ab94ccedd7e0d6ee5831599d5df1f16143e71110d6c6006a',
+             'TM-2-2020/data/movies.json': '6f67c9a1f04abc111186e5bcfbe3050be01d0737fd6422901402715bc1f3dd0d',
+             'TM-2-2020/data/music.json': 'e5db60d6576fa010bef87a70a8b371d293d48cde8524c1d3ed7c3022f079d95d',
+             'TM-2-2020/data/restaurant-search.json': 'fb9735f89e7ebc7c877f976da4c30391af6a6277991b597c0755564657ff8f47',
+             'TM-2-2020/data/sports.json': '8191531bfa5a8426b1508c396ab9886a19c7c620b443c436ec10d8d4708d0eac',
+             'TM-3-2020/data/data_00.json': '4edf97557e1aa7f654bf97994b5eae42653ef6d4f5e50136f7664d7e5cdff7b6',
+             'TM-3-2020/data/data_01.json': 'a4fef75ec7824bb3fb29b8afe9ed63f3354b81077bb9b6f58f2349bb60d660fc',
+             'TM-3-2020/data/data_02.json': '25cb4788c4c857740152612397b0e687dfeade14c7dbfeed501a53290725aedf',
+             'TM-3-2020/data/data_03.json': '5e1f15544f259c804438458f34a6c7f00400e30dba7648c37a0b31886c5dd903',
+             'TM-3-2020/data/data_04.json': '17d8deb3bc6c3551c564cb9003a47202a835e011477b1e3c81711b083bf4064b',
+             'TM-3-2020/data/data_05.json': '12e58018be7b42aa16968ab914d03c56af9fae9fb5feec7448e01f738c50d2fe',
+             'TM-3-2020/data/data_06.json': 'a4e290dafc6362ca8d4d786d6e70f6339297b0414cca4fe0ec79c1d383d65673',
+             'TM-3-2020/data/data_07.json': 'becec1c0e9b88781fbb81f5d032826f85d77756cfae7c37acbca9b4b2a470fdb',
+             'TM-3-2020/data/data_08.json': 'c2718197cedfb1ff7b830492ddbdc36c213ac98c83ba974ff0ea0eeeffdfe9b5',
+             'TM-3-2020/data/data_09.json': 'a8867eb49010fa735b3c0b2f47df4cc225c79b6ca919009db857f454cccc986d',
+             'TM-3-2020/data/data_10.json': '88a8ce81f2c843c7a52a1a6c016d790e6547d5a3ffdd000ca00f0676c02e077b',
+             'TM-3-2020/data/data_11.json': '10e5d2dadb7a55b08d41605498b46320fa2df7b87c71a820df4245e9eeeba4d1',
+             'TM-3-2020/data/data_12.json': 'be255d29439d10fc33bb222a1294da0af7ed4bdf8ede84c389d9b744e9cdf343',
+             'TM-3-2020/data/data_13.json': 'a477d4668398b86bc7f68f86c20a423e81b4dbc41002a5d605dee0c6cee250b8',
+             'TM-3-2020/data/data_14.json': '92c7a0ca1fce8845610a7fdb00972750228351b2c2065e76120c328c806cc1e5',
+             'TM-3-2020/data/data_15.json': 'e67e9d649d29f3edc12796cb4b1308cc7cb89f676c12e96d8fea558510b6ee18',
+             'TM-3-2020/data/data_16.json': 'f0d3f22ee8b9224ea4efc57182f1620f849f3b90050cc04992319aab04e7b453',
+             'TM-3-2020/data/data_17.json': '15c469a030aae16a98969675b238f368436ec0a5074f3eb79458fdc81cf489d4',
+             'TM-3-2020/data/data_18.json': '28dfe3f65c1cd7bab8ed9da0e667ee1aec1561cf41237531f30c889cafb0997d',
+             'TM-3-2020/data/data_19.json': '7ae99d1237c25519269c3e6969ab0ecd88509828c436cbecb8a86831007c3868',
+         }),
+    dict(name='multiwoz', commit='fe0c8e65cfcd8462bd33c86e35f21addc84ca82b',
+         url='https://raw.githubusercontent.com/budzianowski/multiwoz/%s/data/MultiWOZ_2.2/%s', files={
+             'train/dialogues_001.json': '895a8109bf01fa5ecf15ccdbd2dfe1628bd923f6b61dcd2e26b10ee5076a1596',
+             'train/dialogues_002.json': '2f3ea771d4e01cb2780357738cff7f7496b87d34c221cc240df74501312438d3',
+             'train/dialogues_003.json': 'da24961d28486be2d8462ee4d86a809db819d588ba90ae1a783383d95eb85daa',
+             'train/dialogues_004.json': '30c1172db1071c853b16215d1946de908d68d2b6ff8da7801de307000a179106',
+             'train/dialogues_005.json': 'eaf58716df5de99524b3e0e7edf477b74749512788a6a51f53f2bdd76768d39a',
+             'train/dialogues_006.json': '8e75fd543b1964bc5e7118085d977f479c98fcdf6d606b971f67a45fb1745c83',
+             'train/dialogues_007.json': '02323f8298439d713c6d7d226f4bd7ec246ec993ee11911b54f98cb8a598f206',
+             'train/dialogues_008.json': '1129fbed480352ae304f0ae5b4915c194e9619c43f1577ccb0d450e10d24ea98',
+             'train/dialogues_009.json': '87d9e43b1ba51a4a4688703da79d3a09b14d8013570545da24c597daa18e2f45',
+             'train/dialogues_010.json': 'e7ad0d5da2909b08197295e45fe4695b9dc2f67d458374b2aab8db5094e97b26',
+             'train/dialogues_011.json': '82e2d2900a037b866a01d05974734dd419e89b329fe29ef93b35eea96d27feb8',
+             'train/dialogues_012.json': 'b6bf292325db67682dd7b6fafbf1051cc2262e92f7c37cab213e975888594bb2',
+             'train/dialogues_013.json': 'c33fe4b3952c016e1e1645f472a7097f93dfb476a19940fd9386865ef9adf685',
+             'train/dialogues_014.json': 'ce33dbbf93a40d0dcc671a9d6a2ed1f987914f5b5f05f6df493a5b342efda954',
+             'train/dialogues_015.json': 'd895c0439bc2ad89ef1689896e3be630eadebc33dae77b42a426fd16a271718e',
+             'train/dialogues_016.json': '3e6bc0bca4262022ccbce0d5ce3150e536e7d21aeb9fbdef9e83cced4dfd124b',
+             'train/dialogues_017.json': 'b6ab2cd9b6e8983364526845b7cbec1749338209bf7ac2313c25e1e2226ebab5',
+             'dev/dialogues_001.json': 'e7ddb563e4da5766ea820cc826dead77e7ca219c19b761e218d62d9c999a252e',
+             'dev/dialogues_002.json': 'ede6a2c17fd6c5846214b8cabc1ef8f7cc8be01cfbacaa162bcafec9e87724e9',
+             'test/dialogues_001.json': 'd6f43876cf130fdb2dfa8f96bc056b0995354137f02122e004925d01264ed386',
+             'test/dialogues_002.json': '89af95d8f596a448e733d59b31be78f1dd1632eddd99d5cb298a3fcb1ac9d185',
+         }),
+]
 CLDR_VERSION = '46.0.0'
 CLDR_URL = 'https://cdn.jsdelivr.net/npm/cldr-annotations-full@%s/annotations/%s/annotations.json'
 CLDR_SHA256 = {
@@ -94,7 +163,8 @@ EMOJI_TEST_URL = 'https://unicode.org/Public/emoji/16.0/emoji-test.txt'
 EMOJI_TEST_SHA256 = '24f0c534e86cf142e2496953e8f0e46a3e702392911eddcd29c6cced85139697'
 
 LANGS = {
-    'en': dict(aosp=['en_US'], tatoeba='eng', emoji_aosp='en_emoji'),
+    # kn: n-grams up to 4 words estimated with interpolated Kneser-Ney (file version 2); chat: CHAT_CORPORA too.
+    'en': dict(aosp=['en_US'], tatoeba='eng', emoji_aosp='en_emoji', kn=True, chat=True),
     'de': dict(aosp=['de'], tatoeba='deu'),
     'fr': dict(aosp=['fr'], tatoeba='fra', emoji_aosp='fr_emoji'),
     'es': dict(aosp=['es'], tatoeba='spa'),
@@ -288,6 +358,67 @@ TRIGRAM_TOP = 4
 START_TOP = 24
 EMOJI_PER_KEYWORD = 2
 
+# Kneser-Ney n-grams (kn languages). Counts are integers: a Tatoeba token counts TATOEBA_UNIT, a chat-corpus
+# token CHAT_UNIT (so chat text weighs 0.3 of a sentence and needs a few uses to survive discounting).
+TATOEBA_UNIT = 10
+CHAT_UNIT = 3
+KN_DISCOUNT = (7, 7.5, 8)       # per order 2, 3, 4, in count units: n1 / (n1 + 2 n2) of the English counts
+KN_BIGRAM_MIN = 8 * TATOEBA_UNIT
+KN_BIGRAM_TOP = (12, 6)         # continuations kept for contexts seen >= 100 times, and for rarer ones
+KN_TRIGRAM_MIN = 10 * TATOEBA_UNIT
+KN_TRIGRAMS = 100000
+KN_TRIGRAM_TOP = (8, 5)
+KN_QUAD_MIN = 10 * TATOEBA_UNIT
+KN_QUADS = 60000
+KN_QUAD_TOP = 5
+KN_MIN_CONTINUATION = 2 * CHAT_UNIT  # a continuation seen once in Tatoeba or twice in chat text
+
+# Everyday text messages, written for Frog from general knowledge (MIT like the rest of Frog): the openers,
+# replies and sign-offs people type every day but books and the dialog corpora rarely contain. Each line is
+# one message and counts as CURATED_CHAT_UNIT sentences, enough to lead a specific context ("talk to you")
+# but not to override a common one ("do you" has some 20,000 continuations in Tatoeba).
+CURATED_CHAT_UNIT = 200 * TATOEBA_UNIT
+CURATED_CHAT = {
+    'en': """
+        hey how are you|hi how are you doing|hey what's up|good morning|good morning how did you sleep|good night
+        good night sleep well|good afternoon|good evening|hey are you there|how was your day|how was your weekend
+        how is it going|how are things|long time no see|nice to meet you|happy birthday
+        happy birthday hope you have a great day|happy new year|merry christmas|happy holidays|congratulations
+        congrats on the new job|what are you doing|what are you doing tonight|what are you up to|are you free tonight
+        are you free this weekend|are you free tomorrow|are you coming|are you okay|are you home|are you still at work
+        do you want to grab lunch|do you want to come over|do you want to get dinner|do you want me to pick you up
+        do you have time|want to grab a coffee|let's grab lunch tomorrow|let's do it|let's go|i'll pick you up at seven
+        i'll be there in ten minutes|i'll be there soon|i'll be home late|i'll call you later|i'll let you know
+        i'll text you when i get there|i will be there|i will call you back|i'm on my way|on my way|i'm almost there
+        i'm running late|i'm going to be late|i am going to be late|sorry i'm late|sorry for the late reply
+        see you soon|see you tomorrow|see you later|see you there|see you tonight|talk to you later|talk to you soon
+        talk soon|call me when you get home|call me when you can|call me later|text me when you get home
+        let me know when you get home|let me know if you need anything|let me know what you think
+        let me know when you are free|keep me posted|just let me know|can you call me|can you send me the address
+        can you send me the link|can you pick me up|can you help me with something|could you send me the photos
+        what time do you finish|what time should we meet|where are you|where are you now|where should we meet
+        when are you coming home|when do you get off work|how long will it take|sounds good|sounds good to me
+        sounds great|that sounds good|that sounds like a plan|sounds like a plan|no problem|no worries|no thanks
+        not sure|i'm not sure|i don't know|i think so|i hope so|i guess so|of course|sure thing|okay thanks
+        ok see you then|thank you so much|thank you|thanks a lot|thanks for letting me know|thanks for the help
+        thanks for everything|you're welcome|my pleasure|that's great|that's awesome|that's so cool|that's too bad
+        that's fine|that would be great|i love you|i love you too|i miss you|i miss you so much|love you|me too
+        same here|yes please|maybe later|maybe next time|not yet|almost done|all good|got it|good luck|good job
+        well done|take care|have a good day|have a good night|have a great day|have a nice day|have a good weekend
+        have fun|have a safe trip|safe travels|get well soon|feel better soon|hope you feel better
+        hope you're doing well|hope you have a great time|don't worry|don't forget|don't worry about it|never mind
+        my bad|i'm sorry|i am so sorry|sorry about that|i can't wait|can't wait to see you|i'm so happy for you
+        i'm so excited|i'm so proud of you|i'm at home|i'm at work|i'm busy right now|i'm tired|i just got home
+        i just woke up|i just saw your message|i need to go|i have to go|i know right|i agree|i forgot
+        i was thinking about you|what do you think|what do you mean|what happened|what's going on|what's wrong
+        what's the plan|is everything okay|is that okay|how about tomorrow|how about you|me neither|just kidding
+        oh my god|oh no|wait for me|hurry up|be careful|be right back|be there soon|see you in a bit|give me a minute
+        give me a call|call you back|one sec|right now|not right now|by the way|as soon as possible|as soon as i can
+        it was nice to see you|it was great|it was fun|it's okay|it's fine|it's up to you|up to you|good to know
+        good idea|great idea|see you next week
+    """,
+}
+
 TOKEN = re.compile(r"[^\W\d_](?:[\w'-]*[^\W_])?", re.UNICODE)
 SENTENCE_END = re.compile(r'[.!?…]+')
 CLAUSE_BREAK = re.compile(r'[,;:()"«»“”„]+')
@@ -375,6 +506,200 @@ def corpus_sentences(path):
             parts = line.rstrip('\n').split('\t')
             if len(parts) >= 3:
                 yield parts[2].replace('’', "'").replace('‘', "'")
+
+
+def chat_utterances(cache, sources):
+    """The user turns of CHAT_CORPORA (Taskmaster's "utterances", MultiWOZ's "turns"), in a fixed order."""
+    for corpus in CHAT_CORPORA:
+        for rel in sorted(corpus['files']):
+            path = os.path.join(cache, corpus['name'], rel.replace('/', '_'))
+            sources['%s %s' % (corpus['name'], rel)] = fetch(corpus['url'] % (corpus['commit'], rel), path,
+                                                              corpus['files'][rel])
+            with open(path, encoding='utf-8') as f:
+                dialogs = json.load(f)
+            for dialog in dialogs:
+                for turn in dialog.get('utterances') or dialog.get('turns') or []:
+                    if (turn.get('speaker') or '').upper() == 'USER':
+                        text = turn.get('text') or turn.get('utterance') or ''
+                        yield text.replace('’', "'").replace('‘', "'")
+
+
+# ---------------------------------------------------------------------------------------------- n-grams
+
+class KnCounts:
+    """Weighted counts of 2-, 3- and 4-word sequences over word ids (0 = the sentence start), packed in ints."""
+    BITS = 18
+
+    def __init__(self, words):
+        self.ids = {w: i + 1 for i, w in enumerate(sorted(words))}
+        if len(self.ids) >= 1 << self.BITS:
+            raise SystemExit('too many words for KnCounts')
+        self.bi, self.tri, self.quad = {}, {}, {}
+
+    @staticmethod
+    def start(sentence_start):
+        """The words before the first word of a clause: the sentence start, or nothing known."""
+        return [0] if sentence_start else []
+
+    def add(self, run, word, unit):
+        """Counts [word] after the ids in [run] (at most the last three), then appends it to [run]."""
+        w = self.ids[word]
+        n = len(run)
+        if n:
+            b = self.BITS
+            k = (run[-1] << b) | w
+            self.bi[k] = self.bi.get(k, 0) + unit
+            if n >= 2:
+                k |= run[-2] << (2 * b)
+                self.tri[k] = self.tri.get(k, 0) + unit
+                if n >= 3:
+                    k |= run[-3] << (3 * b)
+                    self.quad[k] = self.quad.get(k, 0) + unit
+            if n == 3:
+                del run[0]
+        run.append(w)
+
+
+def build_ngrams_kn(grams, entries, index, first_of_key, predictable):
+    """Next-word tables estimated with interpolated Kneser-Ney (Chen & Goodman 1998).
+
+    P4(w | t u v) = max(c(tuvw) - D4, 0) / c(tuv.) + g(tuv) P3(w | u v)
+    P3(w | u v)   = max(c(uvw) - D3, 0) / c(uv.) + g(uv) P2'(w | v)
+    P2(w | v)     = max(c(vw) - D2, 0) / c(v.) + g(v) P1(w)          (bigram table: v is the last word known)
+    P2'(w | v)    = the same over continuation counts N1+(. v w), as in Kneser-Ney's lower orders
+    P1(w)         = N1+(. w) / N1+(. .)                             (in how many contexts w appears)
+    g(ctx)        = D * N1+(ctx .) / c(ctx .)                        (the mass left to the shorter context)
+
+    Contexts are merged by lower-case key (like the v1 tables); the sentence start is a context word of its
+    own (N). Each table keeps its most likely continuations with P and the context's g. A 4-gram context
+    whose three best words, in order, are what its trigram already gives is dropped.
+    """
+    n = len(entries)
+    START, OTHER, S = n, n + 1, 17
+    mask = (1 << S) - 1
+    b, bmask = KnCounts.BITS, (1 << KnCounts.BITS) - 1
+    ctx_of = [None] * (len(grams.ids) + 1)
+    out_of = [OTHER] * (len(grams.ids) + 1)
+    ctx_of[0] = START
+    for w, i in grams.ids.items():
+        if w in index:
+            ctx_of[i] = first_of_key[w.lower()]
+            out_of[i] = index[w]
+
+    def merge(table, order):
+        out = {}
+        for k, c in table.items():
+            key = out_of[k & bmask]
+            for pos in range(1, order):
+                cx = ctx_of[(k >> (b * pos)) & bmask]
+                if cx is None:
+                    break
+                key |= cx << (S * pos)
+            else:
+                out[key] = out.get(key, 0) + c
+        return out
+
+    bi, tri, quad = merge(grams.bi, 2), merge(grams.tri, 3), merge(grams.quad, 4)
+    d2, d3, d4 = KN_DISCOUNT
+    d2_cont = d2 / TATOEBA_UNIT  # continuation counts count contexts, not tokens
+
+    def totals(table):
+        count, types = collections.Counter(), collections.Counter()
+        for k, c in table.items():
+            count[k >> S] += c
+            types[k >> S] += 1
+        return count, types
+
+    c2, t2 = totals(bi)
+    c3, t3 = totals(tri)
+    c4, t4 = totals(quad)
+    left = collections.Counter(k & mask for k in bi)
+    left_total = sum(left.values())
+    cont = collections.Counter(k & ((1 << 2 * S) - 1) for k in tri)
+    cont_c, cont_t = totals(cont)
+
+    def p1(w):
+        return (left.get(w, 0) + 0.5) / (left_total + 0.5 * (n + 2))
+
+    def p2(w, v):
+        cv = c2.get(v, 0)
+        if not cv:
+            return p1(w)
+        return max(bi.get((v << S) | w, 0) - d2, 0) / cv + d2 * t2[v] / cv * p1(w)
+
+    def p2_cont(w, v):
+        cv = cont_c.get(v, 0)
+        if not cv:
+            return p1(w)
+        return max(cont.get((v << S) | w, 0) - d2_cont, 0) / cv + d2_cont * cont_t[v] / cv * p1(w)
+
+    def p3(w, ctx):
+        cc = c3.get(ctx, 0)
+        if not cc:
+            return p2_cont(w, ctx & mask)
+        return max(tri.get((ctx << S) | w, 0) - d3, 0) / cc + d3 * t3[ctx] / cc * p2_cont(w, ctx & mask)
+
+    def p4(w, ctx):
+        cc = c4[ctx]
+        return max(quad.get((ctx << S) | w, 0) - d4, 0) / cc + d4 * t4[ctx] / cc * p3(w, ctx & ((1 << 2 * S) - 1))
+
+    ok = [predictable(w) for w in entries]
+
+    def followers(table, selected):
+        out = collections.defaultdict(list)
+        for k, c in table.items():
+            ctx, w = k >> S, k & mask
+            if c >= KN_MIN_CONTINUATION and w != OTHER and ok[w] and ctx in selected:
+                out[ctx].append(w)
+        return out
+
+    def best(words_, p, k):
+        return sorted(((p(w), w) for w in words_), key=lambda x: (-x[0], x[1]))[:k]
+
+    def gamma(d, types, count):
+        return cost_q(min(1.0, d * types / count), 16)
+
+    # Bigrams, with the sentence start as context N.
+    selected = {v for v, c in c2.items() if c >= KN_BIGRAM_MIN}
+    foll2 = followers(bi, selected)
+    bigrams = []
+    for v in sorted(selected):
+        k = START_TOP if v == START else KN_BIGRAM_TOP[0] if c2[v] >= 100 * TATOEBA_UNIT else KN_BIGRAM_TOP[1]
+        top = best(foll2.get(v, ()), lambda w: p2(w, v), k)
+        if top:
+            bigrams.append((v, gamma(d2, t2[v], c2[v]), [(entries[w], cost_q(p, 16)) for p, w in top]))
+
+    # Trigrams: the most frequent contexts.
+    selected = sorted((ctx for ctx, c in c3.items() if c >= KN_TRIGRAM_MIN), key=lambda x: (-c3[x], x))[:KN_TRIGRAMS]
+    selected = set(selected)
+    foll3 = followers(tri, selected)
+    trigrams = []
+    tri_top = {}
+    for ctx in sorted(selected):
+        k = KN_TRIGRAM_TOP[0] if c3[ctx] >= 100 * TATOEBA_UNIT else KN_TRIGRAM_TOP[1]
+        top = best(foll3.get(ctx, ()), lambda w: p3(w, ctx), k)
+        if top:
+            tri_top[ctx] = [w for _, w in top]
+            trigrams.append(((ctx >> S, ctx & mask), gamma(d3, t3[ctx], c3[ctx]),
+                             [(entries[w], cost_q(p, 16)) for p, w in top]))
+
+    # 4-grams: the most frequent contexts that change the three best words.
+    selected = sorted((ctx for ctx, c in c4.items() if c >= KN_QUAD_MIN), key=lambda x: (-c4[x], x))[:KN_QUADS]
+    selected = set(selected)
+    foll4 = followers(quad, selected)
+    quads = []
+    for ctx in sorted(selected):
+        top = best(foll4.get(ctx, ()), lambda w: p4(w, ctx), KN_QUAD_TOP)
+        if not top:
+            continue
+        lower = ctx & ((1 << 2 * S) - 1)
+        shorter = tri_top.get(lower, [])
+        pool = set(shorter) | set(foll4.get(ctx, ()))
+        if [w for _, w in best(pool, lambda w: p3(w, lower), 3)] == [w for _, w in top[:3]]:
+            continue
+        quads.append(((ctx >> (2 * S), (ctx >> S) & mask, ctx & mask), gamma(d4, t4[ctx], c4[ctx]),
+                      [(entries[w], cost_q(p, 16)) for p, w in top]))
+    return bigrams, trigrams, quads
 
 
 # ---------------------------------------------------------------------------------------------- language
@@ -489,21 +814,58 @@ def build_language(lang, conf, cache, n_words, emoji_q, emoji_rank, new_corpus=F
     bi = collections.defaultdict(collections.Counter)
     tri = collections.defaultdict(collections.Counter)
     total = 0
+    kn = conf.get('kn', False)
+    grams = KnCounts(words) if kn else None
     for tokens, starts in clauses():
         prev2, prev1 = None, (START if starts else None)
+        run = grams.start(starts) if kn else None
         for j, tok in enumerate(tokens):
             w = resolve(tok, starts and j == 0)
             if w is None:
                 prev2, prev1 = None, None
+                if kn:
+                    run = grams.start(False)
                 continue
             uni[w] += 1
             total += 1
+            if kn:
+                grams.add(run, w, TATOEBA_UNIT)
+                continue
             if prev1 is not None:
                 bi[prev1][w] += 1
                 if prev2 is not None:
                     tri[(prev2, prev1)][w] += 1
             prev2, prev1 = prev1, w
-    log('  %s: %d corpus tokens, %d bigram contexts, %d trigram contexts' % (lang, total, len(bi), len(tri)))
+    if kn and conf.get('chat'):
+        # The chat corpora add next words only: the unigram costs below keep to the word lists and Tatoeba.
+        chat_tokens = 0
+        for text in chat_utterances(cache, sources):
+            for chunk in SENTENCE_END.split(text):
+                for part_i, part in enumerate(CLAUSE_BREAK.split(chunk)):
+                    run = grams.start(part_i == 0)
+                    for j, tok in enumerate(TOKEN.findall(part)):
+                        w = resolve(tok, part_i == 0 and j == 0)
+                        if w is None:
+                            run = grams.start(False)
+                            continue
+                        grams.add(run, w, CHAT_UNIT)
+                        chat_tokens += 1
+        log('  %s: %d chat-corpus tokens' % (lang, chat_tokens))
+    if kn:
+        messages = [m.strip() for m in CURATED_CHAT.get(lang, '').replace('\n', '|').split('|') if m.strip()]
+        for message in messages:
+            run = grams.start(True)
+            for j, tok in enumerate(TOKEN.findall(message)):
+                w = resolve(tok, False)
+                if w is None:
+                    raise SystemExit('curated chat word missing from the %s dictionary: %r' % (lang, tok))
+                grams.add(run, w, CURATED_CHAT_UNIT)
+        log('  %s: %d curated chat messages' % (lang, len(messages)))
+    if kn:
+        log('  %s: %d corpus tokens, %d bigram, %d trigram and %d 4-gram types counted' %
+            (lang, total, len(grams.bi), len(grams.tri), len(grams.quad)))
+    else:
+        log('  %s: %d corpus tokens, %d bigram contexts, %d trigram contexts' % (lang, total, len(bi), len(tri)))
 
     # Unigram probabilities: AOSP frequencies blended with the conversational corpus -----------------
     z = sum(math.exp(UNIGRAM_SLOPE * f) for f, _ in words.values())
@@ -571,6 +933,15 @@ def build_language(lang, conf, cache, n_words, emoji_q, emoji_rank, new_corpus=F
             if predictable(w):
                 out.append((w, cost_q(c / total_c, 16)))
         return out
+
+    if kn:
+        bigrams, trigrams, quads = build_ngrams_kn(grams, entries, index, first_of_key, predictable)
+        grams = None
+        log('  %s: %d bigram contexts, %d trigram contexts, %d 4-gram contexts, %d whitelist entries' %
+            (lang, len(bigrams), len(trigrams), len(quads), len(wl)))
+        emoji = build_emoji(lang, conf, cache, sources, emoji_q, emoji_rank, by_key, words, prob)
+        return dict(entries=entries, words=words, prob=prob, names=names, whitelist=wl, bigrams=bigrams,
+                    trigrams=trigrams, quads=quads, kn=True, emoji=emoji, sources=sources)
 
     bigrams = []
     merged = {}
@@ -697,8 +1068,9 @@ def write_language(lang, data, out_path):
         raise SystemExit('%s: %d distinct key chars' % (lang, len(alphabet)))
     code = {c: i + 1 for i, c in enumerate(alphabet)}
 
+    v2 = data.get('kn', False)
     buf = bytearray(b'FDIC')
-    buf.append(1)
+    buf.append(2 if v2 else 1)
     buf += short_utf8(lang)
     buf += struct.pack('>H', len(alphabet))
     for c in alphabet:
@@ -739,24 +1111,39 @@ def write_language(lang, data, out_path):
     buf += struct.pack('>H', len(data['whitelist']))
     for typed, target in data['whitelist']:
         buf += short_utf8(typed) + short_utf8(target)
+    def continuations(conts):
+        buf.append(len(conts))
+        for w, c in conts:
+            buf.extend(varint(rank[w]))
+            buf.append(c)
+
+    # v1 entries are (context, continuations), v2 entries (context, backoff, continuations).
     buf += struct.pack('>I', len(data['bigrams']))
     last = 0
-    for ctx, conts in data['bigrams']:
+    for ctx, *rest in data['bigrams']:
         buf += varint(ctx - last)
         last = ctx
-        buf.append(len(conts))
-        for w, c in conts:
-            buf += varint(rank[w])
-            buf.append(c)
+        if v2:
+            buf.append(rest[0])
+        continuations(rest[-1])
     buf += struct.pack('>I', len(data['trigrams']))
     last_a, last_b = 0, 0
-    for (a, b), conts in data['trigrams']:
+    for (a, b), *rest in data['trigrams']:
         buf += varint(a - last_a) + varint(b - last_b if a == last_a else b)
         last_a, last_b = a, b
-        buf.append(len(conts))
-        for w, c in conts:
-            buf += varint(rank[w])
-            buf.append(c)
+        if v2:
+            buf.append(rest[0])
+        continuations(rest[-1])
+    if v2:
+        buf += struct.pack('>I', len(data['quads']))
+        last_a, last_b, last_c = 0, 0, 0
+        for (a, b, c), backoff, conts in data['quads']:
+            same_a = a == last_a
+            same_ab = same_a and b == last_b
+            buf += varint(a - last_a) + varint(b - last_b if same_a else b) + varint(c - last_c if same_ab else c)
+            last_a, last_b, last_c = a, b, c
+            buf.append(backoff)
+            continuations(conts)
     emoji = sorted(data['emoji'].items())
     buf += struct.pack('>H', len(emoji))
     for keyword, list_ in emoji:
@@ -798,6 +1185,10 @@ def main():
             'trigram_contexts': len(data['trigrams']), 'emoji_keywords': len(data['emoji']),
             'inputs_sha256': data['sources'],
         }
+        if data.get('kn'):
+            manifest['languages'][lang]['quadgram_contexts'] = len(data['quads'])
+            if LANGS[lang].get('chat'):
+                manifest['languages'][lang]['chat_corpora'] = {c['name']: c['commit'] for c in CHAT_CORPORA}
         log('  %s: %d bytes' % (lang, size))
     with open(manifest_path, 'w', encoding='utf-8') as f:
         json.dump(manifest, f, indent=1, sort_keys=True, ensure_ascii=False)

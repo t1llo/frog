@@ -16,7 +16,7 @@ class DictionaryTest {
             val lex = Dictionaries.lexicon(lang)
             assertEquals(lang, lex.language)
             assertTrue("$lang has ${lex.size} words", lex.size >= 90_000)
-            assertNotNull("$lang predicts sentence starts", lex.followers(-1))
+            assertNotNull("$lang predicts sentence starts", lex.followers(Lexicon.SENTENCE_START))
         }
     }
 
@@ -64,7 +64,7 @@ class DictionaryTest {
         val trigram = en.followers(how, are)
         assertNotNull(trigram)
         assertTrue((0 until trigram!!.count).any { en.display(trigram.word(it)) == "you" })
-        val starts = en.followers(-1)!!
+        val starts = en.followers(Lexicon.SENTENCE_START)!!
         assertTrue((0 until 5).any { en.display(starts.word(it)) == "I" })
         assertEquals("🍕", en.emojiFor("pizza").first())
         assertTrue(Dictionaries.lexicon("de").emojiFor("hallo").isNotEmpty())
