@@ -121,83 +121,34 @@ class TrailPointsTest {
     }
 
     /**
-     * What the trail is drawn over, for counting its ink: (share of the area under the path, grey level
-     * 0-255). Measured on rest_text (round 3, the keyboard below the strip): white letter keys 54%,
-     * the keyboard's background and function keys 42%, key labels 4%.
+     * The trail's constants as round 5 fitted them to Gboard's rec_glide recordings (GlideTrailInkTest
+     * holds the fit: peak ink and the ink after the lift, light and dark): a change here is a change to
+     * how the trail looks, to be measured again.
      */
-    private val lightUnder = listOf(0.54f to 255f, 0.42f to grey(0xEEEDF4), 0.04f to 40f)
-    private val darkUnder = listOf(0.54f to grey(0x33343A), 0.42f to grey(0x1E1F25), 0.04f to grey(0xE2E2E9))
-
-    /** The trail's colour, accent1_200 #B0C6FF in both themes, as the enter key (GlideTrail). */
-    private val trailGrey = grey(0xB0C6FF)
-
-    private fun grey(rgb: Int): Float =
-        0.299f * ((rgb shr 16) and 0xFF) + 0.587f * ((rgb shr 8) and 0xFF) + 0.114f * (rgb and 0xFF)
-
-    /**
-     * The ink of a ribbon [sinceLift] ms after the lift, counted as on the recordings: the area (px²) of
-     * the trail whose grey differs from the keyboard's by more than 30 of 255. The pale trail colour
-     * at opacity a changes a pixel of grey g by a * |g - grey(trail)|: on light keys only about 57 at
-     * full strength (so a part counts there while its opacity is above 0.53), on dark ones about 146.
-     * The stroke is Gboard's 'world' in rec_glide: 930 ms at an even pace, lifted at its end; the
-     * ribbon stops ageing at the lift (GlideTrail), so each part keeps the age it had then.
-     */
-    private fun inkAfterLift(sinceLift: Long, under: List<Pair<Float, Float>>, strokeMs: Long = 930): Float {
-        var ink = 0f
-        for (age in 0..strokeMs) {
-            val alpha = TrailPoints.alphaAt(age, life, GlideTrail.HEAD_ALPHA) * TrailPoints.liftAlpha(sinceLift)
-            var share = 0f
-            for ((part, g) in under) if (alpha * abs(g - trailGrey) > 30f) share += part
-            ink += TrailPoints.widthAt(age, life, head) * TrailPoints.liftWidth(sinceLift) * share
-        }
-        return ink
-    }
-
-    @Test fun afterTheLiftTheInkFadesGentlyAsGboards() {
-        // Gboard's ink after the lift in the same pale colour, counted the same way on its recordings
-        // (both glides of rec_glide, light from rounds 2 and 3 averaged, as they differ by up to 0.2):
-        // light 39% left 200 ms after the lift, 10% at 400 ms, 2% at 650 ms; dark, where the colour
-        // stands out about three times as much, 54%, 22% and 5% (the 48/17/4% the round-3 A/B liked
-        // on Frog's light trail, then navy). None by 850 ms in either; a gentle fade, neither a cut nor
-        // a slow age-out.
-        val targets = listOf(
-            "light" to (lightUnder to listOf(200L to 0.39f, 400L to 0.10f, 650L to 0.02f)),
-            "dark" to (darkUnder to listOf(200L to 0.54f, 400L to 0.22f, 650L to 0.05f)),
-        )
-        for ((theme, target) in targets) {
-            val (under, shares) = target
-            for (strokeMs in longArrayOf(930, 700)) { // 'hello' on Gboard took ~700 ms
-                val atLift = inkAfterLift(0, under, strokeMs)
-                for ((t, share) in shares) {
-                    assertEquals("$theme ink at +$t ms ($strokeMs ms stroke)", share, inkAfterLift(t, under, strokeMs) / atLift, 0.07f)
-                }
-                assertEquals(0f, inkAfterLift(850, under, strokeMs), 0f)
-                assertEquals(0f, inkAfterLift(2_000, under, strokeMs), 0f)
-            }
-            var last = Float.MAX_VALUE
-            for (t in 0L..900L step 10) {
-                val ink = inkAfterLift(t, under)
-                assertTrue("$theme never grows back at +$t ms", ink <= last)
-                last = ink
-            }
-        }
-        // Dark, where Frog's trail colour did not change this round, stays within the round-3 A/B's band.
-        val dark = inkAfterLift(0, darkUnder)
-        for ((t, share) in listOf(200L to 0.48f, 400L to 0.17f, 650L to 0.04f)) {
-            assertEquals("dark ink at +$t ms against round 3", share, inkAfterLift(t, darkUnder) / dark, 0.06f)
-        }
+    @Test fun theTrailIsDrawnWithTheFittedConstants() {
+        assertEquals(13f, GlideTrail.HEAD_WIDTH_DP, 0f)
+        assertEquals(0.97f, GlideTrail.HEAD_ALPHA, 0f)
+        assertEquals(1f, GlideTrail.HEAD_ALPHA_DARK, 0f)
+        assertEquals(1300L, GlideTrail.LIFETIME_MS)
+        assertEquals(0.44f, TrailPoints.MIN_WIDTH, 0f)
+        assertEquals(925f, TrailPoints.WIDTH_TAPER_MS, 0f)
+        assertEquals(850f, TrailPoints.TAPER_MS, 0f)
+        assertEquals(0.3f, TrailPoints.MIN_ALPHA, 0f)
+        assertEquals(700f, TrailPoints.LIFT_FADE_MS, 0f)
+        assertEquals(800f, TrailPoints.LIFT_ALPHA_MS, 0f)
+        assertEquals(300f, TrailPoints.LIFT_WIDTH_TAU_MS, 0f)
     }
 
     @Test fun afterTheLiftTheHeadThinsQuicklyThenGentlyAndLosesColourEvenly() {
         assertEquals(1f, TrailPoints.liftWidth(0), 0f)
         assertEquals(1f, TrailPoints.liftAlpha(0), 0f)
-        // Gboard's head colour after the lift (its strongest pixel against the one at the lift): 78% at
-        // 200 ms, 56% at 400 ms, 32% at 650 ms.
-        assertEquals(0.78f, TrailPoints.liftAlpha(200), 0.03f)
-        assertEquals(0.56f, TrailPoints.liftAlpha(400), 0.03f)
-        assertEquals(0.32f, TrailPoints.liftAlpha(650), 0.05f)
+        // Gboard's head colour after the lift (its strongest pixels against those at the lift, round 5):
+        // 81% at 200 ms, 53% at 400 ms, about 30% at 600 ms.
+        assertEquals(0.81f, TrailPoints.liftAlpha(200), 0.07f)
+        assertEquals(0.53f, TrailPoints.liftAlpha(400), 0.05f)
+        assertEquals(0.30f, TrailPoints.liftAlpha(600), 0.07f)
         // The width about halves by 200 ms and keeps thinning ever more slowly.
-        assertEquals(0.54f, TrailPoints.liftWidth(200), 0.02f)
+        assertEquals(0.51f, TrailPoints.liftWidth(200), 0.02f)
         assertTrue(TrailPoints.liftWidth(100) - TrailPoints.liftWidth(200) > TrailPoints.liftWidth(500) - TrailPoints.liftWidth(600))
         assertEquals(0f, TrailPoints.liftWidth(TrailPoints.LIFT_FADE_MS.toLong()), 0f)
         assertEquals(0f, TrailPoints.liftAlpha(TrailPoints.LIFT_FADE_MS.toLong()), 0f)
@@ -210,6 +161,70 @@ class TrailPointsTest {
             lastW = w
             lastA = a
         }
+    }
+
+    @Test fun afterTheLiftEveryPartLosesAsMuchColourAsTheHead() {
+        val h = GlideTrail.HEAD_ALPHA
+        // Down, or at the lift: as drawn.
+        assertEquals(0.6f, TrailPoints.pieceAlpha(400, life, h, -1L), 0.06f)
+        assertEquals(TrailPoints.pieceAlpha(400, life, h, -1L), TrailPoints.pieceAlpha(400, life, h, 0L), 0f)
+        for (t in longArrayOf(100, 200, 300, 500)) {
+            val lost = h - TrailPoints.liftedAlpha(h, h, t)
+            assertEquals(h * (1f - TrailPoints.liftAlpha(t)), lost, 1e-5f)
+            // A part at half the head's colour loses as much, so the faint older parts go first...
+            assertEquals(maxOf(0.5f - lost, 0f), TrailPoints.liftedAlpha(0.5f, h, t), 1e-5f)
+        }
+        // ...the tail at its floor gone by 250 ms, the head lingering until the fade ends.
+        assertEquals(0f, TrailPoints.liftedAlpha(TrailPoints.MIN_ALPHA, h, 300), 0f)
+        assertTrue(TrailPoints.liftedAlpha(h, h, TrailPoints.LIFT_FADE_MS.toLong() - 10) > 0f)
+        assertEquals(0f, TrailPoints.liftedAlpha(h, h, TrailPoints.LIFT_FADE_MS.toLong()), 0f)
+    }
+
+    @Test fun aFingerThatRestedBeforeLiftingFadesOverTheSameTime() {
+        val h = GlideTrail.HEAD_ALPHA
+        // Resting long enough, the whole ribbon (the head too) is held at the tail's floor...
+        val held = life + 500
+        val base = TrailPoints.alphaAt(TrailPoints.heldAge(held, life), life, h)
+        assertEquals(TrailPoints.MIN_ALPHA, base, 1e-5f)
+        assertEquals(base, TrailPoints.pieceAlpha(held, life, h, -1L), 0f)
+        // ...and it fades from there as the head of a moving finger does, not gone in a quarter second.
+        for (t in longArrayOf(100, 300, 500, 650)) {
+            val a = TrailPoints.pieceAlpha(held, life, h, t, liftBase = base)
+            assertEquals(base * TrailPoints.liftAlpha(t), a, 1e-5f)
+            assertTrue("$t ms: $a", a > 0f)
+        }
+        assertEquals(0f, TrailPoints.pieceAlpha(held, life, h, TrailPoints.LIFT_FADE_MS.toLong(), liftBase = base), 0f)
+    }
+
+    @Test fun theRibbonReachesTheFingertip() {
+        val p = TrailPoints(256)
+        // Sparse samples, a key apart, as the eval's injected events come.
+        val xs = floatArrayOf(0f, 107f, 214f, 321f)
+        for (i in xs.indices) p.add(xs[i], 0f, i * 33L, minStep = 3f, subStep = 9f)
+        assertTrue(p.hasHead)
+        val pieces = ArrayList<FloatArray>()
+        p.forEachPiece { x0, y0, t0, x1, y1, t1 -> pieces.add(floatArrayOf(x0, y0, t0.toFloat(), x1, y1, t1.toFloat())) }
+        assertEquals(p.drawnSize - 1, pieces.size)
+        // One after the other, oldest first, from the first sample to the fingertip: no dot a sample ahead.
+        assertEquals(0f, pieces.first()[0], 0f)
+        for (i in 1 until pieces.size) {
+            assertEquals(pieces[i - 1][3], pieces[i][0], 0f)
+            assertTrue(pieces[i][2] >= pieces[i - 1][2])
+        }
+        val last = pieces.last()
+        assertEquals(p.headX, last[3], 0f)
+        assertEquals(p.headY, last[4], 0f)
+        assertEquals(99f, last[5], 0f)
+        // Its straight last piece starts where the smoothed ribbon ends (the sample before the head).
+        assertEquals(p.x(p.size - 1), last[0], 0f)
+        assertEquals(214f, last[0], 1e-3f)
+        // A single point has no pieces: GlideTrail draws it as a dot.
+        val one = TrailPoints(16)
+        one.add(5f, 5f, 0L, minStep = 3f, subStep = 9f)
+        var count = 0
+        one.forEachPiece { _, _, _, _, _, _ -> count++ }
+        assertEquals(1, one.drawnSize)
+        assertEquals(0, count)
     }
 
     @Test fun smoothedPointsFollowTheSamplesInOrder() {

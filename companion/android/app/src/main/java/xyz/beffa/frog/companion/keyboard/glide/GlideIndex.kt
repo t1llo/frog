@@ -26,6 +26,13 @@ class GlideIndex private constructor(
     internal val words: Array<String>,
     /** Natural-log prior of each word, 0 for the most common, language penalty included. */
     internal val prior: FloatArray,
+    /**
+     * Whether each word is common in its own language (or in any source that has it): its prior before
+     * the language penalty at least the `commonFrom` the index was built with ([GlideRules.COMMON_PRIOR],
+     * about the 1800 most common words). A second language's common words count as common, though the
+     * penalty puts their [prior] lower.
+     */
+    internal val common: BooleanArray,
     internal val seqStart: IntArray,
     internal val seq: ByteArray,
     internal val bucketStart: IntArray,
@@ -40,6 +47,32 @@ class GlideIndex private constructor(
     /** Key ids of word [id], for tests and debugging. */
     fun keysOf(id: Int): String = buildString {
         for (i in seqStart[id] until seqStart[id + 1]) append(keyChars[seq[i].toInt()])
+    }
+
+    /** Key id of each character a key types, for [find]. */
+    private val keyIds: Map<Char, Int> = HashMap<Char, Int>(keyChars.size * 2).also { m -> keyChars.forEachIndexed { i, c -> m.putIfAbsent(c, i) } }
+
+    /**
+     * Id of [word] in any case, or -1: looked up in its first/last-key bucket by its keys, so a handful
+     * of lookups per glide cost microseconds ([GestureDecoder.decodeWithAlternatives] looks up the
+     * glided word's inflections). [scratch] holds the word's keys; at least as long as the longest word.
+     */
+    fun find(word: String, scratch: IntArray): Int = find(word, scratch, keysOf(word, scratch))
+
+    /** Writes the keys that glide [word] on these keys into [scratch] and returns how many (0: it can't be glided). */
+    fun keysOf(word: String, scratch: IntArray): Int = encode(word, keyIds, scratch)
+
+    /** [find] for a [word] whose [n] keys [keysOf] has just written into [scratch]. */
+    fun find(word: String, scratch: IntArray, n: Int): Int {
+        if (n < 2) return -1
+        val bucket = scratch[0] * keyCount + scratch[n - 1]
+        words@ for (id in bucketStart[bucket] until bucketStart[bucket + 1]) {
+            val a = seqStart[id]
+            if (seqStart[id + 1] - a != n) continue
+            for (j in 1 until n - 1) if (seq[a + j].toInt() != scratch[j]) continue@words
+            if (words[id].equals(word, ignoreCase = true)) return id
+        }
+        return -1
     }
 
     /** Id of [word] in any case ("android" finds "Android"), or -1. */
@@ -59,9 +92,16 @@ class GlideIndex private constructor(
         /**
          * Indexes [sources] (primary language first, extra lexicons such as learned words after) for
          * keys typing [keyChars]. A word in several sources keeps its best prior and the first source's
-         * spelling; case variants within one source are merged (see the class comment).
+         * spelling; case variants within one source are merged (see the class comment). A word is
+         * [common] when its prior in a source, before that source's penalty, is at least [commonFrom]
+         * (-infinity: every word, as for the person's own words).
          */
-        fun build(keyChars: String, sources: List<GlideLexicon>, penalties: List<Float> = sources.indices.map { it * LANGUAGE_PENALTY }): GlideIndex {
+        fun build(
+            keyChars: String,
+            sources: List<GlideLexicon>,
+            penalties: List<Float> = sources.indices.map { it * LANGUAGE_PENALTY },
+            commonFrom: Float = GlideRules.COMMON_PRIOR,
+        ): GlideIndex {
             val keys = keyChars.lowercase(Locale.ROOT).toCharArray()
             require(keys.size in 2..127) { "between 2 and 127 letter keys" }
             val keyId = HashMap<Char, Int>(keys.size * 2)
@@ -69,6 +109,8 @@ class GlideIndex private constructor(
 
             val words = ArrayList<String>(4096)
             var priors = FloatArray(4096)
+            /** The best prior of each entry in any one source, without that source's penalty. */
+            var ownPrior = FloatArray(4096)
             /** The best prior of a single spelling of each entry, which decides the spelling shown. */
             var spellingPrior = FloatArray(4096)
             var sourceOf = IntArray(4096)
@@ -90,14 +132,19 @@ class GlideIndex private constructor(
                     val existing = byKey[key]
                     if (existing != null) {
                         when {
-                            sourceOf[existing] != li -> if (p > priors[existing]) priors[existing] = p
+                            sourceOf[existing] != li -> {
+                                if (p > priors[existing]) priors[existing] = p
+                                if (p + penalty > ownPrior[existing]) ownPrior[existing] = p + penalty
+                            }
                             // The same spelling twice (a core word the dictionary has too): the better frequency.
                             words[existing] == word -> {
                                 if (p > priors[existing]) priors[existing] = p
+                                if (p + penalty > ownPrior[existing]) ownPrior[existing] = p + penalty
                                 if (p > spellingPrior[existing]) spellingPrior[existing] = p
                             }
                             else -> {
                                 priors[existing] = logAddExp(priors[existing], p)
+                                ownPrior[existing] = max(ownPrior[existing], priors[existing] + penalty)
                                 if (p > spellingPrior[existing]) {
                                     spellingPrior[existing] = p
                                     words[existing] = word
@@ -109,6 +156,7 @@ class GlideIndex private constructor(
                     val id = words.size
                     if (id + 1 >= priors.size) {
                         priors = priors.copyOf(priors.size * 2)
+                        ownPrior = ownPrior.copyOf(priors.size)
                         spellingPrior = spellingPrior.copyOf(priors.size)
                         sourceOf = sourceOf.copyOf(priors.size)
                         seqStart = seqStart.copyOf(priors.size + 1)
@@ -117,6 +165,7 @@ class GlideIndex private constructor(
                     words.add(word)
                     byKey[key] = id
                     priors[id] = p
+                    ownPrior[id] = p + penalty
                     spellingPrior[id] = p
                     sourceOf[id] = li
                     seqStart[id] = seqLen
@@ -156,6 +205,7 @@ class GlideIndex private constructor(
                 keyChars = keys,
                 words = Array(count) { words[bucketWords[it]] },
                 prior = FloatArray(count) { priors[bucketWords[it]] },
+                common = BooleanArray(count) { ownPrior[bucketWords[it]] >= commonFrom },
                 seqStart = outSeqStart,
                 seq = outSeq,
                 bucketStart = bucketStart,

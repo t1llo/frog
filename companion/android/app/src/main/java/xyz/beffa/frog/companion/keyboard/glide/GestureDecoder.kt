@@ -58,8 +58,22 @@ class GestureDecoder(private val indexes: List<GlideIndex>, private val p: Param
         val maxCut: Float = 0.6f,
     )
 
-    /** A [word] with its [score] for the trace and its [prior] (natural log, 0 for the most common word). */
-    data class Candidate(val word: String, val score: Float, val prior: Float = 0f)
+    /**
+     * A [word] with its [score] for the trace, its [prior] (natural log, 0 for the most common word) and
+     * its [fit]: the score without the prior and the context bonus, how well the trace alone matches
+     * the word (0 at best). [bonus] is the context's part of the score, so [score] is [fit] plus the
+     * weighted [prior] plus [bonus]. [common]: a word common in its own language or one the person
+     * typed themselves ([GlideIndex.common]), which the strip may show while a glide is drawn and offer
+     * beside a glided word.
+     */
+    data class Candidate(
+        val word: String,
+        val score: Float,
+        val prior: Float = 0f,
+        val fit: Float = score,
+        val common: Boolean = prior >= GlideRules.COMMON_PRIOR,
+        val bonus: Float = 0f,
+    )
 
     /** Previous-word hook: extra log-likelihood for [word] in this context (0 when nothing is known). */
     fun interface Context {
@@ -92,6 +106,7 @@ class GestureDecoder(private val indexes: List<GlideIndex>, private val p: Param
     private val pairCost = FloatArray(MAX_NEAR * MAX_NEAR)
     private val topRef = IntArray(TOP)
     private val topScore = FloatArray(TOP)
+    private val topBonus = FloatArray(TOP)
     private var topCount = 0
     private var inputLength = 0f
     private var margin = SCORE_MARGIN
@@ -138,9 +153,11 @@ class GestureDecoder(private val indexes: List<GlideIndex>, private val p: Param
         scan(keyboard, scale)
         if (topCount == 0) return emptyList()
 
+        for (i in 0 until topCount) topBonus[i] = 0f
         if (context != null) {
             for (i in 0 until topCount) {
                 val b = context.bonus(wordOf(topRef[i]))
+                topBonus[i] = b
                 if (b != 0f) topScore[i] += b
             }
             sortTop()
@@ -152,19 +169,23 @@ class GestureDecoder(private val indexes: List<GlideIndex>, private val p: Param
             val w = wordOf(ref)
             val dup = out.indexOfFirst { it.word.equals(w, ignoreCase = true) }
             if (dup >= 0) {
-                // The same word from a later lexicon (learned words are stored lower case): keep the
-                // better score but the earlier lexicon's spelling ("Zürich", not "zürich").
+                // The same word from another lexicon (learned words are stored lower case): the better
+                // score with the prior and bonus it was made of, the earlier lexicon's spelling ("Zürich",
+                // not "zürich"), common when either lexicon has it so.
+                val common = out[dup].common || commonOf(ref)
                 if (ref ushr 24 < source[dup]) {
-                    out[dup] = Candidate(w, out[dup].score, priorOf(ref))
+                    out[dup] = out[dup].copy(word = w, common = common)
                     source[dup] = ref ushr 24
                     if (dup == 0) bestRef = ref
+                } else if (common != out[dup].common) {
+                    out[dup] = out[dup].copy(common = common)
                 }
                 continue
             }
             if (out.size >= max) break
             source[out.size] = ref ushr 24
             if (out.isEmpty()) bestRef = ref
-            out.add(Candidate(w, topScore[i], priorOf(ref)))
+            out.add(Candidate(w, topScore[i], priorOf(ref), topScore[i] - topBonus[i] - p.priorWeight * priorOf(ref), commonOf(ref), topBonus[i]))
         }
         return out
     }
@@ -172,9 +193,21 @@ class GestureDecoder(private val indexes: List<GlideIndex>, private val p: Param
     /**
      * [decode] for a glide that has lifted: the same best word first, then at least [alternatives] more
      * words the strip offers ([GlideRules.offers]) whenever the lexicon has any, as Gboard always offers
-     * two ("help | hello | hey"). It looks wider only when it must: first at words up to [WIDE_MARGIN]
-     * below the best rather than [SCORE_MARGIN], then at the most common words starting and ending on
-     * the best word's keys, then starting on its first key, however poorly they fit ([sameEnds]).
+     * two ("works | 🌍 | worlds" for a glided "world", "helo | 🤗 | help" for "hello").
+     *
+     * The alternatives are the words whose path comes close to the trace's (no more than [ALT_FIT_MARGIN]
+     * below the best word's [Candidate.fit], whatever their frequency or context), common ones (see
+     * [Candidate.common]) unless they fit about as well as the best word ([ALT_RARE_FIT]), ranked by
+     * fit, [ALT_PRIOR_WEIGHT] times the prior and the context bonus, the best word's inflections
+     * ([GlideRules.inflections], looked up whether the decode found them or not) [INFLECTION_BONUS]
+     * ahead, an apostrophe form left out for its plain twin ("worlds", not "world's"). So a rare word
+     * that happens to trace nearly the same keys ("wield" for "world") gives way to a common one.
+     * Should fewer than [alternatives] qualify, the others follow in score order.
+     *
+     * Candidates come from the decode first, then, only when they are too few, from a wider look at
+     * words up to [WIDE_MARGIN] below the best rather than [SCORE_MARGIN], then from the most common
+     * words starting and ending on the best word's keys and starting on its first key, however poorly
+     * they fit ([sameEnds]).
      */
     fun decodeWithAlternatives(
         keyboard: GlideKeyboard,
@@ -187,36 +220,124 @@ class GestureDecoder(private val indexes: List<GlideIndex>, private val p: Param
     ): List<Candidate> {
         val narrow = decode(keyboard, xs, ys, count, context, max)
         val best = narrow.firstOrNull() ?: return narrow
-        if (offered(best.word, narrow) >= alternatives) return narrow
         val bestOfNarrow = bestRef
-        // Pruning only drops words below the best, so a wider look finds the same best word; it stays
-        // first whatever happens, the word typed must not depend on the strip.
-        val wide = decode(keyboard, xs, ys, count, context, max + alternatives, WIDE_MARGIN)
-        val out = ArrayList<Candidate>(max + alternatives)
+        val pool = ArrayList<Candidate>(max + alternatives + 16)
+        for (i in 1 until narrow.size) pool.add(narrow[i])
+        inflections = GlideRules.inflections(best.word)
+        for (form in inflections) addWord(keyboard, form, best, pool, context)
+        addPlainTwins(keyboard, best, pool, context)
+        if (admitted(best, pool) < alternatives) {
+            // Pruning only drops words below the best, so a wider look finds the same best word; it stays
+            // first whatever happens, the word typed must not depend on the strip.
+            val wide = decode(keyboard, xs, ys, count, context, max + alternatives, WIDE_MARGIN)
+            bestRef = bestOfNarrow
+            for (c in wide) if (!c.word.equals(best.word, ignoreCase = true) && pool.none { it.word.equals(c.word, ignoreCase = true) }) pool.add(c)
+            val missing = alternatives - admitted(best, pool)
+            if (missing > 0) {
+                pool.addAll(sameEnds(keyboard, best, pool, missing, alternatives - offered(best.word, pool), context))
+                addPlainTwins(keyboard, best, pool, context)
+            }
+        }
+        return ranked(best, pool, max + alternatives)
+    }
+
+    /** [GlideRules.inflections] of the best word of the [decodeWithAlternatives] under way. */
+    private var inflections: List<String> = emptyList()
+
+    private fun inflected(c: Candidate): Boolean = inflections.any { it.equals(c.word, ignoreCase = true) }
+
+    /**
+     * Whether the strip may offer [c] beside [best], before apostrophe twins are weighed: a word it
+     * offers whose path comes within [ALT_FIT_MARGIN] of the best word's, common, an inflection of the
+     * best word, or fitting within [ALT_RARE_FIT] of it.
+     */
+    private fun qualifies(best: Candidate, c: Candidate): Boolean {
+        if (!GlideRules.offers(c.word, best.word)) return false
+        val gap = best.fit - c.fit
+        return gap <= ALT_FIT_MARGIN && (c.common || gap <= ALT_RARE_FIT || inflected(c))
+    }
+
+    /** How many words of [pool] the strip may offer beside [best] ([ranked]'s chosen ones). */
+    private fun admitted(best: Candidate, pool: List<Candidate>): Int {
+        val qualified = pool.filter { qualifies(best, it) }
+        return qualified.count { !GlideRules.hasPlainTwin(it.word, qualified) }
+    }
+
+    private fun offered(word: String, pool: List<Candidate>): Int = pool.count { GlideRules.offers(it.word, word) }
+
+    /** [best], then the qualifying words of [pool] best ranked first, then the rest by score, [limit] in all. */
+    private fun ranked(best: Candidate, pool: List<Candidate>, limit: Int): List<Candidate> {
+        val qualified = pool.filter { qualifies(best, it) }
+        val chosen = qualified.filter { !GlideRules.hasPlainTwin(it.word, qualified) }
+            .sortedByDescending { c -> c.fit + ALT_PRIOR_WEIGHT * c.prior + c.bonus + if (inflected(c)) INFLECTION_BONUS else 0f }
+        val out = ArrayList<Candidate>(pool.size + 1)
         out.add(best)
-        for (c in wide) if (!c.word.equals(best.word, ignoreCase = true)) out.add(c)
-        bestRef = bestOfNarrow
-        val missing = alternatives - offered(best.word, out)
-        if (missing > 0) out.addAll(sameEnds(keyboard, out, missing, context))
+        out.addAll(chosen)
+        for (c in pool.sortedByDescending { it.score }) {
+            if (out.size >= limit) break
+            if (c !in chosen) out.add(c)
+        }
         return out
     }
 
-    private fun offered(word: String, candidates: List<Candidate>): Int {
-        var n = 0
-        for (i in 1 until candidates.size) if (GlideRules.offers(candidates[i].word, word)) n++
-        return n
+    /**
+     * Adds the plain twin of each apostrophe form in [pool] the strip may offer ("hell" for "he'll"): the
+     * same keys, so the same fit, and the strip offers the plain one ([GlideRules.hasPlainTwin]).
+     */
+    private fun addPlainTwins(keyboard: GlideKeyboard, best: Candidate, pool: ArrayList<Candidate>, context: Context?) {
+        for (i in pool.indices) {
+            val c = pool[i]
+            if (c.word.none { it == '\'' || it == '’' } || !qualifies(best, c)) continue
+            addWord(keyboard, c.word.filter { it != '\'' && it != '’' }, best, pool, context)
+        }
+    }
+
+    private val findScratch = IntArray(MAX_TEMPLATE_KEYS * 2)
+
+    /**
+     * Adds [form] to [pool] when the lexicon has it and neither [best] nor [pool] holds it, scored on the
+     * last [decode]'s trace without any cut (its trace and scratch state must still be that decode's).
+     */
+    private fun addWord(keyboard: GlideKeyboard, form: String, best: Candidate, pool: ArrayList<Candidate>, context: Context?) {
+        if (form.equals(best.word, ignoreCase = true) || pool.any { it.word.equals(form, ignoreCase = true) }) return
+        for (index in indexes) {
+            val k = index.keysOf(form, findScratch)
+            if (k < 2) continue
+            loadKeys(keyboard, index, 1f / keyboard.keyWidth)
+            val first = findScratch[0]
+            val last = findScratch[k - 1]
+            if (!keyOk[first] || !keyOk[last]) continue
+            // Its fit is at most its ends' cost: a word starting or ending this far from the trace's ends
+            // can't qualify, and isn't worth looking up.
+            val endsTerm = endsTerm(first, last)
+            if (endsTerm < best.fit - ALT_FIT_MARGIN) return
+            val id = index.find(form, findScratch, k)
+            if (id < 0) continue
+            val prior = p.priorWeight * index.prior[id]
+            lenient = true
+            val s = try {
+                scoreOf(index, id, prior, endsTerm, -Float.MAX_VALUE)
+            } finally {
+                lenient = false
+            }
+            if (s != NO_FIT) {
+                val bonus = context?.bonus(index.words[id]) ?: 0f
+                pool.add(Candidate(index.words[id], s + bonus, index.prior[id], s - prior, index.common[id], bonus))
+            }
+            return
+        }
     }
 
     /**
-     * Up to [needed] words not in [have], scored on the last [decode]'s trace without any cut, best
-     * score first: the [FILL_SCAN] most common words starting and ending on the best word's keys and,
-     * should that bucket hold too few (a two-letter word, a rare pair of keys, a learned word), the
-     * [FILL_NEAR] most common of every other bucket starting on its first key. The trace and scratch
-     * state must still be that decode's.
+     * Words not in [have], scored on the last [decode]'s trace without any cut, best score first: the
+     * [FILL_SCAN] most common words starting and ending on [best]'s keys and, should those hold fewer
+     * than [qualifying] words the strip may offer beside it or fewer than [offered] at all (a two-letter
+     * word, a rare pair of keys, a learned word), the [FILL_NEAR] most common of every other bucket
+     * starting on its first key. The trace and scratch state must still be that decode's.
      */
-    private fun sameEnds(keyboard: GlideKeyboard, have: List<Candidate>, needed: Int, context: Context?): List<Candidate> {
+    private fun sameEnds(keyboard: GlideKeyboard, best: Candidate, have: List<Candidate>, qualifying: Int, offered: Int, context: Context?): List<Candidate> {
         val ref = bestRef
-        if (ref < 0 || have.isEmpty()) return emptyList()
+        if (ref < 0) return emptyList()
         val index = indexes[ref ushr 24]
         val bestId = ref and 0xFFFFFF
         loadKeys(keyboard, index, 1f / keyboard.keyWidth)
@@ -225,43 +346,61 @@ class GestureDecoder(private val indexes: List<GlideIndex>, private val p: Param
         val found = ArrayList<Candidate>()
         lenient = true
         try {
-            fillFrom(index, first, last, FILL_SCAN, have, found, context)
-            if (found.size < needed) {
-                for (other in 0 until index.keyCount) if (other != last) fillFrom(index, first, other, FILL_NEAR, have, found, context)
+            fillFrom(index, first, last, FILL_SCAN, best, have, found, context)
+            if (found.size < offered || found.count { qualifies(best, it) } < qualifying) {
+                // Buckets whose words could qualify first (their ends' cost alone keeps the others out),
+                // the rest only when the strip would otherwise have too few words.
+                val floor = best.fit - ALT_FIT_MARGIN
+                for (other in 0 until index.keyCount) {
+                    if (other != last && keyOk[other] && endsTerm(first, other) >= floor) fillFrom(index, first, other, FILL_NEAR, best, have, found, context)
+                }
+                if (found.size < offered) {
+                    for (other in 0 until index.keyCount) {
+                        if (other != last && keyOk[other] && endsTerm(first, other) < floor) fillFrom(index, first, other, FILL_NEAR, best, have, found, context)
+                    }
+                }
             }
         } finally {
             lenient = false
         }
         found.sortByDescending { it.score }
-        return if (found.size > needed) found.subList(0, needed).toList() else found
+        return found
     }
 
     /**
      * Adds to [found] the words among the [limit] most common of bucket [first]..[last] of [index] that
-     * the strip offers for [have]'s best word and neither list holds yet, scored without cuts.
+     * the strip offers for [best] and neither list holds yet, scored without cuts.
      */
-    private fun fillFrom(index: GlideIndex, first: Int, last: Int, limit: Int, have: List<Candidate>, found: ArrayList<Candidate>, context: Context?) {
+    private fun fillFrom(index: GlideIndex, first: Int, last: Int, limit: Int, best: Candidate, have: List<Candidate>, found: ArrayList<Candidate>, context: Context?) {
         if (!keyOk[first] || !keyOk[last]) return
         val bucket = first * index.keyCount + last
         val from = index.bucketStart[bucket]
         val end = minOf(index.bucketStart[bucket + 1], from + limit)
         if (from >= end) return
-        val sd = keyDistance(ux[0], uy[0], keyX[first], keyY[first]) / p.startSigma
-        val ed = keyDistance(ux[n - 1], uy[n - 1], keyX[last], keyY[last]) / p.endSigma
-        val endsTerm = -0.5f * (sd * sd + ed * ed)
-        val best = have[0].word
+        val endsTerm = endsTerm(first, last)
         for (w in from until end) {
             val id = index.bucketWords[w]
             val word = index.words[id]
-            if (!GlideRules.offers(word, best)) continue
+            if (!GlideRules.offers(word, best.word)) continue
             if (have.any { it.word.equals(word, ignoreCase = true) } || found.any { it.word.equals(word, ignoreCase = true) }) continue
-            val s = scoreOf(index, id, p.priorWeight * index.prior[id], endsTerm, -Float.MAX_VALUE)
+            val prior = p.priorWeight * index.prior[id]
+            val s = scoreOf(index, id, prior, endsTerm, -Float.MAX_VALUE)
             if (s == NO_FIT) continue
-            found.add(Candidate(word, s + (context?.bonus(word) ?: 0f), index.prior[id]))
+            val bonus = context?.bonus(word) ?: 0f
+            found.add(Candidate(word, s + bonus, index.prior[id], s - prior, index.common[id], bonus))
         }
     }
 
+    /** The start and end cost of a word from key [first] to key [last] for the last [decode]'s trace ([loadKeys] done). */
+    private fun endsTerm(first: Int, last: Int): Float {
+        val sd = keyDistance(ux[0], uy[0], keyX[first], keyY[first]) / p.startSigma
+        val ed = keyDistance(ux[n - 1], uy[n - 1], keyX[last], keyY[last]) / p.endSigma
+        return -0.5f * (sd * sd + ed * ed)
+    }
+
     private fun priorOf(ref: Int): Float = indexes[ref ushr 24].prior[ref and 0xFFFFFF]
+
+    private fun commonOf(ref: Int): Boolean = indexes[ref ushr 24].common[ref and 0xFFFFFF]
 
     private fun wordOf(ref: Int): String = indexes[ref ushr 24].words[ref and 0xFFFFFF]
 
@@ -559,14 +698,17 @@ class GestureDecoder(private val indexes: List<GlideIndex>, private val p: Param
         for (i in 1 until topCount) {
             val s = topScore[i]
             val r = topRef[i]
+            val b = topBonus[i]
             var j = i
             while (j > 0 && topScore[j - 1] < s) {
                 topScore[j] = topScore[j - 1]
                 topRef[j] = topRef[j - 1]
+                topBonus[j] = topBonus[j - 1]
                 j--
             }
             topScore[j] = s
             topRef[j] = r
+            topBonus[j] = b
         }
     }
 
@@ -625,6 +767,18 @@ class GestureDecoder(private val indexes: List<GlideIndex>, private val p: Param
         private const val FILL_SCAN = 64
         /** Most common words of each other bucket on the best word's first key, when its own holds too few. */
         private const val FILL_NEAR = 6
+
+        /** How far (nats) below the best word's fit an alternative's may be. */
+        const val ALT_FIT_MARGIN = 10f
+
+        /** A rare word fitting within this of the best word's fit may be an alternative too. */
+        const val ALT_RARE_FIT = 2f
+
+        /** Weight of the prior when ranking alternatives: twice the decoder's, common words first. */
+        const val ALT_PRIOR_WEIGHT = 1.5f
+
+        /** Lead of the best word's own inflections among its alternatives ("worlds" for "world"). */
+        const val INFLECTION_BONUS = 1.5f
         private const val MIN_SHAPE_KEYS = 2f
         private const val NO_FIT = -Float.MAX_VALUE
 

@@ -120,18 +120,91 @@ class GlideSessionTest {
         }
     }
 
-    @Test fun theLiveGuessPassesOverRareNamesHalfAPathFits() {
-        fun c(word: String, score: Float, prior: Float) = GestureDecoder.Candidate(word, score, prior)
-        // Halfway through w-o-r-l-d: "Weldon" (a rare name) fits a little better than "work".
-        assertEquals("work", GlideRules.liveGuess(listOf(c("Weldon", -16.5f, -10.7f), c("work", -17.7f, -5f))))
-        assertEquals("why", GlideRules.liveGuess(listOf(c("Wei", -10.8f, -9.5f), c("WWII", -10.8f, -9.5f), c("why", -12f, -5f))))
-        // A name that clearly fits better is shown, as is a common one (God, London) or a brand.
-        assertEquals("Weldon", GlideRules.liveGuess(listOf(c("Weldon", -6f, -10.7f), c("work", -12f, -5f))))
-        assertEquals("London", GlideRules.liveGuess(listOf(c("London", -6f, -5.2f), c("loud", -6.5f, -6f))))
-        assertEquals("good", GlideRules.liveGuess(listOf(c("good", -3f, -3f), c("God", -4f, -4.7f))))
-        // Nothing but rare names: keep what is shown.
-        assertNull(GlideRules.liveGuess(listOf(c("Wei", -10.8f, -9.5f), c("Wii", -11f, -9.9f))))
+    @Test fun theLiveGuessIsTheCommonWordAHalfDrawnPathHeadsFor() {
+        // As the decoder scores them: the fit, plus its weighted prior.
+        fun c(word: String, fit: Float, prior: Float) = GestureDecoder.Candidate(word, fit + GestureDecoder.Params().priorWeight * prior, prior, fit)
+        // Halfway through w-o-r-l-d a rare word fits best; the common one close behind is shown.
+        assertEquals("who", GlideRules.liveGuess(listOf(c("wiki", -1.4f, -7.9f), c("who", -6.9f, -2.8f))))
+        assertEquals("why", GlideRules.liveGuess(listOf(c("Wei", -1.5f, -9.5f), c("WWII", -1.5f, -9.5f), c("why", -4f, -3.2f))))
+        // A common word a little behind a rare one leads, the better scoring of two...
+        assertEquals("weekly", GlideRules.liveGuess(listOf(c("weepy", -0.2f, -10.1f), c("wept", -1.2f, -8f), c("weekly", -4f, -6f))))
+        assertEquals("would", GlideRules.liveGuess(listOf(c("world", -2f, -4.2f), c("would", -2.6f, -2.8f))))
+        // ...and the plain word, not its apostrophe twin.
+        assertEquals("hell", GlideRules.liveGuess(listOf(c("he'll", -1f, -5.6f), c("hell", -1f, -6.3f), c("heel", -1.6f, -7.2f))))
+        // A rare word (or name) the whole path fits, far ahead of any common one, is shown, as is a common name.
+        assertEquals("whorl", GlideRules.liveGuess(listOf(c("whorl", -0.8f, -8.7f), c("work", -14f, -3.4f))))
+        assertEquals("Weldon", GlideRules.liveGuess(listOf(c("Weldon", -0.9f, -10.7f))))
+        assertEquals("London", GlideRules.liveGuess(listOf(c("London", -1.5f, -5.2f), c("loud", -1.8f, -6f))))
+        // A rare word half the path happens to fit, or a common one it doesn't resemble: keep what is shown.
+        assertNull(GlideRules.liveGuess(listOf(c("hajj", -6.2f, -9f), c("Hedi", -5.3f, -12.1f))))
+        assertNull(GlideRules.liveGuess(listOf(c("harsh", -12.7f, -7f))))
         assertNull(GlideRules.liveGuess(emptyList()))
+        // A rare word the path fits as a finished glide does, no common word within LIVE_RARE_LEAD of it...
+        assertEquals("penguin", GlideRules.liveGuess(listOf(c("penguin", -2.8f, -9.3f), c("pension", -9f, -7.2f))))
+        // ...but not with a common one close behind (then the steady path decides, GlideLiveGuess)...
+        assertEquals("glove", GlideRules.liveGuess(listOf(c("glide", -2.5f, -9.5f), c("glove", -7f, -7.2f))))
+        // ...a long rare word that fits less closely but leads every word by far...
+        assertEquals("psychoanalyst", GlideRules.liveGuess(listOf(c("psychoanalyst", -5.2f, -8.4f), c("percussionist", -38f, -7.8f))))
+        // ...and never an acronym of a rare word.
+        assertNull(GlideRules.liveGuess(listOf(c("HF", -2f, -10.9f))))
+        // Learned words and a second language's common words are common whatever their prior.
+        val learned = GestureDecoder.Candidate("zorbly", -2.6f + GestureDecoder.Params().priorWeight * -7.6f, -7.6f, -2.6f, common = true)
+        assertEquals("zorbly", GlideRules.liveGuess(listOf(learned, c("zone", -7.9f, -7.3f))))
+    }
+
+    @Test fun aWordThePathKeepsMeaningIsShownWhateverItsFrequency() {
+        fun c(word: String, fit: Float, prior: Float) = GestureDecoder.Candidate(word, fit + GestureDecoder.Params().priorWeight * prior, prior, fit)
+        val live = GlideLiveGuess()
+        // Into the last key of g-l-i-d-e: the common word close behind first, then glide, still best.
+        assertEquals("glove", live.next(listOf(c("glide", -2.6f, -9.5f), c("glove", -7f, -7.2f))))
+        assertEquals("glide", live.next(listOf(c("glide", -2.4f, -9.5f), c("glove", -7.5f, -7.2f))))
+        // A new glide starts from nothing.
+        live.reset()
+        assertEquals("glove", live.next(listOf(c("glide", -2.4f, -9.5f), c("glove", -7.5f, -7.2f))))
+        // Half of w-o-r-l-d fits wiki, then less as the finger moves on: it never shows.
+        live.reset()
+        assertEquals("who", live.next(listOf(c("wiki", -1.43f, -7.86f), c("who", -6.95f, -2.76f))))
+        assertNull(live.next(listOf(c("wiki", -3.03f, -7.86f), c("weird", -9f, -7f))))
+        // Steady, a long word fitting less closely shows when it leads by far; not when it fits poorly.
+        live.reset()
+        live.next(listOf(c("biogeochemistry", -7.6f, -10f), c("biophysicist", -31f, -9.7f)))
+        assertEquals("biogeochemistry", live.next(listOf(c("biogeochemistry", -7.4f, -10f), c("biophysicist", -31.5f, -9.7f))))
+        live.reset()
+        live.next(listOf(c("whorl", -4.5f, -8.7f), c("worth", -7f, -5.51f)))
+        assertEquals("worth", live.next(listOf(c("whorl", -4.4f, -8.7f), c("worth", -7f, -5.51f))))
+        // Never a rare acronym; an apostrophe form gives way to its plain twin.
+        live.reset()
+        live.next(listOf(c("HF", -3f, -10.9f)))
+        assertNull(live.next(listOf(c("HF", -3f, -10.9f))))
+        live.reset()
+        live.next(listOf(c("he'll", -0.75f, -5.6f), c("hell", -0.75f, -6.3f)))
+        assertEquals("hell", live.next(listOf(c("he'll", -0.75f, -5.6f), c("hell", -0.75f, -6.3f))))
+        assertNull(live.next(emptyList()))
+        // The first word of a glide is any common one near its start, as on Gboard; after it, the usual floor.
+        live.reset()
+        assertEquals("hug", live.next(listOf(c("HGH", -6.7f, -12.1f), c("hug", -14.1f, -7f))))
+        assertNull(live.next(listOf(c("HF", -3.1f, -10.9f), c("hut", -10f, -7.2f))))
+    }
+
+    @Test fun anApostropheFormGivesWayToItsPlainTwin() {
+        fun c(word: String) = GestureDecoder.Candidate(word, -5f, -5f, -1f)
+        assertTrue(GlideRules.hasPlainTwin("he'll", listOf(c("he'll"), c("hell"))))
+        assertTrue(GlideRules.hasPlainTwin("world's", listOf(c("Worlds"), c("world's"))))
+        assertTrue(GlideRules.hasPlainTwin("we’re", listOf(c("were"))))
+        assertFalse(GlideRules.hasPlainTwin("hell", listOf(c("he'll"), c("hell"))))
+        assertFalse(GlideRules.hasPlainTwin("world's", listOf(c("world"), c("works"))))
+    }
+
+    @Test fun inflectionsOfAGlidedWord() {
+        val world = GlideRules.inflections("world")
+        assertTrue(world.toString(), "worlds" in world && "world" !in world)
+        val works = GlideRules.inflections("works")
+        assertTrue(works.toString(), listOf("work", "worked", "working").all { it in works } && "works" !in works)
+        assertTrue("making" in GlideRules.inflections("make") && "made" !in GlideRules.inflections("make"))
+        assertTrue("try" in GlideRules.inflections("tries") && "tried" in GlideRules.inflections("tries"))
+        assertTrue("boxes" in GlideRules.inflections("box"))
+        // Names with an apostrophe, short words and anything but letters: none.
+        assertTrue(GlideRules.inflections("he'll").isEmpty() && GlideRules.inflections("hi").isEmpty())
     }
 
     @Test fun acronymsAndCaseTwinsAreNotOfferedForAWordInSmallLetters() {

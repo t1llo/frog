@@ -176,6 +176,50 @@ class GlideInputTest {
         assertEquals(ShiftState.ON, listener.ended.single().shift)
     }
 
+    /**
+     * A finger's samples arrive one per MotionEvent with unbuffered dispatch, or a frame's worth per
+     * event as history with buffered dispatch; [GlideInput.move] feeds the history oldest first, then the
+     * event's own sample, through the same [GlideInput.sample]. Either way the glide is the same stroke,
+     * sample for sample, and types the same word; only the live updates, at most one per event, differ.
+     */
+    @Test fun batchedAndUnbatchedMovesMakeTheSameStroke() {
+        val decoder = GestureDecoder(GlideIndex.build(kb.chars.concatToString(), listOf(GlideTestKit.shippedEnglish())))
+        val words = listOf("hello", "world", "keyboard", "quick", "together")
+        for ((n, word) in words.withIndex()) {
+            val trace = GlideTestKit.trace(kb, word, aimSigma = 0.15f, cornerSigma = 0.2f, jitterPx = 1.5f, seed = 40L + n)
+
+            /** Glides [trace] with [perEvent] samples per move event; the stroke the lift hands over. */
+            fun glideWith(perEvent: Int): GlideStroke {
+                val l = FakeListener()
+                val g = GlideInput(FakeHost()).also {
+                    it.listener = l
+                    it.enabled = true
+                }
+                g.down(1, trace.xs[0], trace.ys[0], trace.ts[0], letterKey = true)
+                var i = 1
+                while (i < trace.size) {
+                    val last = minOf(i + perEvent, trace.size) - 1
+                    if (g.startMove(1, blocked = false)) {
+                        for (h in i..last) g.sample(trace.xs[h], trace.ys[h], trace.ts[h])
+                        g.finishMove(trace.ts[last])
+                    }
+                    i = last + 1
+                }
+                assertTrue("$word ($perEvent per event) typed", g.up(1, trace.xs.last(), trace.ys.last(), trace.ts.last() + 8))
+                return l.ended.single()
+            }
+
+            val one = glideWith(1)
+            val typed = decoder.decode(kb, one.xs, one.ys, one.size).first().word
+            assertEquals(word, typed)
+            for (perEvent in intArrayOf(2, 3, 5)) {
+                val batched = glideWith(perEvent)
+                assertTrue("$word: $perEvent per event", one.xs.contentEquals(batched.xs) && one.ys.contentEquals(batched.ys))
+                assertEquals(typed, decoder.decode(kb, batched.xs, batched.ys, batched.size).first().word)
+            }
+        }
+    }
+
     @Test fun aTapRightAfterAnotherLetterRaisesTheBar() {
         // A quick tap on t, then a key-wide flick 60 ms later: the roll of fast typing, not a glide.
         glide.down(1, cx('t'), cy('t'), 0L, letterKey = true)

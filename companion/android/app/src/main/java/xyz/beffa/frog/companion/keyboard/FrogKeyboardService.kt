@@ -39,6 +39,7 @@ import xyz.beffa.frog.companion.data.Direction
 import xyz.beffa.frog.companion.data.HistoryItem
 import xyz.beffa.frog.companion.keyboard.glide.GestureDecoder
 import xyz.beffa.frog.companion.keyboard.glide.GlideEditor
+import xyz.beffa.frog.companion.keyboard.glide.GlideLiveGuess
 import xyz.beffa.frog.companion.keyboard.glide.GlideRules
 import xyz.beffa.frog.companion.keyboard.glide.GlideSession
 import xyz.beffa.frog.companion.protocol.ClipKind
@@ -173,6 +174,7 @@ class FrogKeyboardService :
     private val glideSession = GlideSession()
     /** Best guesses while a glide is still in progress, shown live in the strip. */
     private var glideLive: List<String> = emptyList()
+    private val glideLiveGuess = GlideLiveGuess()
     private var glideContext: GestureDecoder.Context? = null
     /** Counts glides, so a next-word answer that arrives after its glide ended is dropped. */
     private var glideContextSeq = 0
@@ -2699,6 +2701,7 @@ class FrogKeyboardService :
         strip?.toolbarForced = false
         clipChip.onInput()
         glideLive = emptyList()
+        glideLiveGuess.reset()
         requestGlideContext()
     }
 
@@ -2707,8 +2710,8 @@ class FrogKeyboardService :
         val locale = primaryLanguage.locale
         engine.decodeLive(stroke, glideContext) { candidates ->
             if (keys?.glide?.isGliding != true) return@decodeLive
-            // One centred guess; a rare name half the path happens to fit keeps the last guess instead.
-            val guess = GlideRules.liveGuess(candidates) ?: return@decodeLive
+            // One centred guess; a rare word half the path happens to fit keeps the last guess instead.
+            val guess = glideLiveGuess.next(candidates) ?: return@decodeLive
             glideLive = listOf(GlideRules.applyShift(guess, stroke.shift, locale))
             refreshStrip()
         }

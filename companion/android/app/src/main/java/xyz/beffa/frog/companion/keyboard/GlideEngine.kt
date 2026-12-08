@@ -76,7 +76,8 @@ class GlideEngine {
                 Log.w(TAG, "no glide words for $languages on keys '$keyChars'; glide typing is off")
                 indexes = null
             } else {
-                val learnedIndex = if (learned.isEmpty()) null else GlideIndex.build(keyChars, listOf(LearnedLexicon(learned, minCount = LEARNED_MIN_COUNT)))
+                // The person's own words are common to them: the strip shows them while a glide is drawn.
+                val learnedIndex = if (learned.isEmpty()) null else GlideIndex.build(keyChars, listOf(LearnedLexicon(learned, minCount = LEARNED_MIN_COUNT)), commonFrom = Float.NEGATIVE_INFINITY)
                 val learnedWords = learned.filter { it.second >= LEARNED_MIN_COUNT }
                 indexes = Indexes(baseKey, base, learnedIndex?.takeIf { it.wordCount > 0 }, sources, languages, learnedWords)
             }
@@ -134,8 +135,9 @@ class GlideEngine {
                     workerDecoder = it
                     workerDecoderFor = current
                 }
-            // Enough candidates for GlideRules.liveGuess to pass over a rare name.
-            val result = decoder.decode(stroke.keyboard, stroke.xs, stroke.ys, stroke.size, context, max = LIVE_CANDIDATES)
+            // Enough candidates, looking far enough below the best, for GlideRules.liveGuess to pass over
+            // rare words half the path happens to fit.
+            val result = decoder.decode(stroke.keyboard, stroke.xs, stroke.ys, stroke.size, context, max = LIVE_CANDIDATES, margin = GlideRules.LIVE_DECODE_MARGIN)
             main.post { if (seq == liveSeq) onResult(result) }
         }, LIVE, SystemClock.uptimeMillis())
     }
@@ -154,7 +156,7 @@ class GlideEngine {
     private companion object {
         const val TAG = "FrogGlide"
         val LIVE = Any()
-        const val LIVE_CANDIDATES = 6
+        const val LIVE_CANDIDATES = 12
         /** Typed this often before a word the dictionary lacks glides too. */
         const val LEARNED_MIN_COUNT = 3
     }
