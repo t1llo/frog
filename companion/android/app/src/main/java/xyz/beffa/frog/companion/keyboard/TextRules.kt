@@ -93,8 +93,11 @@ object TextRules {
         return !c.isWhitespace() && c !in OPENERS
     }
 
-    /** What the three strip slots show: words, the slot drawn bold (or -1) and emoji for the right slot. */
-    data class StripSlots(val words: List<String>, val autoIndex: Int = -1, val emoji: List<String> = emptyList()) {
+    /**
+     * What the three strip slots show: words ("" leaves a slot empty), the slot drawn bold (or -1) and
+     * Gboard's one emoji, drawn in the centre slot, whose word is then "". Never more than three slots.
+     */
+    data class StripSlots(val words: List<String>, val autoIndex: Int = -1, val emoji: String? = null) {
         companion object {
             val EMPTY = StripSlots(emptyList())
         }
@@ -102,29 +105,41 @@ object TextRules {
 
     /**
      * The strip while a word is typed, like Gboard: the typed word on the left, the best candidate in the
-     * centre (bold when Space will commit it), then the next candidate, or up to two emoji, on the right.
+     * centre (bold when Space will commit it), then the next candidate. With an [emoji] for a word typed
+     * right and nothing to correct, Gboard 15's emoji moment: the emoji takes the centre and the right shows
+     * [besideEmoji] (the predictor's choice, [WordPredictor.Result.besideEmoji]) or else the best word that is
+     * not [typed] in another case ("world | 🌍 | worlds", "pizza | 🍕 | Pizza"). A pending [autoCorrection]
+     * never shows an emoji.
      */
-    fun arrangeStrip(typed: String, suggestions: List<String>, autoCorrection: String?, emoji: List<String>): StripSlots {
+    fun arrangeStrip(
+        typed: String,
+        suggestions: List<String>,
+        autoCorrection: String?,
+        emoji: String? = null,
+        besideEmoji: String? = null,
+    ): StripSlots {
         if (typed.isEmpty()) return StripSlots.EMPTY
+        if (emoji != null && autoCorrection == null) {
+            val right = besideEmoji?.takeIf { it != typed }
+                ?: suggestions.firstOrNull { !it.equals(typed, ignoreCase = true) }
+                ?: suggestions.firstOrNull { it != typed }
+            return StripSlots(listOf(typed, "", right.orEmpty()), emoji = emoji)
+        }
         val centre = autoCorrection ?: suggestions.firstOrNull { it != typed }
             ?: return StripSlots(listOf("", typed, ""))
-        val shownEmoji = emoji.take(MAX_STRIP_EMOJI)
-        val right = if (shownEmoji.isNotEmpty()) "" else suggestions.firstOrNull { it != centre && it != typed }.orEmpty()
-        return StripSlots(listOf(typed, centre, right), if (autoCorrection != null) 1 else -1, shownEmoji)
+        val right = suggestions.firstOrNull { it != centre && it != typed }.orEmpty()
+        return StripSlots(listOf(typed, centre, right), if (autoCorrection != null) 1 else -1)
     }
 
     /**
-     * Next-word predictions, best first, laid out best in the centre, second left, third right. With
-     * [emoji] for the word just committed ("hello " -> 👋 🤗), the emoji take the right slot, as in Gboard.
+     * Next-word predictions, best first, laid out best in the centre, second left, third right. Never an
+     * emoji: Gboard shows none after a committed word ("hello " -> my | I | how).
      */
-    fun arrangePredictions(predictions: List<String>, emoji: List<String> = emptyList()): StripSlots {
+    fun arrangePredictions(predictions: List<String>): StripSlots {
         if (predictions.isEmpty()) return StripSlots.EMPTY
-        val shownEmoji = emoji.take(MAX_STRIP_EMOJI)
-        val right = if (shownEmoji.isNotEmpty()) "" else predictions.getOrElse(2) { "" }
-        return StripSlots(listOf(predictions.getOrElse(1) { "" }, predictions[0], right), emoji = shownEmoji)
+        return StripSlots(listOf(predictions.getOrElse(1) { "" }, predictions[0], predictions.getOrElse(2) { "" }))
     }
 
-    private const val MAX_STRIP_EMOJI = 2
     /** Words of context read before the cursor: enough for 4-gram predictions. */
     private const val MAX_CONTEXT_WORDS = 3
     private const val SENTENCE_END = ".!?…"

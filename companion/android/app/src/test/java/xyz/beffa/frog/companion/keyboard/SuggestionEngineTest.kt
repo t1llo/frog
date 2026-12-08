@@ -138,7 +138,6 @@ class SuggestionEngineTest {
             return WordPredictor.Result(typed, listOf("the"), if (typed == "teh") "the" else null, false, emptyList())
         }
         override fun predict(context: TypingContext, limit: Int): List<String> = emptyList()
-        override fun emojiFor(word: String): List<String> = emptyList()
         override fun noteCommitted(word: String) {}
     }
 
@@ -208,17 +207,18 @@ class SuggestionEngineTest {
         finish(e)
     }
 
-    @Test fun nextWordAnswersCarryEmojiForTheWordJustCommitted() {
+    @Test fun emojiComeOnlyWithAWordTypedRightNeverWithPredictions() {
         val e = engine()
         ready(e)
-        val hello = e.await(query("", TypingContext("hello", firstOfSentence = 1)), timeoutMs = 5_000)!!
-        assertTrue(hello.emoji.isNotEmpty() && hello.emoji.size <= 2)
-        assertTrue(hello.predictions.isNotEmpty())
-        val the = e.await(query("", TypingContext("the")), timeoutMs = 5_000)!!
-        assertTrue(the.emoji.isEmpty())
-        // A phrase's emoji where its last word has none: "how are you " -> 👋 ☺️.
-        val howAreYou = e.await(query("", TypingContext("you", "are", third = "how", firstOfSentence = 3)), timeoutMs = 5_000)!!
-        assertEquals(listOf("👋", "☺️"), howAreYou.emoji)
+        // "hello " and "how are you ": next words only, as on Gboard (my | I | how).
+        for (context in listOf(TypingContext("hello", firstOfSentence = 1), TypingContext("you", "are", third = "how", firstOfSentence = 3))) {
+            val next = e.await(query("", context), timeoutMs = 5_000)!!
+            assertTrue(next.predictions.isNotEmpty())
+            assertTrue(next.result.emoji.isEmpty())
+        }
+        // "hello" being typed carries the dictionary's emoji; the typo "helo" none.
+        assertTrue(e.await(query("hello"), timeoutMs = 5_000)!!.result.emoji.isNotEmpty())
+        assertTrue(e.await(query("helo"), timeoutMs = 5_000)!!.result.emoji.isEmpty())
         finish(e)
     }
 

@@ -2,6 +2,7 @@ package xyz.beffa.frog.companion.keyboard
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Locale
@@ -61,33 +62,63 @@ class TextRulesTest {
         assertFalse(TextRules.inhibitsAutocorrect("("))
     }
 
-    @Test fun stripPutsTypedLeftBestCentreAndEmojiRight() {
-        // helo -> [helo | **hello** | 👋 🤗], as in Gboard.
-        val helo = TextRules.arrangeStrip("helo", listOf("hello", "help", "hell"), "hello", listOf("👋", "🤗", "😊"))
-        assertEquals(listOf("helo", "hello", ""), helo.words)
-        assertEquals(1, helo.autoIndex)
-        assertEquals(listOf("👋", "🤗"), helo.emoji)
-        // A valid word: no bold, the best other word in the centre, the next on the right.
-        val th = TextRules.arrangeStrip("th", listOf("the", "thanks", "that"), null, emptyList())
+    @Test fun stripPutsTypedLeftBestCentreAndNextRight() {
+        // helo -> [helo | **hello** | help], as on Gboard: a pending correction gets no emoji.
+        val helo = TextRules.arrangeStrip("helo", listOf("hello", "help", "hell"), "hello", "🤗")
+        assertEquals(TextRules.StripSlots(listOf("helo", "hello", "help"), 1), helo)
+        // A word still being typed: no bold, the best other word in the centre, the next on the right.
+        val th = TextRules.arrangeStrip("th", listOf("the", "thanks", "that"), null)
         assertEquals(TextRules.StripSlots(listOf("th", "the", "thanks")), th)
-        // A valid word with no correction stays left, plain, as Gboard draws it: [pizza | Pizza | 🍕]
-        // (captured on Gboard; Space commits "pizza", and nothing is bold).
-        val pizza = TextRules.arrangeStrip("pizza", listOf("Pizza", "pizzas"), null, listOf("🍕"))
-        assertEquals(TextRules.StripSlots(listOf("pizza", "Pizza", ""), -1, listOf("🍕")), pizza)
         // Nothing to offer: the typed word sits alone in the centre.
-        assertEquals(TextRules.StripSlots(listOf("", "xq", "")), TextRules.arrangeStrip("xq", emptyList(), null, emptyList()))
-        assertEquals(TextRules.StripSlots.EMPTY, TextRules.arrangeStrip("", listOf("a"), null, emptyList()))
+        assertEquals(TextRules.StripSlots(listOf("", "xq", "")), TextRules.arrangeStrip("xq", emptyList(), null))
+        assertEquals(TextRules.StripSlots.EMPTY, TextRules.arrangeStrip("", listOf("a"), null, "🍕"))
     }
 
-    @Test fun predictionsPutTheBestInTheCentre() {
+    @Test fun aWordTypedRightGetsItsEmojiInTheCentre() {
+        // Gboard 15: [pizza | 🍕 | Pizza], plain, when the predictor says the capital leads clearly.
+        val pizza = TextRules.arrangeStrip("pizza", listOf("Pizza", "pizzas"), null, "🍕", besideEmoji = "Pizza")
+        assertEquals(TextRules.StripSlots(listOf("pizza", "", "Pizza"), -1, "🍕"), pizza)
+        // Otherwise the typed word in another case is skipped: [cat | 😺 | catch], [world | 🌍 | worlds].
+        assertEquals(listOf("cat", "", "catch"), TextRules.arrangeStrip("cat", listOf("Cat", "catch"), null, "😺").words)
+        // The typed word is never offered again on the right.
+        assertEquals(listOf("world", "", "worlds"), TextRules.arrangeStrip("world", listOf("world", "worlds"), null, "🌍").words)
+        assertEquals(listOf("world", "", "worlds"), TextRules.arrangeStrip("world", listOf("worlds"), null, "🌍", "world").words)
+        // The capital alone is still better than an empty slot.
+        assertEquals(listOf("cat", "", "Cat"), TextRules.arrangeStrip("cat", listOf("Cat"), null, "😺").words)
+        // With no other word the right slot stays empty beside the emoji.
+        assertEquals(TextRules.StripSlots(listOf("cat", "", ""), -1, "😺"), TextRules.arrangeStrip("cat", emptyList(), null, "😺"))
+    }
+
+    @Test fun predictionsPutTheBestInTheCentreAndNeverAnEmoji() {
         assertEquals(listOf("things", "you", "the"), TextRules.arrangePredictions(listOf("you", "things", "the")).words)
         assertEquals(listOf("", "you", ""), TextRules.arrangePredictions(listOf("you")).words)
         assertEquals(TextRules.StripSlots.EMPTY, TextRules.arrangePredictions(emptyList()))
-        // Emoji for the word just committed take the right slot, as on Gboard ("hello " -> how, I, 👋).
-        assertEquals(
-            TextRules.StripSlots(listOf("I", "how", ""), emoji = listOf("👋", "🤗")),
-            TextRules.arrangePredictions(listOf("how", "I", "are"), listOf("👋", "🤗", "🙋")),
-        )
+        // "hello " -> my | I | how: the centre is always a word, so a tap there types one.
+        val hello = TextRules.arrangePredictions(listOf("I", "my", "how", "are"))
+        assertEquals(TextRules.StripSlots(listOf("my", "I", "how")), hello)
+        assertNull(hello.emoji)
+    }
+
+    @Test fun noStripEverHasMoreThanThreeSlots() {
+        val words = listOf(emptyList(), listOf("hello"), listOf("Hello", "help"), listOf("Hello", "help", "hell", "held", "he'll"))
+        val strips = ArrayList<TextRules.StripSlots>()
+        for (suggestions in words) for (auto in listOf(null, "hello")) for (emoji in listOf(null, "🤗")) {
+            for (typed in listOf("", "hello", "helo")) {
+                strips.add(TextRules.arrangeStrip(typed, suggestions, auto, emoji))
+                strips.add(TextRules.arrangeStrip(typed, suggestions, auto, emoji, "Hello"))
+            }
+        }
+        for (predictions in words) strips.add(TextRules.arrangePredictions(predictions))
+        for (slots in strips) {
+            assertTrue("$slots", slots.words.size == 3 || slots == TextRules.StripSlots.EMPTY)
+            // The emoji fills the centre slot, never a fourth one, and never beside a bold correction.
+            if (slots.emoji != null) {
+                assertEquals("$slots", "", slots.words[1])
+                assertEquals("$slots", -1, slots.autoIndex)
+            }
+            val filled = slots.words.count { it.isNotEmpty() } + (if (slots.emoji != null) 1 else 0)
+            assertTrue("$slots", filled <= 3)
+        }
     }
 
     @Test fun sentenceStartWithNothingTypedShowsTheToolbar() {

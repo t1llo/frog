@@ -70,8 +70,17 @@ class WordPredictor(
         val autoCorrection: String?,
         /** [typed] is a word as written (dictionary or the person's own). */
         val typedIsValid: Boolean,
-        /** Emoji for the word (the correction when there is one), best first. */
+        /**
+         * The dictionary's emoji for [typed] when it is a word typed right with nothing to correct (Gboard's
+         * emoji moment: "pizza", never the typo "helo"), best first; [StripEmoji] picks the one shown.
+         */
         val emoji: List<String>,
+        /**
+         * The word Gboard's emoji moment shows right of the emoji, when [emoji] is not empty: the best word
+         * that is not [typed] in another case ("world | 🌍 | worlds", "cat | 😺 | catch"), unless [typed]
+         * capitalised clearly leads it ("pizza | 🍕 | Pizza").
+         */
+        val besideEmoji: String? = null,
     ) {
         companion object {
             val EMPTY = Result("", emptyList(), null, false, emptyList())
@@ -157,7 +166,7 @@ class WordPredictor(
         }
 
         val ranked = candidates.values.filter { !it.hidden }.sortedByDescending { it.score }
-        val auto = if (allowAutoCorrect && !folded) autoCorrection(typed, key, valid, ranked) else null
+        val auto = if (allowAutoCorrect && !folded) autoCorrection(typed, key, valid, ranked, context) else null
         val shown = ArrayList<Pair<String, Float>>(ranked.size + 1)
         for (c in ranked) {
             // A word typed right is mostly being completed: other words it might be a slip for come later.
@@ -167,9 +176,11 @@ class WordPredictor(
         shown.sortByDescending { it.second }
         // Like Gboard, a valid lower-case word also offers its capitalised form ("pizza" -> "Pizza"), unless
         // it is a word the strip never offers.
+        var capital: String? = null
         if (valid.asTyped && typed.length > 1 && typed[0].isLowerCase() && candidates[key]?.hidden != true && !isRare(key)) {
             val typedScore = candidates[key]?.score ?: 0f
-            shown.add(typed.replaceFirstChar { it.titlecase(locale) } to typedScore - CAPITAL_VARIANT)
+            capital = typed.replaceFirstChar { it.titlecase(locale) }
+            shown.add(capital to typedScore - CAPITAL_VARIANT)
             shown.sortByDescending { it.second }
         }
         val suggestions = ArrayList<String>(MAX_SUGGESTIONS)
@@ -183,10 +194,27 @@ class WordPredictor(
             val first = suggestions.indexOfFirst { !isAllCaps(it) }
             if (first > 0) suggestions.add(0, suggestions.removeAt(first))
         }
-        // Like Gboard, emoji for the word Space commits: the correction ("helo" -> hello's 👋 🤗), or the
-        // word typed right ("pizza"); none for a word that is neither ("th").
-        val emoji = if (auto != null || valid.asTyped) emojiFor(auto ?: typed) else emptyList()
-        return Result(typed, suggestions, auto, valid.asTyped, emoji)
+        // Like Gboard 15, emoji only for a word typed right that Space keeps ("pizza"): none for a typo or
+        // a pending correction ("helo"), nor for a word that is neither ("th").
+        val emoji = if (valid.asTyped && auto == null) emojiFor(typed) else emptyList()
+        val beside = if (emoji.isEmpty()) null else besideEmoji(typed, suggestions, shown, capital)
+        return Result(typed, suggestions, auto, valid.asTyped, emoji, beside)
+    }
+
+    /**
+     * [Result.besideEmoji]: the best of [suggestions] that is not [typed] in another case, unless the
+     * [capital] variant leads it by [CAPITAL_LEAD] in [shown]'s scores.
+     */
+    private fun besideEmoji(typed: String, suggestions: List<String>, shown: List<Pair<String, Float>>, capital: String?): String? {
+        val other = suggestions.firstOrNull { !it.equals(typed, ignoreCase = true) }
+        if (capital == null || capital !in suggestions) return other ?: suggestions.firstOrNull()
+        if (other == null) return capital
+        return if (scoreOf(shown, capital) - scoreOf(shown, other) >= CAPITAL_LEAD) capital else other
+    }
+
+    private fun scoreOf(shown: List<Pair<String, Float>>, word: String): Float {
+        for ((w, score) in shown) if (w == word) return score
+        return Float.NEGATIVE_INFINITY
     }
 
     /** "NASA", "TV's", "PCs": an entry written in capitals, which only typed capitals ask for. */
@@ -254,7 +282,7 @@ class WordPredictor(
             (typed.length > 1 && typed.all { !it.isLetter() || it.isUpperCase() }) ||
             typed == display.replaceFirstChar { it.titlecase(locale) }
 
-    private fun autoCorrection(typed: String, key: String, valid: Validity, ranked: List<Candidate>): String? {
+    private fun autoCorrection(typed: String, key: String, valid: Validity, ranked: List<Candidate>, context: TypingContext): String? {
         if (typed.any { it.isDigit() } || typed.count { it.isUpperCase() } >= 2) return null
         // Forced corrections ("im" -> "I'm"), unless the person keeps the word, the context expects it
         // ("feel ill") or it is a word of a language they are typing in more ("i" in Italian).
@@ -269,7 +297,7 @@ class WordPredictor(
             }
             return TextRules.matchCase(target, typed, locale)
         }
-        if (valid.asTyped) return null
+        if (valid.asTyped) return contractionInContext(typed, key, context)
         // Typed with at most one capital (checked above), so a word in capitals is never the correction: when
         // one is the best ("usa" -> "USA"), the word stays as typed rather than going to the next ("us").
         valid.caseCorrection?.let { return if (isAllCaps(it)) null else TextRules.matchCase(it, typed, locale) }
@@ -287,6 +315,24 @@ class WordPredictor(
         }
         val word = best?.display?.takeUnless(::isAllCaps) ?: return null
         return TextRules.matchCase(word, typed, locale).takeIf { it != typed }
+    }
+
+    /**
+     * A valid word the words before it make a contraction, as Gboard: "I think its fine" -> "it's", but
+     * "its" at a field start or in "wagged its tail" stays. Unless the person keeps the word as typed right
+     * after that word (an undone correction counts twice); writing the possessive elsewhere does not count.
+     */
+    private fun contractionInContext(typed: String, key: String, context: TypingContext): String? {
+        val (target, after) = CONTRACTIONS_IN_CONTEXT[key] ?: return null
+        val previous = context.previous ?: return null
+        val trigger = UserHistory.keyOf(previous)
+        if (trigger !in after.words || lexicons.none { it.language == "en" }) return null
+        // "the company said its", "make sure its battery": a possessive unless a person thinks or says it.
+        val subject = context.beforePrevious?.let(UserHistory::keyOf)
+        if (trigger in after.needSubject && subject !in SUBJECT_PRONOUNS) return null
+        if (subject != null && subject in after.notAfter) return null
+        if (history.pairCount(previous, typed) >= UserHistory.EXPLICIT) return null
+        return TextRules.matchCase(target, typed, locale)
     }
 
     private fun followsContext(lx: Int, key: String): Boolean {
@@ -746,38 +792,17 @@ class WordPredictor(
 
     private fun predictable(lex: Lexicon, w: Int): Boolean = !lex.isOffensive(w) && !lex.isName(w)
 
-    override fun emojiFor(word: String): List<String> = emojiFor(word, strict = false)
-
     /**
      * Emoji for [word] ("pizza" -> 🍕), from the first language that has some; [strict] keeps only those
      * named by the word itself ("world" -> 🌎 🌍, "hello" none), see [Lexicon.emojiFor].
      */
-    fun emojiFor(word: String, strict: Boolean): List<String> {
+    fun emojiFor(word: String, strict: Boolean = false): List<String> {
         val key = UserHistory.keyOf(word)
         for (lex in lexicons) {
             val list = lex.emojiFor(key, strict)
             if (list.isNotEmpty()) return list
         }
         return emptyList()
-    }
-
-    /**
-     * Emoji to offer with the predictions after [context]: those of a phrase its last words make, longest
-     * first ("how are you" -> 👋 ☺️), else those of the last word ("hello" -> 👋 🤗). A phrase never reaches
-     * back into the sentence before.
-     */
-    override fun emojiAfter(context: TypingContext): List<String> {
-        val last = context.previous ?: return emptyList()
-        val words = if (context.firstOfSentence in 1..2) context.firstOfSentence else 3
-        val second = context.beforePrevious
-        val third = context.third
-        if (words >= 3 && second != null && third != null) {
-            emojiFor("$third $second $last").let { if (it.isNotEmpty()) return it }
-        }
-        if (words >= 2 && second != null) {
-            emojiFor("$second $last").let { if (it.isNotEmpty()) return it }
-        }
-        return emojiFor(last)
     }
 
     // endregion
@@ -872,6 +897,14 @@ class WordPredictor(
         /** How far a valid word's capitalised variant ranks below it ("pizza" -> "Pizza" in the centre). */
         private const val CAPITAL_VARIANT = 0.7f
 
+        /**
+         * How far the capitalised variant must lead the best other word to stand right of the emoji
+         * ([besideEmoji]). Measured on Gboard's captured moments: "Pizza" leads "pizzas" by 1.7 and Gboard
+         * shows it; "World" leads "world's" by 1.2 and "Cat" leads "catch" by 0.1, and Gboard shows the
+         * other word ("worlds", "catch").
+         */
+        private const val CAPITAL_LEAD = 1.4f
+
         /** How far other words rank down when the typed word is valid and they don't continue it. */
         private const val VALID_TYPED_CORRECTION = 2.5f
 
@@ -880,6 +913,31 @@ class WordPredictor(
          * "hel" never becomes "he'll".
          */
         private const val SHORT_NO_APOSTROPHE = 3
+
+        /**
+         * English words that, right after one of the listed words, are almost always a contraction typed
+         * without its apostrophe ("I think its fine", "I'm sure its late"): [contractionInContext].
+         */
+        private val CONTRACTIONS_IN_CONTEXT = mapOf(
+            "its" to (
+                "it's" to ContractionContext(
+                    words = setOf("think", "guess", "hope", "believe", "suppose", "bet", "sure", "know", "said"),
+                    // "I know its", "she said its", but "I know its name" is rare, "the company said its" is not.
+                    needSubject = setOf("know", "said"),
+                    // "make sure its battery": what follows is the object, so "its" stays.
+                    notAfter = setOf("make", "makes", "making", "made"),
+                )
+            ),
+        )
+
+        /**
+         * After which [words] a contraction is typed without its apostrophe; [needSubject] of them only with
+         * a personal pronoun right before ("I know its"), and none of them right after [notAfter].
+         */
+        private class ContractionContext(val words: Set<String>, val needSubject: Set<String>, val notAfter: Set<String>)
+
+        private val SUBJECT_PRONOUNS = setOf("i", "you", "he", "she", "we", "they")
+
         /**
          * Unigram cost (-ln P) above which an entry is rare: a capitalised one ("Kim" 13.3, "Fifi", "Huck")
          * stays out of a lower-case word's strip, and a rare word typed ("hel" 14.5) is not offered

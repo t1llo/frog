@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import xyz.beffa.frog.companion.keyboard.ShiftState
+import xyz.beffa.frog.companion.keyboard.TextRules
 import java.util.Locale
 
 class GlideSessionTest {
@@ -51,57 +52,57 @@ class GlideSessionTest {
         val live = GlideRules.liveSlots("hello")
         assertEquals(listOf("", "hello", ""), live.words)
         assertEquals(-1, live.autoIndex)
-        assertTrue(live.emoji.isEmpty())
+        assertNull(live.emoji)
     }
 
     @Test fun afterTheLiftTheWordSitsBetweenItsAlternatives() {
-        val slots = GlideRules.afterGlideSlots("hello", listOf("hello", "hell", "help", "held"), emptyList())
+        val slots = GlideRules.afterGlideSlots("hello", listOf("hello", "hell", "help", "held"), null)
         assertEquals(listOf("hell", "hello", "help"), slots.words)
         assertEquals(-1, slots.autoIndex)
-        assertTrue(slots.emoji.isEmpty())
+        assertNull(slots.emoji)
         // The word picked from the strip may sit anywhere in the list; it is never offered twice.
-        assertEquals(listOf("hello", "hell", "held"), GlideRules.afterGlideSlots("hell", listOf("hello", "hell", "held"), emptyList()).words)
-        assertEquals(listOf("", "hi", ""), GlideRules.afterGlideSlots("hi", listOf("hi"), emptyList()).words)
+        assertEquals(listOf("hello", "hell", "held"), GlideRules.afterGlideSlots("hell", listOf("hello", "hell", "held"), null).words)
+        assertEquals(listOf("", "hi", ""), GlideRules.afterGlideSlots("hi", listOf("hi"), null).words)
     }
 
-    @Test fun afterTheLiftEmojiTakeTheRightAndTheWordMakesRoom() {
-        // Gboard after glided "world": "would | works | 🌎 🌍".
-        val slots = GlideRules.afterGlideSlots("world", listOf("world", "would", "works", "words"), listOf("🌎", "🌍", "🌏"))
-        assertEquals(listOf("would", "works", ""), slots.words)
-        assertEquals(listOf("🌎", "🌍"), slots.emoji)
-        assertEquals(-1, slots.autoIndex)
-        // With one alternative the word takes the second word slot: never a blank between words and emoji.
-        val one = GlideRules.afterGlideSlots("world", listOf("world", "would"), listOf("🌎", "🌍"))
-        assertEquals(listOf("would", "world", ""), one.words)
-        assertEquals(listOf("🌎", "🌍"), one.emoji)
-        // With only the word itself it shows alone and centred, as while gliding: no blank word slot.
-        val alone = GlideRules.afterGlideSlots("pizza", listOf("pizza"), listOf("🍕"))
-        assertEquals(listOf("", "pizza", ""), alone.words)
-        assertTrue(alone.emoji.isEmpty())
+    @Test fun afterTheLiftTheEmojiSitsBetweenTheAlternatives() {
+        // Gboard 15 after a glided "hello": "helo | 🤗 | help"; after "world": "would | 🌍 | wield".
+        val hello = GlideRules.afterGlideSlots("hello", listOf("hello", "helo", "help", "hell"), "🤗")
+        assertEquals(TextRules.StripSlots(listOf("helo", "", "help"), -1, "🤗"), hello)
+        val world = GlideRules.afterGlideSlots("world", listOf("world", "would", "wield"), "🌍")
+        assertEquals(TextRules.StripSlots(listOf("would", "", "wield"), -1, "🌍"), world)
+        // With fewer alternatives the emoji keeps the centre (Gboard shows a lone globe after "world").
+        assertEquals(listOf("would", "", ""), GlideRules.afterGlideSlots("world", listOf("world", "would"), "🌍").words)
+        val alone = GlideRules.afterGlideSlots("pizza", listOf("pizza"), "🍕")
+        assertEquals(TextRules.StripSlots(listOf("", "", ""), -1, "🍕"), alone)
     }
 
-    @Test fun noWordSlotIsEverBlankBesideAFilledOne() {
+    @Test fun neverMoreThanThreeSlotsNorTheWordBesideItsEmoji() {
         val pool = listOf("would", "works", "words")
-        for (n in 0..pool.size) for (e in 0..3) {
+        for (n in 0..pool.size) for (emoji in listOf(null, "🌍")) {
             val alternatives = listOf("world") + pool.take(n)
-            val emoji = listOf("🌎", "🌍", "🌏").take(e)
             val slots = GlideRules.afterGlideSlots("world", alternatives, emoji)
-            val label = "$n alternatives, $e emoji -> ${slots.words} ${slots.emoji}"
+            val label = "$n alternatives, $emoji -> ${slots.words} ${slots.emoji}"
             assertEquals(label, 3, slots.words.size)
-            val alone = slots.words == listOf("", "world", "") && slots.emoji.isEmpty()
-            val wordSlots = if (slots.emoji.isEmpty()) slots.words else slots.words.take(2)
-            assertTrue(label, alone || wordSlots.none { it.isEmpty() })
-            if (slots.emoji.isNotEmpty()) assertEquals(label, "", slots.words[2])
-            assertTrue(label, slots.words.count { it == "world" } <= 1)
-            // Whatever can fill the strip does: two alternatives always show, one shows beside emoji.
+            assertEquals(label, -1, slots.autoIndex)
+            if (emoji != null) {
+                // The emoji is the centre: the word is never shown beside it.
+                assertEquals(label, emoji, slots.emoji)
+                assertEquals(label, "", slots.words[1])
+                assertTrue(label, "world" !in slots.words)
+            } else {
+                assertTrue(label, slots.words.count { it == "world" } == 1)
+                // A word slot is never blank beside a filled one: two alternatives or the word alone.
+                assertTrue(label, slots.words == listOf("", "world", "") || slots.words.none { it.isEmpty() })
+            }
+            // Whatever can fill the strip does: two alternatives always show.
             if (n >= 2) assertTrue(label, slots.words.containsAll(pool.take(2)))
-            if (n == 1 && e > 0) assertEquals(label, listOf("would", "world", ""), slots.words)
         }
     }
 
     @Test fun withTwoAlternativesNoWordSlotIsEverBlank() {
         // Whatever the decoder lists (the word in any case, acronyms, repeats), two usable alternatives
-        // fill every word slot, with emoji or without.
+        // fill both side slots, with the emoji or the word between them.
         val lists = listOf(
             listOf("hello", "help", "hey"),
             listOf("help", "hello", "HELO", "hey"),
@@ -111,10 +112,9 @@ class GlideSessionTest {
         )
         for (alternatives in lists) {
             val word = alternatives.first { it.equals("hello", true) || it.equals("world", true) }
-            for (emoji in listOf(emptyList(), listOf("🌎"), listOf("🌎", "🌍", "🌏"))) {
+            for (emoji in listOf(null, "🌍")) {
                 val slots = GlideRules.afterGlideSlots(word, alternatives, emoji)
-                val wordSlots = if (slots.emoji.isEmpty()) slots.words else slots.words.take(2)
-                assertTrue("$alternatives $emoji -> ${slots.words}", wordSlots.none { it.isEmpty() })
+                assertTrue("$alternatives $emoji -> ${slots.words}", slots.words[0].isNotEmpty() && slots.words[2].isNotEmpty())
                 assertTrue(slots.words.count { it.equals(word, ignoreCase = true) } <= 1)
             }
         }
@@ -135,12 +135,12 @@ class GlideSessionTest {
     }
 
     @Test fun acronymsAndCaseTwinsAreNotOfferedForAWordInSmallLetters() {
-        val slots = GlideRules.afterGlideSlots("hello", listOf("hello", "HELO", "Hello", "hell", "HTTP", "help"), emptyList())
+        val slots = GlideRules.afterGlideSlots("hello", listOf("hello", "HELO", "Hello", "hell", "HTTP", "help"), null)
         assertEquals(listOf("hell", "hello", "help"), slots.words)
         // With caps lock everything is in capitals and stays.
-        assertEquals(listOf("HELL", "HELLO", "HELP"), GlideRules.afterGlideSlots("HELLO", listOf("HELLO", "HELL", "HELP"), emptyList()).words)
+        assertEquals(listOf("HELL", "HELLO", "HELP"), GlideRules.afterGlideSlots("HELLO", listOf("HELLO", "HELL", "HELP"), null).words)
         // A name stays: it is not an acronym.
-        assertEquals(listOf("Paris", "parts", "pairs"), GlideRules.afterGlideSlots("parts", listOf("parts", "Paris", "pairs"), emptyList()).words)
+        assertEquals(listOf("Paris", "parts", "pairs"), GlideRules.afterGlideSlots("parts", listOf("parts", "Paris", "pairs"), null).words)
     }
 
     @Test fun likelierNextWordsGetALargerBonus() {

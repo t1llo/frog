@@ -23,7 +23,7 @@ import kotlin.math.round
  *   Gboard's 7-slot pitch, and a 34 dp round tonal button where Gboard has its mic. In Frog it is the
  *   Mac button, green while a Mac is connected; it stays in place while typing.
  * - Suggestions: Gboard's 3 slots (48.3dp..width-52.5dp, the centre one 36% wide; the typed word left,
- *   the best word centre, bold when Space commits it, up to two emoji right) with 1dp dividers between
+ *   the best word centre, bold when Space commits it, or Gboard's one emoji) with 1dp dividers between
  *   filled slots; long-press a word to offer "Remove suggestion".
  * - Chip: a centred recent clip (lined clipboard, link or green Mac glyph), or Undo after a paste or a
  *   bulk delete; a tap anywhere on it pastes or undoes.
@@ -40,7 +40,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
 
     interface Listener {
         fun onPick(index: Int, word: String)
-        /** An emoji suggested for the word being typed (the right slot) was tapped. */
+        /** The emoji suggested for the word just typed or glided (the centre slot) was tapped. */
         fun onPickEmojiSuggestion(emoji: String)
         /** The person long-pressed [word] and confirmed "Remove suggestion". */
         fun onRemoveSuggestion(word: String)
@@ -92,7 +92,10 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     var autoIndex = -1
         set(value) { if (field != value) { field = value; invalidate() } }
 
-    /** Up to two emoji shown instead of the right slot's word (the service leaves out ones it cannot draw). */
+    /**
+     * Gboard's one emoji for the word ("pizza" -> 🍕), drawn in the centre slot, whose word is then "";
+     * empty for none. The service only passes an emoji the phone can draw, and never more than one.
+     */
     var emojiSuggestions: List<String> = emptyList()
         set(value) {
             if (field != value) {
@@ -209,7 +212,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     private var pressedIndex = -1
     private var hitIndex = -1
 
-    private enum class Area { BACK, MENU, MAC, TOOL, S0, S1, S2, CHIP, GEAR, CLIP_TOGGLE, CLIP_EDIT, CLIP_PIN, CLIP_DELETE, E0, E1, REMOVE, DIGIT, MAC_TOGGLE }
+    private enum class Area { BACK, MENU, MAC, TOOL, S0, S1, S2, CHIP, GEAR, CLIP_TOGGLE, CLIP_EDIT, CLIP_PIN, CLIP_DELETE, E0, REMOVE, DIGIT, MAC_TOGGLE }
 
     // Suggestion drawing state, reused so onDraw allocates nothing.
     private val boldFace: Typeface = Typeface.create(theme.keyFace, 700, false)
@@ -377,10 +380,8 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
             x < slotEdge(2) -> 1
             else -> 2
         }
-        if (idx == 2 && emojiSuggestions.isNotEmpty()) {
-            val mid = (slotEdge(2) + slotEdge(3)) / 2f
-            return if (emojiSuggestions.size > 1 && x >= mid) Area.E1 else Area.E0
-        }
+        // The emoji takes the whole centre slot.
+        if (idx == 1 && emojiSuggestions.isNotEmpty()) return Area.E0
         if (suggestions.getOrNull(idx).isNullOrEmpty()) return null
         return when (idx) {
             0 -> Area.S0
@@ -484,7 +485,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
                             val i = area.ordinal - Area.S0.ordinal
                             suggestions.getOrNull(i)?.takeIf { it.isNotEmpty() }?.let { listener.onPick(i, it) }
                         }
-                        Area.E0, Area.E1 -> emojiSuggestions.getOrNull(area.ordinal - Area.E0.ordinal)?.let(listener::onPickEmojiSuggestion)
+                        Area.E0 -> emojiSuggestions.firstOrNull()?.let(listener::onPickEmojiSuggestion)
                         Area.REMOVE -> offered?.let {
                             removing = null
                             listener.onRemoveSuggestion(it)
@@ -727,18 +728,21 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         val showEmoji = emojiSuggestions.isNotEmpty()
         textPaint.textSize = StripGeometry.suggestionTextSize(theme.density, s)
         textPaint.color = theme.ink
+        var previousFilled = false
         for (i in 0 until 3) {
             val left = slotEdge(i)
             val right = slotEdge(i + 1)
             val word = suggestions.getOrNull(i).orEmpty()
-            val filled = word.isNotEmpty() || (i == 2 && showEmoji)
+            val emojiHere = i == 1 && showEmoji
+            val filled = word.isNotEmpty() || emojiHere
             // Gboard draws a 1dp divider between every two slots that both hold something.
-            if (i > 0 && filled && suggestions.getOrNull(i - 1)?.isNotEmpty() == true) {
+            if (i > 0 && filled && previousFilled) {
                 paint.color = theme.separator
                 canvas.drawRect(round(left - sepW / 2f), round(cy - sepHalfH), round(left + sepW / 2f), round(cy + sepHalfH), paint)
             }
-            if (i == 2 && showEmoji) {
-                drawEmojiSuggestions(canvas, left, right, cy, sepW, sepHalfH)
+            previousFilled = filled
+            if (emojiHere) {
+                drawEmojiSuggestion(canvas, left, right, cy)
                 continue
             }
             if (word.isEmpty()) continue
@@ -755,25 +759,18 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         textPaint.typeface = theme.keyFace
     }
 
-    /** One or two emoji in the right slot, each in half of it with a divider between, like Gboard. */
-    private fun drawEmojiSuggestions(canvas: Canvas, left: Float, right: Float, cy: Float, sepW: Float, sepHalfH: Float) {
-        val count = emojiSuggestions.size
-        val w = (right - left) / count
+    /** Gboard's one emoji, centred in the centre slot ([left]..[right]). */
+    private fun drawEmojiSuggestion(canvas: Canvas, left: Float, right: Float, cy: Float) {
+        val emoji = emojiSuggestions[0]
+        if (pressedArea == Area.E0) drawPressed(canvas, left, right)
         textPaint.typeface = theme.keyFace
         // Gboard's emoji suggestions are 48 px glyphs at 3x, sized on their own, not with the words.
+        val wordSize = textPaint.textSize
         textPaint.textSize = StripGeometry.emojiTextSize(theme.density, s)
         textPaint.getFontMetrics(fontMetrics)
         val baseline = cy - (fontMetrics.ascent + fontMetrics.descent) / 2f
-        for (k in 0 until count) {
-            val l = left + k * w
-            if (k > 0) {
-                paint.color = theme.separator
-                canvas.drawRect(round(l - sepW / 2f), round(cy - sepHalfH), round(l + sepW / 2f), round(cy + sepHalfH), paint)
-            }
-            if (pressedArea == Area.entries[Area.E0.ordinal + k]) drawPressed(canvas, l, l + w)
-            val emoji = emojiSuggestions[k]
-            canvas.drawText(emoji, l + (w - textPaint.measureText(emoji)) / 2f, baseline, textPaint)
-        }
+        canvas.drawText(emoji, (left + right - textPaint.measureText(emoji)) / 2f, baseline, textPaint)
+        textPaint.textSize = wordSize
     }
 
     private fun drawPressed(canvas: Canvas, left: Float, right: Float) {
