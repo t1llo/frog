@@ -12,7 +12,8 @@ from 38 to 37. Size, weight and baseline are unchanged. Every section label (the
 one, emoji and emoticons) uses the same paint.
 
 The labels and the corner marks now use Material's outline tone on Dynamic Color (system_neutral2_500
-light, _400 dark). Gboard draws both in #75777F / #8F9099; Frog's labels were #76777E / #93949C.
+light, _400 dark). Gboard draws both in #75777F / #8F9099; Frog's labels were #76777E / #93949C. The
+captures only cover Dynamic Color, so the other theme styles keep their old, lighter mark blend.
 
 ## 2. Row positions: no change needed
 
@@ -24,6 +25,11 @@ face with hearts, melting face, and the tongue faces of row 4 (1775 vs 1778, sam
 cell, every other emoji has the same bbox. Matching those few would mean shipping Gboard's emoji font
 version, so I skipped them. `EmojiPanelLayoutTest.rowsKeepGboardsWholePixelPitch` pins the row tops.
 
+Accepted residual for check 10: those few glyphs (row 4 columns 5-8 and a few cells of rows 1-3) stay
+3 px off. A per-codepoint offset table was considered and rejected: the offsets depend on the
+device's system emoji font version, so a table tuned to one capture device would misplace the same
+glyphs on every other font version.
+
 ## 3. Scroll thumb
 
 Gboard's thumb is on screen in every emoji capture, taken 1.2 s after opening (x 1077, y 1276-1301).
@@ -33,7 +39,10 @@ shows on opening and fades like a platform scroll bar. Frog's had fading turned 
 Fading is back on. The grid's ScrollView (`GridScroll`) does three things:
 - It holds the thumb for `OPEN_THUMB_MS` (1.7 s) after `open()`, so it is still there at Gboard's
   1.2 s capture and gone by 2 s.
-- It ignores the wake-ups from tab jumps and the opening scroll (`quiet`).
+- It ignores the wake-ups from tab jumps and the opening scroll (`EmojiPanelLayout.ThumbGate`). A
+  jump wakes it twice: `scrollTo` at once, and the zero-velocity fling (which stops a running one) on
+  the next frame, when `ScrollView.computeScroll` finds the scroller running. The gate stays quiet
+  until the first `computeScroll` after the jump has run, or until a finger goes down.
 - A finger scroll gets the platform's own delay and fade.
 
 The skin-tone popup never wakes it.
