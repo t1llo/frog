@@ -28,18 +28,22 @@ class TextRulesTest {
         assertFalse(TextRules.doubleSpaceMakesPeriod("hello"))
     }
 
-    @Test fun typingContextReadsTheTwoWordsBefore() {
-        assertEquals(TypingContext("are", "how"), TextRules.typingContext("how are "))
-        assertEquals(TypingContext("are", "How"), TextRules.typingContext("Hi! How are "))
-        assertEquals(TypingContext("don't", "I"), TextRules.typingContext("I don't "))
+    @Test fun typingContextReadsTheWordsBefore() {
+        assertEquals(TypingContext("are", "how", firstOfSentence = 2), TextRules.typingContext("how are "))
+        assertEquals(TypingContext("are", "How", firstOfSentence = 2), TextRules.typingContext("Hi! How are "))
+        assertEquals(TypingContext("don't", "I", firstOfSentence = 2), TextRules.typingContext("I don't "))
         assertEquals(TypingContext("you", null), TextRules.typingContext("Thank (you "))
+        // Up to three words, for 4-gram predictions; firstOfSentence says which one starts the sentence.
+        assertEquals(TypingContext("that", "think", third = "I", firstOfSentence = 3), TextRules.typingContext("I think that "))
+        assertEquals(TypingContext("you", "are", third = "what", firstOfSentence = 0), TextRules.typingContext("so what are you "))
+        assertEquals(TypingContext("you", "are", third = "what", firstOfSentence = 0), TextRules.typingContext("Ok. so what are you "))
         // Sentence starts: field start, new line, end punctuation.
         assertEquals(TypingContext.START, TextRules.typingContext(""))
         assertEquals(TypingContext.START, TextRules.typingContext("   "))
         assertEquals(TypingContext.START, TextRules.typingContext("Done.\n"))
         assertEquals(TypingContext.START, TextRules.typingContext("Really? "))
         // A new line ends the context, as does a comma; numbers and glued tokens are not words.
-        assertEquals(TypingContext("hi", null), TextRules.typingContext("bye\nhi "))
+        assertEquals(TypingContext("hi", null, firstOfSentence = 1), TextRules.typingContext("bye\nhi "))
         assertEquals(TypingContext.NONE, TextRules.typingContext("well, "))
         assertEquals(TypingContext.NONE, TextRules.typingContext("at 5 "))
         assertEquals(TypingContext.NONE, TextRules.typingContext("me@mail "))
@@ -79,6 +83,21 @@ class TextRulesTest {
         assertEquals(listOf("things", "you", "the"), TextRules.arrangePredictions(listOf("you", "things", "the")).words)
         assertEquals(listOf("", "you", ""), TextRules.arrangePredictions(listOf("you")).words)
         assertEquals(TextRules.StripSlots.EMPTY, TextRules.arrangePredictions(emptyList()))
+        // Emoji for the word just committed take the right slot, as on Gboard ("hello " -> how, I, 👋).
+        assertEquals(
+            TextRules.StripSlots(listOf("I", "how", ""), emoji = listOf("👋", "🤗")),
+            TextRules.arrangePredictions(listOf("how", "I", "are"), listOf("👋", "🤗", "🙋")),
+        )
+    }
+
+    @Test fun sentenceStartWithNothingTypedShowsTheToolbar() {
+        // Gboard shows its toolbar, not predictions, at a field start and after a sentence ends.
+        for (before in listOf("", "   ", "Done. ", "Really? ", "Wow! ", "Done.\n", "ok\n")) {
+            assertTrue("'$before'", TextRules.showsToolbarAt(TextRules.typingContext(before)))
+        }
+        for (before in listOf("how are ", "Hi! How ", "I ", "well, ", "at 5 ")) {
+            assertFalse("'$before'", TextRules.showsToolbarAt(TextRules.typingContext(before)))
+        }
     }
 
     @Test fun layoutsAddUpToTheirUnitsAcrossAllKeyLayouts() {

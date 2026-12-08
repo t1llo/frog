@@ -4,15 +4,21 @@ import java.util.Locale
 
 /**
  * What this person typed, kept on the phone only: words with how often and how they write them
- * ("Tillo", "iPhone"), which word followed which, and suggestions they removed. Feeds completions,
- * corrections into their own words, next-word predictions, and keeps autocorrect off words they use.
+ * ("Tillo", "iPhone"), which word followed which word and which pair of words, and suggestions they
+ * removed. Feeds completions, corrections into their own words, next-word predictions, and keeps
+ * autocorrect off words they use.
+ *
+ * Continuations are counted per context: one word ("you") or two ("are you", or [SENTENCE_START] and a
+ * word for a sentence's first word). A word picked from the strip counts [PICK], a word typed 1.
  *
  * Not thread-safe: the suggestion worker owns it. [encodeWords], [encodePairs] and [encodeBlocked] are
- * the storage format; [decode] also reads the older "word<TAB>count" lines.
+ * the storage format (a two-word context is stored as its words joined by a space, which no word holds);
+ * [decode] also reads the older "word<TAB>count" lines.
  */
 class UserHistory(
     private val maxWords: Int = 3_000,
-    private val maxPairs: Int = 5_000,
+    /** Continuations kept, after one word and after two words alike (each word typed adds up to two). */
+    private val maxPairs: Int = 10_000,
     private val maxBlocked: Int = 1_000,
 ) {
     class Word(var display: String, var count: Int)
@@ -41,14 +47,28 @@ class UserHistory(
 
     fun followerTotal(previous: String): Int = pairs[keyOf(previous)]?.values?.sum() ?: 0
 
+    /** What followed the two words [beforePrevious] [previous] ([beforePrevious] may be [SENTENCE_START]). */
+    fun followers(beforePrevious: String, previous: String): Map<String, Int> =
+        pairs[contextOf(beforePrevious, previous)].orEmpty()
+
     fun isBlocked(word: String): Boolean = keyOf(word) in blocked
 
     /**
-     * Counts one use of [word] after [previous] (null when unknown). [weight] > 1 for explicit choices,
-     * such as tapping the typed word in the strip or undoing an autocorrection. [sentenceStart] tells a
-     * capital letter that only starts the sentence apart from a name.
+     * Counts one use of [word] after [previous] (null when unknown) and [beforePrevious] (null when
+     * unknown, [SENTENCE_START] when [previous] starts the sentence). [weight] > 1 for explicit choices,
+     * such as tapping the typed word in the strip or undoing an autocorrection. [picked] marks a word
+     * chosen from the strip's predictions: its continuation counts [PICK] like an explicit choice, while a
+     * word typed counts 1. [sentenceStart] tells a capital letter that only starts the sentence apart
+     * from a name.
      */
-    fun learn(word: String, previous: String?, weight: Int = 1, sentenceStart: Boolean = false) {
+    fun learn(
+        word: String,
+        previous: String?,
+        weight: Int = 1,
+        sentenceStart: Boolean = false,
+        beforePrevious: String? = null,
+        picked: Boolean = false,
+    ) {
         if (word.isEmpty() || word.length > MAX_LENGTH || word.any { it.isDigit() || it.isWhitespace() }) return
         val key = keyOf(word)
         if (key in blocked) {
@@ -67,31 +87,41 @@ class UserHistory(
         total += weight
         if (words.size > maxWords) evictWords()
         if (previous != null && previous.isNotEmpty()) {
-            val prevKey = keyOf(previous)
-            val followers = pairs.getOrPut(prevKey) { HashMap(4) }
-            val before = followers[key]
-            followers[key] = (before ?: 0) + 1
-            if (before == null && ++pairCount > maxPairs) evictPairs()
+            val uses = if (picked || weight >= EXPLICIT) PICK else 1
+            count(keyOf(previous), key, uses)
+            if (beforePrevious != null && beforePrevious.isNotEmpty()) count(contextOf(beforePrevious, previous), key, uses)
         }
     }
 
+    private fun count(context: String, key: String, uses: Int) {
+        val followers = pairs.getOrPut(context) { HashMap(4) }
+        val before = followers[key]
+        followers[key] = (before ?: 0) + uses
+        if (before == null && ++pairCount > maxPairs) evictPairs()
+    }
+
     /** Takes back one [learn] (an autocorrection the person undid). */
-    fun unlearn(word: String, previous: String?) {
+    fun unlearn(word: String, previous: String?, beforePrevious: String? = null) {
         val key = keyOf(word)
         val entry = words[key] ?: return
         entry.count--
         total--
         if (entry.count <= 0) words.remove(key)
         if (previous != null) {
-            val followers = pairs[keyOf(previous)] ?: return
-            val c = followers[key] ?: return
-            if (c <= 1) {
-                followers.remove(key)
-                pairCount--
-                if (followers.isEmpty()) pairs.remove(keyOf(previous))
-            } else {
-                followers[key] = c - 1
-            }
+            uncount(keyOf(previous), key)
+            if (beforePrevious != null) uncount(contextOf(beforePrevious, previous), key)
+        }
+    }
+
+    private fun uncount(context: String, key: String) {
+        val followers = pairs[context] ?: return
+        val c = followers[key] ?: return
+        if (c <= 1) {
+            followers.remove(key)
+            pairCount--
+            if (followers.isEmpty()) pairs.remove(context)
+        } else {
+            followers[key] = c - 1
         }
     }
 
@@ -147,7 +177,16 @@ class UserHistory(
         /** Weight of an explicit choice; also how many uses make a word one autocorrect leaves alone. */
         const val EXPLICIT = 2
 
+        /** How much a continuation picked from the strip counts, against 1 for a word typed. */
+        const val PICK = 2
+
+        /** Stands for the start of a sentence as the first word of a two-word context. */
+        const val SENTENCE_START = "<s>"
+
         fun keyOf(word: String): String = word.lowercase(Locale.ROOT).replace('’', '\'')
+
+        private fun contextOf(beforePrevious: String, previous: String): String =
+            (if (beforePrevious == SENTENCE_START) SENTENCE_START else keyOf(beforePrevious)) + " " + keyOf(previous)
 
         fun decode(words: String?, pairs: String? = null, blocked: String? = null, maxWords: Int = 3_000): UserHistory =
             UserHistory(maxWords).apply {

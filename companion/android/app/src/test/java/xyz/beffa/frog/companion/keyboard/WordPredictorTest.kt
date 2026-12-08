@@ -126,9 +126,55 @@ class WordPredictorTest {
         assertEquals("Tillo", auto("Tilo", p = p))
         history.learn("frogger", null, UserHistory.EXPLICIT)
         assertNull(auto("frogger", p = p))
-        // Their word pairs lead the predictions once seen a few times.
-        repeat(3) { history.learn("ya", "see") }
-        assertEquals("ya", p.predict(TypingContext("see")).first())
+    }
+
+    /** Learns "[words] [next]" as the keyboard does: each word typed and committed with Space, [next] picked. */
+    private fun learnPhrase(history: UserHistory, words: String, next: String) {
+        var context = TypingContext.START
+        for (word in words.split(' ')) {
+            history.learn(word, context.previous, 1, context.sentenceStart, context.secondWord)
+            context = context.then(word)
+        }
+        history.learn(next, context.previous, 1, false, context.secondWord, picked = true)
+    }
+
+    @Test fun learnsContinuationsModestly() {
+        val history = UserHistory()
+        val p = english(history)
+        val talk = p.predict(TextRules.typingContext("talk to you ")).first()
+        val doYou = p.predict(TextRules.typingContext("do you ")).first()
+        // One "what are you going" does not take over what follows "you" elsewhere.
+        learnPhrase(history, "what are you", "going")
+        assertEquals(talk, p.predict(TextRules.typingContext("talk to you ")).first())
+        assertEquals(doYou, p.predict(TextRules.typingContext("do you ")).first())
+        // One pick does not beat a continuation the dictionaries are sure of.
+        learnPhrase(history, "talk to you", "tonight")
+        assertEquals(talk, p.predict(TextRules.typingContext("talk to you ")).first())
+        // Two picks of "send" after "can you" make it the first prediction there.
+        assertTrue(p.predict(TextRules.typingContext("can you ")).first() != "send")
+        repeat(2) { learnPhrase(history, "can you", "send") }
+        assertEquals("send", p.predict(TextRules.typingContext("can you ")).first())
+        // Words typed count less than picks: typed twice, "see ya" does not lead yet.
+        val typedOnly = UserHistory()
+        repeat(2) {
+            typedOnly.learn("see", null, 1, true, null)
+            typedOnly.learn("ya", "see", 1, false, UserHistory.SENTENCE_START)
+        }
+        assertTrue(english(typedOnly).predict(TextRules.typingContext("see ")).first() != "ya")
+    }
+
+    @Test fun neverPredictsTheWordJustWritten() {
+        for (word in listOf("the", "very", "so", "no", "bye", "ha", "really", "that", "had", "is", "you")) {
+            for (before in listOf("$word ", "I $word ", "and $word ", "${word.replaceFirstChar(Char::titlecase)} ")) {
+                val predictions = en.predict(TextRules.typingContext(before))
+                assertTrue("'$before' -> $predictions", predictions.none { it.equals(word, ignoreCase = true) })
+            }
+        }
+        // Not even once the person wrote it twice.
+        val history = UserHistory()
+        val p = english(history)
+        repeat(3) { learnPhrase(history, "so", "so") }
+        assertTrue(p.predict(TextRules.typingContext("so ")).none { it == "so" })
     }
 
     @Test fun removedAndOffensiveWordsAreNeverOffered() {
@@ -235,8 +281,51 @@ class WordPredictorTest {
 
     @Test fun suggestsEmojiForTheWord() {
         assertEquals("🍕", en.suggest("pizza", TypingContext.NONE).emoji.first())
-        assertEquals(listOf("👋", "🤗"), en.suggest("helo", TypingContext.NONE).emoji.take(2))
+        // Only for a word typed right, as Gboard: "hello" offers 👋, "helo" (a typo) none.
+        assertEquals(listOf("👋", "🤗"), en.suggest("hello", TypingContext.NONE).emoji.take(2))
+        assertTrue(en.suggest("helo", TypingContext.NONE).emoji.isEmpty())
         assertTrue(en.suggest("qwzx", TypingContext.NONE).emoji.isEmpty())
+        // After the word: the next-word strip's emoji.
+        assertEquals(listOf("👋", "🤗"), en.emojiFor("hello").take(2))
+    }
+
+    @Test fun passesTheAutocorrectEval() {
+        // tools/keyboard_quality.py AUTOCORRECT: typed (tapped exactly), expected; the last five must stay.
+        val cases = listOf(
+            "teh" to "the", "helo" to "hello", "recieve" to "receive", "becuase" to "because", "definately" to "definitely",
+            "wierd" to "weird", "tommorow" to "tomorrow", "occured" to "occurred", "seperate" to "separate", "untill" to "until",
+            "thier" to "their", "freind" to "friend", "beleive" to "believe", "jsut" to "just", "taht" to "that",
+            "waht" to "what", "knwo" to "know", "yuo" to "you", "hte" to "the", "adn" to "and",
+            "dont" to "don't", "im" to "I'm", "i" to "I", "cant" to "can't", "wont" to "won't",
+            "thnaks" to "thanks", "tgis" to "this", "wprld" to "world", "peopel" to "people", "realy" to "really",
+            "goign" to "going", "abuot" to "about", "meetign" to "meeting", "tomorow" to "tomorrow", "woudl" to "would",
+            "the" to "the", "cat" to "cat", "quaint" to "quaint", "zephyr" to "zephyr", "its" to "its",
+        )
+        val wrong = cases.filter { (typed, want) -> (auto(typed) ?: typed) != want }
+            .map { (typed, want) -> "$typed -> ${auto(typed)} (want $want)" }
+        println("autocorrect eval: ${cases.size - wrong.size}/${cases.size} $wrong")
+        assertTrue("${cases.size - wrong.size}/${cases.size}: $wrong", wrong.size <= 1)
+        // Swapped letters are the commonest slip.
+        for ((typed, want) in listOf("thier" to "their", "teh" to "the", "hte" to "the", "adn" to "and", "taht" to "that")) {
+            assertEquals(want, auto(typed))
+        }
+    }
+
+    @Test fun shortPrefixesAndRareCapitalsStayAsTyped() {
+        // "hel" starts "hello" and "help" far more often than it misses "he'll"'s apostrophe and second l.
+        assertTrue(auto("hel") != "he'll")
+        assertTrue(auto("hel") != "Hel")
+        // A rare entry spelt with a capital ("Hel", the goddess) is only offered when a capital is typed.
+        assertTrue(en.suggest("hel", TypingContext.NONE).suggestions.none { it == "Hel" })
+        // The apostrophe alone is still added to short words.
+        assertEquals("I've", auto("ive"))
+    }
+
+    @Test fun anAccentedLetterAloneCompletesLikeItsPlainLetter() {
+        val accented = en.suggest("ë", TypingContext.NONE)
+        assertTrue("${accented.suggestions}", accented.suggestions.isNotEmpty())
+        assertTrue(accented.suggestions.all { it.first().lowercaseChar() in "eë" })
+        assertNull(accented.autoCorrection)
     }
 
     @Test fun suggestsWithinTheKeystrokeBudget() {

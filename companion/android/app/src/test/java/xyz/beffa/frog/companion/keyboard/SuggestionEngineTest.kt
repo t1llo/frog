@@ -131,7 +131,62 @@ class SuggestionEngineTest {
         finish(e)
     }
 
-    @Test fun spaceNeverWaitsForDictionariesStillLoading() {
+    /** Answers "teh" with "the" after [ms], like a [WordPredictor] on a slow phone. */
+    private class SlowPredictor(private val ms: Long) : SuggestionEngine.Predictor {
+        override fun suggest(typed: String, context: TypingContext, allowAutoCorrect: Boolean): WordPredictor.Result {
+            Thread.sleep(ms)
+            return WordPredictor.Result(typed, listOf("the"), if (typed == "teh") "the" else null, false, emptyList())
+        }
+        override fun predict(context: TypingContext, limit: Int): List<String> = emptyList()
+        override fun emojiFor(word: String): List<String> = emptyList()
+        override fun noteCommitted(word: String) {}
+    }
+
+    private fun slowEngine(predictorMs: Long, loadMs: Long = 0) = SuggestionEngine(
+        openLexicon = { lang ->
+            Thread.sleep(loadMs)
+            Dictionaries.lexicon(lang)
+        },
+        store = MemoryStore(),
+        deliver = direct,
+        worker = worker,
+        newPredictor = { _, _, _ -> SlowPredictor(predictorMs) },
+    )
+
+    private fun millisSince(started: Long) = (System.nanoTime() - started) / 1_000_000
+
+    @Test fun spaceWaitsForTheExactAnswer() {
+        val e = slowEngine(predictorMs = 60)
+        ready(e)
+        e.request(query("teh")) {}
+        val started = System.nanoTime()
+        // Space right after the key: the answer comes within the budget, so "the" is committed.
+        assertEquals("the", e.await(query("teh"))?.result?.autoCorrection)
+        assertTrue(millisSince(started) < SuggestionEngine.AWAIT_MS)
+        finish(e)
+    }
+
+    @Test fun spaceCommitsTheWordAsTypedOnceTheBudgetRunsOut() {
+        val e = slowEngine(predictorMs = 300)
+        ready(e)
+        e.request(query("teh")) {}
+        val started = System.nanoTime()
+        assertNull(e.await(query("teh")))
+        val waited = millisSince(started)
+        assertTrue("waited $waited ms", waited >= SuggestionEngine.AWAIT_MS - 10 && waited < 290)
+        finish(e)
+    }
+
+    @Test fun spaceWaitsForDictionariesLoadingWithinItsBudget() {
+        Dictionaries.lexicon("en")
+        // Still loading when Space comes, done in time: the exact answer.
+        val quick = slowEngine(predictorMs = 0, loadMs = 60)
+        quick.prepare(listOf("en"), KeyLayout.QWERTY)
+        assertEquals("the", quick.await(query("teh"))?.result?.autoCorrection)
+        finish(quick)
+    }
+
+    @Test fun spaceStopsWaitingForDictionariesThatLoadTooLong() {
         val gate = CountDownLatch(1)
         val e = SuggestionEngine(
             openLexicon = { lang ->
@@ -144,11 +199,23 @@ class SuggestionEngineTest {
         )
         e.prepare(listOf("en"), KeyLayout.QWERTY)
         val started = System.nanoTime()
-        assertNull(e.await(query("teh"), timeoutMs = 5_000))
-        assertTrue(System.nanoTime() - started < TimeUnit.MILLISECONDS.toNanos(20))
+        assertNull(e.await(query("teh")))
+        val waited = millisSince(started)
+        assertTrue("waited $waited ms", waited >= SuggestionEngine.AWAIT_MS - 10 && waited < 1_000)
         gate.countDown()
         worker.submit {}.get(10, TimeUnit.SECONDS)
         assertEquals("the", e.await(query("teh"), timeoutMs = 5_000)?.result?.autoCorrection)
+        finish(e)
+    }
+
+    @Test fun nextWordAnswersCarryEmojiForTheWordJustCommitted() {
+        val e = engine()
+        ready(e)
+        val hello = e.await(query("", TypingContext("hello", firstOfSentence = 1)), timeoutMs = 5_000)!!
+        assertTrue(hello.emoji.isNotEmpty() && hello.emoji.size <= 2)
+        assertTrue(hello.predictions.isNotEmpty())
+        val the = e.await(query("", TypingContext("the")), timeoutMs = 5_000)!!
+        assertTrue(the.emoji.isEmpty())
         finish(e)
     }
 

@@ -4,11 +4,13 @@ import xyz.beffa.frog.companion.keyboard.glide.GlideLexicon
 import java.io.IOException
 import java.io.InputStream
 import java.util.Locale
+import kotlin.math.exp
 
 /**
  * One language's dictionary, read from `assets/dict/<lang>.dict` (written by `tools/build_dictionaries.py`,
  * which documents the format): about 100k words with a unigram cost, their casing and flags, forced
- * corrections, next-word n-grams and emoji keywords.
+ * corrections, next-word n-grams and emoji keywords. Version 2 files hold Kneser-Ney n-grams up to four
+ * words, the sentence start as a context word, and each context's back-off weight ([Followers.backoff]).
  *
  * Words are kept as alphabet codes, sorted by lower-case key, in one byte array. On load a trie over the
  * keys is built as three flat arrays in pre-order, so node `n + 1` is the first child of `n` and every
@@ -17,6 +19,8 @@ import java.util.Locale
  */
 class Lexicon private constructor(
     val language: String,
+    /** The file version: 2 has back-off weights, sentence-start contexts and 4-grams. */
+    val version: Int,
     private val alphabet: CharArray,
     val size: Int,
     private val keyCodes: ByteArray,
@@ -29,6 +33,10 @@ class Lexicon private constructor(
     private val bigramFirst: IntArray,
     private val trigramContext: LongArray,
     private val trigramFirst: IntArray,
+    private val quadContext: LongArray,
+    private val quadFirst: IntArray,
+    /** Per context (bigrams, then trigrams, then 4-grams): -ln of its back-off weight x [FOLLOW_SCALE]; empty in v1. */
+    private val backoffCost: ByteArray,
     private val followWord: IntArray,
     private val followCost: ByteArray,
     private val emoji: HashMap<String, List<String>>,
@@ -177,19 +185,41 @@ class Lexicon private constructor(
     /** Emoji for a lower-case keyword, best first. */
     fun emojiFor(key: String): List<String> = emoji[key].orEmpty()
 
-    /** Continuations of the word at [context] (the first index of its key), or of a sentence start for -1. */
+    /**
+     * Continuations of the word at [context] (the first index of its key), or of a sentence start for
+     * [SENTENCE_START]. Null for any other negative index (a word the dictionary lacks).
+     */
     fun followers(context: Int): Followers? {
-        val ctx = if (context < 0) size else context
+        val ctx = contextIndex(context)
+        if (ctx < 0) return null
         val i = bigramContext.binarySearch(ctx)
-        return if (i < 0) null else Followers(bigramFirst[i], bigramFirst[i + 1])
+        return if (i < 0) null else Followers(bigramFirst[i], bigramFirst[i + 1], backoffOf(i))
     }
 
-    /** Continuations of the word pair ([first], [second]), both first indices of their keys. */
+    /** Continuations of the word pair ([first], [second]): first indices of their keys; [first] may be [SENTENCE_START]. */
     fun followers(first: Int, second: Int): Followers? {
-        if (first < 0 || second < 0) return null
-        val i = trigramContext.binarySearch((first.toLong() shl 32) or second.toLong())
-        return if (i < 0) null else Followers(trigramFirst[i], trigramFirst[i + 1])
+        val a = contextIndex(first)
+        if (a < 0 || second < 0) return null
+        val i = trigramContext.binarySearch((a.toLong() shl 32) or second.toLong())
+        return if (i < 0) null else Followers(trigramFirst[i], trigramFirst[i + 1], backoffOf(bigramContext.size + i))
     }
+
+    /** Continuations of three words ([first] may be [SENTENCE_START]); only version 2 files have them. */
+    fun followers(first: Int, second: Int, third: Int): Followers? {
+        val a = contextIndex(first)
+        if (a < 0 || second < 0 || third < 0 || quadContext.isEmpty()) return null
+        val i = quadContext.binarySearch((a.toLong() shl 42) or (second.toLong() shl 21) or third.toLong())
+        return if (i < 0) null else Followers(quadFirst[i], quadFirst[i + 1], backoffOf(bigramContext.size + trigramContext.size + i))
+    }
+
+    private fun contextIndex(word: Int): Int = when {
+        word == SENTENCE_START -> size
+        word < 0 || word >= size -> -1
+        else -> word
+    }
+
+    private fun backoffOf(context: Int): Float =
+        if (backoffCost.isEmpty()) Float.NaN else exp(-(backoffCost[context].toInt() and 0xFF) / FOLLOW_SCALE)
 
     /** Words in order of falling probability, for back-off predictions. */
     fun wordByRank(rank: Int): Int = wordsByCost[rank]
@@ -211,17 +241,29 @@ class Lexicon private constructor(
         }
     }
 
-    /** A slice of the shared continuation arrays. */
-    inner class Followers(val from: Int, val to: Int) {
+    /**
+     * A slice of the shared continuation arrays: words with cost -ln P(word | context). [backoff] is the
+     * share of the context's probability left to the next shorter context (NaN in version 1 files): a word
+     * not listed has about [backoff] x its probability there.
+     */
+    inner class Followers(val from: Int, val to: Int, val backoff: Float) {
         val count: Int get() = to - from
         fun word(i: Int): Int = followWord[from + i]
         fun cost(i: Int): Float = (followCost[from + i].toInt() and 0xFF) / FOLLOW_SCALE
+
+        /** The cost of word [w] in this list, or NaN when it is not listed. */
+        fun costOf(w: Int): Float {
+            for (i in from until to) if (followWord[i] == w) return (followCost[i].toInt() and 0xFF) / FOLLOW_SCALE
+            return Float.NaN
+        }
     }
 
     companion object {
         const val UNIGRAM_SCALE = 12f
         const val FOLLOW_SCALE = 16f
         const val MAX_KEY = 255
+        /** A context word standing for the start of a sentence. */
+        const val SENTENCE_START = -2
         private const val CODE_TABLE_SIZE = 0x250
         private const val CASE_MASK = 3
         private const val CASE_LOWER = 0
@@ -229,6 +271,8 @@ class Lexicon private constructor(
         private const val CASE_UPPER = 2
         private const val FLAG_OFFENSIVE = 4
         private const val FLAG_NAME = 8
+        /** Context indices of 4-grams are packed in 21 bits each. */
+        private const val MAX_CONTEXT = (1 shl 21) - 1
 
         fun read(stream: InputStream): Lexicon = read(stream.readBytes())
 
@@ -246,7 +290,9 @@ class Lexicon private constructor(
                 throw IOException("not a Frog dictionary")
             }
             pos = 4
-            if (u8() != 1) throw IOException("unsupported dictionary version")
+            val version = u8()
+            if (version != 1 && version != 2) throw IOException("unsupported dictionary version")
+            val v2 = version == 2
             val language = utf8()
             val alphabet = CharArray(u16()) { u16().toChar() }
             val n = count(u32())
@@ -281,6 +327,7 @@ class Lexicon private constructor(
             // Words are stored by frequency rank here and mapped to indices once the lexicon exists.
             val followWord = IntArrayBuilder()
             val followCost = ByteArrayBuilder()
+            val backoff = ByteArrayBuilder()
             val bigramCount = count(u32())
             val bigramContext = IntArray(bigramCount)
             val bigramFirst = IntArray(bigramCount + 1)
@@ -289,6 +336,7 @@ class Lexicon private constructor(
                 ctx += varint()
                 bigramContext[i] = ctx
                 bigramFirst[i] = followWord.size
+                if (v2) backoff.add(bytes[pos++])
                 repeat(u8()) {
                     followWord.add(varint())
                     followCost.add(bytes[pos++])
@@ -307,12 +355,38 @@ class Lexicon private constructor(
                 a += da
                 trigramContext[i] = (a.toLong() shl 32) or b.toLong()
                 trigramFirst[i] = followWord.size
+                if (v2) backoff.add(bytes[pos++])
                 repeat(u8()) {
                     followWord.add(varint())
                     followCost.add(bytes[pos++])
                 }
             }
             trigramFirst[trigramCount] = followWord.size
+            val quadCount = if (v2) count(u32()) else 0
+            val quadContext = LongArray(quadCount)
+            val quadFirst = IntArray(quadCount + 1)
+            a = 0
+            b = 0
+            var c = 0
+            for (i in 0 until quadCount) {
+                val da = varint()
+                val vb = varint()
+                val vc = varint()
+                val sameA = da == 0 && i > 0
+                val sameB = sameA && vb == 0
+                c = if (sameB) c + vc else vc
+                b = if (sameA) b + vb else vb
+                a += da
+                if (a > MAX_CONTEXT || b > MAX_CONTEXT || c > MAX_CONTEXT) throw IOException("bad 4-gram context")
+                quadContext[i] = (a.toLong() shl 42) or (b.toLong() shl 21) or c.toLong()
+                quadFirst[i] = followWord.size
+                backoff.add(bytes[pos++])
+                repeat(u8()) {
+                    followWord.add(varint())
+                    followCost.add(bytes[pos++])
+                }
+            }
+            quadFirst[quadCount] = followWord.size
             val emoji = HashMap<String, List<String>>()
             repeat(u16()) {
                 val keyword = utf8()
@@ -321,8 +395,9 @@ class Lexicon private constructor(
             if (pos != bytes.size) throw IOException("trailing bytes in dictionary")
             val ranks = followWord.toArray()
             Lexicon(
-                language, alphabet, n, codes.copyOf(total), keyStart, costs, flags, explicit, whitelist,
-                bigramContext, bigramFirst, trigramContext, trigramFirst, ranks, followCost.toArray(), emoji,
+                language, version, alphabet, n, codes.copyOf(total), keyStart, costs, flags, explicit, whitelist,
+                bigramContext, bigramFirst, trigramContext, trigramFirst, quadContext, quadFirst, backoff.toArray(),
+                ranks, followCost.toArray(), emoji,
             ).also { lexicon ->
                 // N-gram words are stored by frequency rank; map them to word indices now that ranks exist.
                 for (i in ranks.indices) ranks[i] = lexicon.wordByRank(ranks[i])

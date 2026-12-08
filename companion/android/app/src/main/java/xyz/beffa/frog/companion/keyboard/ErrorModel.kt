@@ -150,7 +150,8 @@ class ErrorModel(keyLayout: KeyLayout, extraChars: Iterable<Char> = emptyList())
         const val PUNCTUATION_TYPED = 1.5f
         const val NEIGHBOUR_TYPED = 2.6f
         const val INSERTION = 3.3f
-        const val TRANSPOSITION = 2.5f
+        /** Two neighbouring letters swapped ("thier", "teh"): the commonest slip, cheaper than any substitution. */
+        const val TRANSPOSITION = 1.6f
         const val DIGRAPH = 0.5f
         private const val NEIGHBOUR_DISTANCE = 1.2f
         private val VOWELS = setOf('a', 'e', 'i', 'o', 'u', 'y')
