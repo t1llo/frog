@@ -5,9 +5,12 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.text.Layout
+import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
 import android.util.TypedValue
@@ -156,7 +159,10 @@ class QuickPanel(
         )
     }
 
-    /** The clipboard panel's section label ("RECENT"): 12 sp, wide letters, its baseline 9 dp down. */
+    /**
+     * The clipboard panel's section label ("RECENT"): 12 sp, wide letters, its baseline 9 dp down, or
+     * lower when a large font scale makes the capitals taller than that.
+     */
     @SuppressLint("ViewConstructor")
     private inner class MacLabel(private val text: String) : View(context) {
         private val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -166,24 +172,29 @@ class QuickPanel(
             color = ColorUtils.blendARGB(theme.muted, theme.background, 0.15f)
         }
         private var shown = text
+        private var baseline = theme.dp(LABEL_BASELINE_DP)
         /** Room under the baseline, in px. */
         val descent: Int = kotlin.math.ceil(paint.descent()).toInt()
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val w = MeasureSpec.getSize(widthMeasureSpec)
             shown = TextUtils.ellipsize(text, paint, (w - 2 * theme.dp(10f)).coerceAtLeast(0f), TextUtils.TruncateAt.END).toString()
+            val ink = Rect()
+            paint.getTextBounds(shown, 0, shown.length, ink)
+            baseline = maxOf(theme.dp(LABEL_BASELINE_DP), (-ink.top + 1).toFloat())
             // Tall enough for a descender (a "Q" or "," in the Mac's name), which the tiles' margin absorbs.
-            setMeasuredDimension(w, theme.dp(LABEL_BASELINE_DP).roundToInt() + descent)
+            setMeasuredDimension(w, baseline.roundToInt() + descent)
         }
 
         override fun onDraw(canvas: Canvas) {
-            canvas.drawText(shown, theme.dp(10f), theme.dp(LABEL_BASELINE_DP), paint)
+            canvas.drawText(shown, theme.dp(10f), baseline, paint)
         }
     }
 
     /**
-     * A clipboard-panel tile: Gboard's key-coloured card (8 dp corners, 45.3 dp tall) with Frog's own
-     * glyph in a tonal circle and one line of 14 sp text.
+     * A clipboard-panel tile: Gboard's key-coloured card (8 dp corners, at least 45.3 dp tall) with
+     * Frog's own glyph in a tonal circle and 14 sp text, which wraps to a second line like Gboard's
+     * clip tiles ("Send clipboard to Mac" on a 360 dp phone) and grows the tile when it must.
      */
     @SuppressLint("ViewConstructor")
     private inner class MacTile(
@@ -197,8 +208,8 @@ class QuickPanel(
             color = theme.ink
         }
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-        private var shown = text
-        private var baseline = 0f
+        private var label: StaticLayout? = null
+        private var labelWidth = -1
 
         init {
             val shape = GradientDrawable().apply {
@@ -216,13 +227,24 @@ class QuickPanel(
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val w = MeasureSpec.getSize(widthMeasureSpec)
-            val h = theme.dp(TILE_HEIGHT_DP).roundToInt()
-            val avail = (w - theme.dp(TILE_TEXT_DP + 12f)).coerceAtLeast(0f)
-            shown = TextUtils.ellipsize(text, textPaint, avail, TextUtils.TruncateAt.END).toString()
-            val fm = textPaint.fontMetrics
-            baseline = h / 2f - (fm.ascent + fm.descent) / 2f
+            val avail = (w - theme.dp(TILE_TEXT_DP + 12f)).roundToInt().coerceAtLeast(1)
+            val layout = label?.takeIf { avail == labelWidth } ?: tileLabel(avail).also {
+                label = it
+                labelWidth = avail
+            }
+            val natural = maxOf(theme.dp(TILE_HEIGHT_DP).roundToInt(), layout.height + 2 * theme.dp(8f).roundToInt())
+            // TileRow gives both tiles of a row the taller one's height.
+            val h = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) MeasureSpec.getSize(heightMeasureSpec) else natural
             setMeasuredDimension(w, h)
         }
+
+        private fun tileLabel(width: Int): StaticLayout =
+            StaticLayout.Builder.obtain(text, 0, text.length, textPaint, width)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setIncludePad(false)
+                .setMaxLines(TILE_MAX_LINES)
+                .setEllipsize(TextUtils.TruncateAt.END)
+                .build()
 
         override fun onDraw(canvas: Canvas) {
             val cx = theme.dp(12f + 11f)
@@ -230,7 +252,11 @@ class QuickPanel(
             fill.color = theme.specialKey
             canvas.drawCircle(cx, cy, theme.dp(11f), fill)
             ToolbarIcons.draw(canvas, icon, cx, cy, theme.dp(16f), ColorUtils.blendARGB(theme.accent, theme.ink, 0.35f), fill)
-            canvas.drawText(shown, theme.dp(TILE_TEXT_DP), baseline, textPaint)
+            val layout = label ?: return
+            canvas.save()
+            canvas.translate(theme.dp(TILE_TEXT_DP), (height - layout.height) / 2f)
+            layout.draw(canvas)
+            canvas.restore()
         }
     }
 
@@ -247,10 +273,19 @@ class QuickPanel(
             val childW = MeasureSpec.makeMeasureSpec(columnWidth(w), MeasureSpec.EXACTLY)
             val childH = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
             var h = 0
-            for (i in 0 until childCount) {
-                val c = getChildAt(i)
-                c.measure(childW, childH)
-                if (i % 2 == 0) h += (if (i > 0) gap else 0) + c.measuredHeight
+            var i = 0
+            while (i < childCount) {
+                val a = getChildAt(i)
+                val b = if (i + 1 < childCount) getChildAt(i + 1) else null
+                a.measure(childW, childH)
+                b?.measure(childW, childH)
+                // A row's tiles share the taller one's height (a label that wrapped).
+                val rowH = maxOf(a.measuredHeight, b?.measuredHeight ?: 0)
+                val exact = MeasureSpec.makeMeasureSpec(rowH, MeasureSpec.EXACTLY)
+                if (a.measuredHeight != rowH) a.measure(childW, exact)
+                if (b != null && b.measuredHeight != rowH) b.measure(childW, exact)
+                h += (if (i > 0) gap else 0) + rowH
+                i += 2
             }
             setMeasuredDimension(w, h)
         }
@@ -373,5 +408,7 @@ class QuickPanel(
         const val TILE_HEIGHT_DP = 136f / 3f
         /** Tile text start: past the 22 dp glyph circle 12 dp in, and 10 dp of air. */
         const val TILE_TEXT_DP = 44f
+        /** A tile's label wraps once, then ends in an ellipsis. */
+        const val TILE_MAX_LINES = 2
     }
 }
