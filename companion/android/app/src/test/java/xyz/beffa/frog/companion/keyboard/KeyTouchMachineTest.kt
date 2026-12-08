@@ -61,6 +61,11 @@ class KeyTouchMachineTest {
         listOf(Key(KeyType.TO_LETTERS, "ABC", 1.5f), Key.char(","), Key(KeyType.TO_NUMBERS, "1234"), Key(KeyType.SPACE, width = 4f), Key.char("."), Key(KeyType.ENTER, width = 1.5f)),
     )
 
+    /** Letters with 2+ languages: the globe takes the emoji key's place. */
+    private val lettersWithGlobe = letters.dropLast(1) + listOf(
+        listOf(Key(KeyType.TO_SYMBOLS, "?123", 1.5f), Key.char(","), Key(KeyType.LANGUAGE), Key(KeyType.SPACE, width = 4f), Key.char(".", more = ", ? !"), Key(KeyType.ENTER, width = 1.5f)),
+    )
+
     private fun place(layout: List<List<Key>>): List<List<Slot>> = layout.mapIndexed { r, row ->
         val units = row.sumOf { it.width.toDouble() }.toFloat()
         var x = (10f - units) / 2f * 40f
@@ -79,6 +84,8 @@ class KeyTouchMachineTest {
     private val typed = StringBuilder()
     private var heldShift = false
     private var moreKeysItems: List<String> = emptyList()
+    /** What [KeyTouchMachine.isSymbolKeyHeld] said each time something was typed (the service asks then). */
+    private val symbolHeldWhenTyped = ArrayList<Boolean>()
     private lateinit var machine: KeyTouchMachine<Slot>
 
     private val output = object : TouchOutput<Slot> {
@@ -117,6 +124,7 @@ class KeyTouchMachineTest {
             board.rows = place(letters)
         }
         override fun spaceLongPress() { events += "spaceLongPress" }
+        override fun spaceLongPressCancelled() { events += "spaceLongPressCancelled" }
         override fun trackpad(active: Boolean) { events += "trackpad:$active" }
         override fun cursor(steps: Int) { events += "cursor:$steps" }
         override fun showMoreKeys(pointer: Int, slot: Slot, items: List<String>, panel: MoreKeysPanel) {
@@ -128,6 +136,7 @@ class KeyTouchMachineTest {
 
         private fun type(text: String) {
             val cased = if (board.shiftState != ShiftState.OFF && board.rows.first().first().key.text == "q") text.uppercase() else text
+            symbolHeldWhenTyped += machine.isSymbolKeyHeld
             typed.append(cased)
             events += "text:$cased"
             // The service drops a one-shot Shift after one letter unless a finger holds it.
@@ -167,6 +176,13 @@ class KeyTouchMachineTest {
     }
 
     private fun shiftEvents() = events.filter { it.startsWith("shift:") }
+
+    /** Fires every timer due by [t], as the view's handler would have. */
+    private fun runTimersUntil(t: Long) {
+        while (machine.nextDeadline() <= t) machine.onTimer(machine.nextDeadline())
+    }
+
+    private fun cursorTotal() = events.filter { it.startsWith("cursor:") }.sumOf { it.removePrefix("cursor:").toInt() }
 
     // region rollover
 
@@ -254,6 +270,50 @@ class KeyTouchMachineTest {
         machine.cancel(0)
         tap("b", 100)
         assertEquals("b", typed.toString())
+    }
+
+    @Test fun enterTappedWhileALetterIsHeldTypesTheLetterFirst() {
+        down(0, "k", 0)
+        tap("ENTER", 30, id = 1)
+        assertEquals("k\n", typed.toString())
+        up(0, "k", 120)
+        assertEquals("k\n", typed.toString())
+    }
+
+    @Test fun reusedPointerIdWithoutAnUpDropsTheStaleLetter() {
+        down(0, "a", 0)
+        // The system lost a's UP and reuses id 0: a types nothing, b types normally.
+        down(0, "b", 100)
+        assertEquals(1, machine.pointerCount)
+        up(0, "b", 160)
+        assertEquals("b", typed.toString())
+    }
+
+    @Test fun anEleventhFingerIsIgnored() {
+        val keys = "qwertyuiop"
+        for (i in keys.indices) down(i, keys[i].toString(), i * 10L)
+        assertEquals(KeyTouchMachine.MAX_POINTERS, machine.pointerCount)
+        down(10, "a", 200)
+        assertEquals(KeyTouchMachine.MAX_POINTERS, machine.pointerCount)
+        for (i in keys.indices) lift(i, 300L + i)
+        machine.up(10, 0f, 75f, 400)
+        assertEquals(keys, typed.toString())
+    }
+
+    @Test fun aModifierLandingLeavesASpaceDragAlone() {
+        down(0, "SPACE", 0)
+        val (x, y) = center("SPACE")
+        move(0, x + 30f, y, 40)
+        assertTrue(events.contains("trackpad:true"))
+        down(1, "SHIFT", 80)
+        // The trackpad finger is in a gesture: it is not typed (no space) and keeps moving the cursor.
+        assertEquals("", typed.toString())
+        move(0, x + 60f, y, 120)
+        assertEquals(5, cursorTotal())
+        lift(1, 150)
+        machine.up(0, x + 60f, y, 200)
+        assertEquals("", typed.toString())
+        assertEquals("trackpad:false", events.last { it.startsWith("trackpad") })
     }
 
     @Test fun cancelAllTypesNothing() {
@@ -430,6 +490,37 @@ class KeyTouchMachineTest {
         assertEquals(ShiftState.OFF, board.shiftState)
     }
 
+    @Test fun shiftHeldWithRolledOverLettersCapitalisesBoth() {
+        down(0, "SHIFT", 0)
+        down(1, "a", 40)
+        down(2, "b", 60)
+        up(1, "a", 90)
+        up(2, "b", 110)
+        up(0, "SHIFT", 200)
+        assertEquals("AB", typed.toString())
+        assertEquals(ShiftState.OFF, board.shiftState)
+    }
+
+    @Test fun cancelledShiftPressRestoresTheStateBefore() {
+        down(0, "SHIFT", 0)
+        assertEquals(ShiftState.ON, board.shiftState)
+        machine.cancelAll()
+        assertEquals(ShiftState.OFF, board.shiftState)
+        // Nor does it start a double tap.
+        down(0, "SHIFT", 100)
+        assertEquals(ShiftState.ON, board.shiftState)
+    }
+
+    @Test fun cancelledShiftChordKeepsWhatWasTyped() {
+        down(0, "SHIFT", 0)
+        tap("a", 40, id = 1)
+        machine.cancel(0)
+        assertEquals("A", typed.toString())
+        assertEquals(ShiftState.OFF, board.shiftState)
+        tap("b", 200)
+        assertEquals("Ab", typed.toString())
+    }
+
     @Test fun capsLockSurvivesAChord() {
         board.shiftState = ShiftState.LOCKED
         down(0, "SHIFT", 0)
@@ -465,6 +556,81 @@ class KeyTouchMachineTest {
         assertEquals("(", typed.toString())
         assertTrue(events.contains("symbolChordEnd"))
         assertEquals("q", board.rows[0].first().toString())
+    }
+
+    @Test fun symbolKeyHeldOnlyWhileAFingerIsOnIt() {
+        assertFalse(machine.isSymbolKeyHeld)
+        down(0, "?123", 0)
+        assertTrue(machine.isSymbolKeyHeld)
+        // Typing with the other thumb keeps it held (the service must not switch back meanwhile).
+        tap("!", 60, id = 1)
+        assertEquals(listOf(true), symbolHeldWhenTyped)
+        lift(0, 200)
+        assertFalse(machine.isSymbolKeyHeld)
+
+        // Rollover: ?123 lifted before the symbol finger, which is typed first, still as a chord.
+        down(0, "?123", 1_000)
+        down(1, "@", 1_040)
+        lift(0, 1_080)
+        assertEquals(listOf(true, true), symbolHeldWhenTyped)
+        assertEquals("!@", typed.toString())
+        lift(1, 1_100)
+        assertEquals("!@", typed.toString())
+
+        // Slid onto a symbol: by the time that symbol is typed, ?123 no longer counts as held.
+        down(0, "?123", 2_000)
+        val (x, y) = center("(")
+        move(0, x, y, 2_050)
+        assertFalse(machine.isSymbolKeyHeld)
+        machine.up(0, x, y, 2_100)
+        assertEquals("!@(", typed.toString())
+        assertEquals(listOf(true, true, false), symbolHeldWhenTyped)
+    }
+
+    @Test fun spaceDuringASymbolChordTypesAndTheChordStillEnds() {
+        down(0, "?123", 0)
+        tap("1", 50, id = 1)
+        tap("SPACE", 120, id = 1)
+        assertEquals("1 ", typed.toString())
+        assertFalse(events.contains("symbolChordEnd"))
+        lift(0, 300)
+        assertEquals(1, events.count { it == "symbolChordEnd" })
+    }
+
+    @Test fun cancellingASymbolChordReturnsToLetters() {
+        down(0, "?123", 0)
+        tap("!", 50, id = 1)
+        machine.cancelAll()
+        assertEquals(1, events.count { it == "symbolChordEnd" })
+        assertEquals("q", board.rows[0].first().toString())
+        // A plain ?123 press that is cancelled typed nothing, so it stays on the symbols.
+        events.clear()
+        down(0, "?123", 500)
+        machine.cancel(0)
+        assertFalse(events.contains("symbolChordEnd"))
+    }
+
+    @Test fun symbolsPageKeysSwitchOnTouchDownAndTypeNothing() {
+        tap("?123", 0)
+        down(0, "=\\<", 100)
+        assertTrue(events.contains("switch:TO_MORE_SYMBOLS"))
+        lift(0, 160)
+        down(0, "1234", 300)
+        assertTrue(events.contains("switch:TO_NUMBERS"))
+        lift(0, 360)
+        assertEquals("", typed.toString())
+        assertFalse(events.contains("symbolChordEnd"))
+    }
+
+    @Test fun symbolKeyDownTypesAnOlderLetterFirst() {
+        down(0, "a", 0)
+        down(1, "?123", 30)
+        assertEquals("a", typed.toString())
+        assertEquals("switch:TO_SYMBOLS", events.last())
+        lift(1, 80)
+        lift(0, 100)
+        assertEquals("a", typed.toString())
+        assertFalse(events.contains("symbolChordEnd"))
     }
 
     @Test fun abcSwitchesOnTouchDown() {
@@ -586,6 +752,41 @@ class KeyTouchMachineTest {
         assertEquals(KeyTouchMachine.NO_DEADLINE, machine.nextDeadline())
     }
 
+    @Test fun wordRepeatsKeepTheWordInterval() {
+        down(0, "DELETE", 0)
+        runTimersUntil(400L + 19 * 50)
+        assertEquals("delete:20", events.last { it.startsWith("delete:") })
+        var at = machine.nextDeadline()
+        for (repeat in 21..25) {
+            machine.onTimer(at)
+            assertEquals("delete:$repeat", events.last { it.startsWith("delete:") })
+            assertEquals(at + TouchConfig.REPEAT_WORD_INTERVAL_MS, machine.nextDeadline())
+            at = machine.nextDeadline()
+        }
+    }
+
+    @Test fun releasingDeleteMidRepeatStopsIt() {
+        down(0, "DELETE", 0)
+        runTimersUntil(500)
+        assertEquals("delete:3", events.last { it.startsWith("delete:") })
+        up(0, "DELETE", 520)
+        assertEquals(KeyTouchMachine.NO_DEADLINE, machine.nextDeadline())
+        machine.onTimer(2_000)
+        assertEquals("delete:3", events.last { it.startsWith("delete:") })
+        assertEquals(1, events.count { it == "deleteRelease" })
+    }
+
+    @Test fun deleteRepeatTimingIsLatinImes() {
+        // Pinned: Gboard's held-Delete curve was not recorded, so these stay LatinIME's.
+        assertEquals(400L, TouchConfig.REPEAT_START_MS)
+        assertEquals(50L, TouchConfig.REPEAT_INTERVAL_MS)
+        assertEquals(20, TouchConfig.DELETE_WORDS_AFTER_REPEATS)
+        down(0, "DELETE", 1_000)
+        assertEquals(1_400L, machine.nextDeadline())
+        machine.onTimer(1_400)
+        assertEquals(1_450L, machine.nextDeadline())
+    }
+
     @Test fun deleteRepeatFeedbackIsThinned() {
         down(0, "DELETE", 0)
         machine.onTimer(400)
@@ -620,6 +821,44 @@ class KeyTouchMachineTest {
         assertEquals("swipe:0", events.last { it.startsWith("swipe:") })
         machine.up(0, x - 5f, y, 120)
         assertTrue(events.contains("swipeEnd:false"))
+    }
+
+    @Test fun eachSwipeWordTicksOnce() {
+        down(0, "DELETE", 0)
+        val (x, y) = center("DELETE")
+        move(0, x - 20f, y, 20) // 1 word
+        move(0, x - 22f, y, 30) // jitter: still 1
+        move(0, x - 45f, y, 40) // 2 words
+        move(0, x - 20f, y, 60) // back to 1
+        assertEquals(listOf("swipe:1", "swipe:2", "swipe:1"), events.filter { it.startsWith("swipe:") })
+        assertEquals(3, events.count { it == "haptic:TICK" })
+    }
+
+    @Test fun swipingRightFromDeleteDoesNothing() {
+        down(0, "DELETE", 0)
+        val (x, y) = center("DELETE")
+        move(0, x + 40f, y, 30)
+        assertFalse(events.any { it.startsWith("swipe:") })
+        machine.up(0, x + 40f, y, 80)
+        assertTrue(events.contains("deleteRelease"))
+    }
+
+    @Test fun cancelledSwipeDoesNotCommit() {
+        down(0, "DELETE", 0)
+        val (x, y) = center("DELETE")
+        move(0, x - 45f, y, 40)
+        machine.cancel(0)
+        assertEquals("swipeEnd:false", events.last())
+    }
+
+    @Test fun aLetterLandingDuringASwipeKeepsTheSwipe() {
+        down(0, "DELETE", 0)
+        val (x, y) = center("DELETE")
+        move(0, x - 45f, y, 40)
+        tap("a", 60, id = 1)
+        assertFalse(events.contains("deleteRelease"))
+        machine.up(0, x - 45f, y, 200)
+        assertEquals("swipeEnd:true", events.last())
     }
 
     @Test fun noSwipeOnceTheRepeatStarted() {
@@ -704,12 +943,181 @@ class KeyTouchMachineTest {
         assertEquals(" ", typed.toString())
     }
 
-    @Test fun spaceLongPressAfterThreeHundredMs() {
+    @Test fun spaceLongPressIsOffByDefault() {
+        // One language: Gboard's held space does nothing.
+        assertFalse(TouchConfig(density = 1f).spaceLongPressEnabled)
         down(0, "SPACE", 0)
-        machine.onTimer(300)
-        assertTrue(events.contains("spaceLongPress"))
-        up(0, "SPACE", 600)
+        assertEquals(KeyTouchMachine.NO_DEADLINE, machine.nextDeadline())
+    }
+
+    // The rec_accent_cursor scene at 480 dpi (3 px per dp): space held 0.3 s, then 7 moves of -40 px
+    // 80 ms apart. Gboard moved the cursor; the language card must never take the drag over.
+
+    private fun useCaptureDensity(languages: Int) {
+        machine = KeyTouchMachine(board, output, TouchConfig(density = 3f))
+        machine.config.spaceLongPressEnabled = languages > 1
+    }
+
+    /** Holds space from 0 until [holdMs], then drags it left like the recording; timers run all along. */
+    private fun holdThenDragSpaceLeft(holdMs: Long) {
+        val (x, y) = center("SPACE")
+        machine.down(0, x, y, 0)
+        runTimersUntil(holdMs)
+        var t = holdMs
+        for (k in 1..7) {
+            t += 80
+            runTimersUntil(t)
+            move(0, x - 40f * k, y, t)
+        }
+        machine.up(0, x - 280f, y, t + 10)
+    }
+
+    @Test fun oneLanguageHoldThenDragMovesTheCursor() {
+        useCaptureDensity(languages = 1)
+        holdThenDragSpaceLeft(holdMs = 300)
+        // 280 px at 11 dp (33 px) per character.
+        assertEquals(-8, cursorTotal())
+        assertTrue(events.contains("trackpad:true"))
+        assertEquals("trackpad:false", events.last { it.startsWith("trackpad") })
+        assertFalse(events.contains("spaceLongPress"))
+        assertFalse(events.contains("haptic:LONG_PRESS"))
         assertEquals("", typed.toString())
+    }
+
+    @Test fun oneLanguageLongStillHoldDoesNothingAndTypesASpace() {
+        useCaptureDensity(languages = 1)
+        down(0, "SPACE", 0)
+        runTimersUntil(1_200)
+        assertFalse(events.contains("spaceLongPress"))
+        assertFalse(events.any { it.startsWith("haptic:") })
+        up(0, "SPACE", 1_200)
+        assertEquals(" ", typed.toString())
+    }
+
+    @Test fun twoLanguagesHoldThenDragMovesTheCursorWithoutTheCard() {
+        useCaptureDensity(languages = 2)
+        holdThenDragSpaceLeft(holdMs = 300)
+        assertEquals(-8, cursorTotal())
+        assertFalse(events.contains("spaceLongPress"))
+        assertFalse(events.contains("spaceLongPressCancelled"))
+        assertEquals("", typed.toString())
+    }
+
+    @Test fun twoLanguagesLongPressFiresOnceAndASidewaysDragStillMovesTheCursor() {
+        useCaptureDensity(languages = 2)
+        down(0, "SPACE", 0)
+        runTimersUntil(499)
+        assertFalse(events.contains("spaceLongPress"))
+        runTimersUntil(600)
+        assertEquals(1, events.count { it == "spaceLongPress" })
+        assertEquals(1, events.count { it == "haptic:LONG_PRESS" })
+        val (x, y) = center("SPACE")
+        // Small moves after it fired keep the card.
+        move(0, x - 20f, y + 5f, 650)
+        assertFalse(events.contains("spaceLongPressCancelled"))
+        // Past trackpadStart (12 dp = 36 px) sideways: the card closes and the cursor follows.
+        move(0, x - 40f, y, 700)
+        assertEquals(listOf("spaceLongPressCancelled", "trackpad:true", "cursor:-1"), events.takeLast(3))
+        move(0, x - 140f, y, 780)
+        assertEquals(-4, cursorTotal())
+        machine.up(0, x - 140f, y, 800)
+        assertEquals("trackpad:false", events.last())
+        assertEquals(1, events.count { it == "spaceLongPress" })
+        assertEquals("", typed.toString())
+    }
+
+    @Test fun twoLanguagesLongPressThenLiftTypesNothing() {
+        useCaptureDensity(languages = 2)
+        down(0, "SPACE", 0)
+        runTimersUntil(500)
+        assertTrue(events.contains("spaceLongPress"))
+        lift(0, 900)
+        assertEquals("", typed.toString())
+        assertFalse(events.contains("spaceLongPressCancelled"))
+    }
+
+    @Test fun spaceLongPressSettingIsReadWhenSpaceGoesDown() {
+        // KeyboardView refreshes the setting on every touch-down (emoji search or a language toggled
+        // since): a space pressed while it is off neither buzzes nor swallows its space, and turning it
+        // on mid-hold changes nothing for the finger already down.
+        useCaptureDensity(languages = 2)
+        machine.config.spaceLongPressEnabled = false
+        down(0, "SPACE", 0)
+        machine.config.spaceLongPressEnabled = true
+        runTimersUntil(1_200)
+        assertFalse(events.contains("spaceLongPress"))
+        assertFalse(events.any { it.startsWith("haptic:") })
+        up(0, "SPACE", 1_200)
+        assertEquals(" ", typed.toString())
+
+        // The next press sees it on; turning it off mid-hold does not disarm that press either.
+        down(0, "SPACE", 2_000)
+        machine.config.spaceLongPressEnabled = false
+        runTimersUntil(2_500)
+        assertEquals(1, events.count { it == "spaceLongPress" })
+        lift(0, 2_600)
+        assertEquals(" ", typed.toString())
+    }
+
+    @Test fun movingPastTouchSlopCancelsTheSpaceLongPress() {
+        useCaptureDensity(languages = 2)
+        val (x, y) = center("SPACE")
+        // Jitter inside the 8 dp (24 px) slop keeps it armed.
+        down(0, "SPACE", 0)
+        move(0, x + 10f, y - 10f, 100)
+        runTimersUntil(500)
+        assertEquals(1, events.count { it == "spaceLongPress" })
+        lift(0, 600)
+
+        // An upward drift past the slop (not a trackpad drag) cancels it; lifting still types a space.
+        events.clear()
+        down(0, "SPACE", 1_000)
+        move(0, x, y - 30f, 1_100)
+        assertEquals(KeyTouchMachine.NO_DEADLINE, machine.nextDeadline())
+        runTimersUntil(2_000)
+        assertFalse(events.contains("spaceLongPress"))
+        machine.up(0, x, y - 30f, 2_000)
+        assertEquals(" ", typed.toString())
+    }
+
+    @Test fun spaceLongPressUsesItsOwnDelayAndTheGlobeKeepsTheKeyDelay() {
+        board.rows = place(lettersWithGlobe)
+        machine.config.spaceLongPressEnabled = true
+        assertEquals(500L, machine.config.spaceLongPressMs)
+        down(0, "SPACE", 0)
+        assertEquals(500L, machine.nextDeadline())
+        lift(0, 100)
+        down(0, "LANGUAGE", 200)
+        assertEquals(500L, machine.nextDeadline())
+        runTimersUntil(500)
+        assertEquals(1, events.count { it == "spaceLongPress" })
+        lift(0, 700)
+        assertFalse(events.contains("switch:LANGUAGE"))
+    }
+
+    @Test fun everyLongPressGivesExactlyOneHaptic() {
+        board.rows = place(lettersWithGlobe)
+        machine.config.spaceLongPressEnabled = true
+        fun longPress(key: String, at: Long): List<String> {
+            events.clear()
+            down(0, key, at)
+            runTimersUntil(at + 1_000)
+            lift(0, at + 1_100)
+            return events.filter { it.startsWith("haptic:") }
+        }
+        assertEquals(listOf("haptic:LONG_PRESS"), longPress("e", 0))
+        assertEquals(listOf("haptic:LONG_PRESS"), longPress("SPACE", 5_000))
+        assertEquals(listOf("haptic:LONG_PRESS"), longPress("LANGUAGE", 10_000))
+        // The down feedback is separate (key sound / press haptic), once per key.
+        assertEquals(1, events.count { it.startsWith("feedback:") })
+    }
+
+    @Test fun globeTapSwitchesLanguageOnRelease() {
+        board.rows = place(lettersWithGlobe)
+        down(0, "LANGUAGE", 0)
+        assertFalse(events.contains("switch:LANGUAGE"))
+        lift(0, 80)
+        assertEquals(1, events.count { it == "switch:LANGUAGE" })
     }
 
     @Test fun slidingOffEnterCancelsIt() {

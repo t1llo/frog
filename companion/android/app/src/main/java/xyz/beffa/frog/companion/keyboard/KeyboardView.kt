@@ -50,6 +50,8 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         fun onSymbolChordEnd()
         fun onCursor(delta: Int)
         fun onSpaceLongPress()
+        /** The space long-press turned into a cursor drag: close what [onSpaceLongPress] opened. */
+        fun onSpaceLongPressCancelled() {}
         fun onDeleteRelease()
         /** Whether a held Delete still has something to remove (no repeat buzz at the start of the field). */
         fun canDeleteBeforeCursor(): Boolean = true
@@ -483,12 +485,18 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
 
     // region touch
 
-    /** Long-press delay for accents, space and globe; Gboard's default is 300 ms (a future setting). */
+    /** Long-press delay for accents and the globe; Gboard's default is 300 ms (a future setting). */
     var longPressDelayMs: Long
         get() = touchConfig.longPressMs
         set(value) {
             touchConfig.longPressMs = value.coerceIn(100L, 1_000L)
         }
+
+    /**
+     * Whether holding space may open the language card (the service answers: 2+ languages, as on Gboard).
+     * Asked on every touch-down, so it always reflects the current languages and panels.
+     */
+    var spaceLongPressAvailable: () -> Boolean = { false }
 
     private val touchConfig = TouchConfig(theme.density)
 
@@ -543,16 +551,15 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         override fun switchKey(type: KeyType) = listener.onSwitch(type)
         override fun symbolChordEnd() = listener.onSymbolChordEnd()
         override fun spaceLongPress() = listener.onSpaceLongPress()
+        override fun spaceLongPressCancelled() = listener.onSpaceLongPressCancelled()
         override fun trackpad(active: Boolean) {
+            // Gboard keeps every key label at full strength during the cursor drag (only space shows
+            // pressed), so spaceTrackpadActive stays off and drawKey dims nothing.
             if (active) {
                 listener.onCursorDragStart()
             } else {
                 flushCursor()
                 listener.onCursorDragEnd()
-            }
-            if (spaceTrackpadActive != active) {
-                spaceTrackpadActive = active
-                invalidate()
             }
         }
         override fun cursor(steps: Int) {
@@ -571,6 +578,9 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
     }
 
     private val machine = KeyTouchMachine(board, output, touchConfig)
+
+    /** A finger holds ?123 (a chord): typing on the symbols page must not switch back meanwhile. */
+    val isSymbolKeyHeld: Boolean get() = machine.isSymbolKeyHeld
 
     /** True while the machine runs; a layout swap requested meanwhile cancels touches only after it returns. */
     private var dispatching = false
@@ -643,6 +653,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         val id = event.getPointerId(i)
         val x = event.getX(i)
         val y = event.getY(i)
+        touchConfig.spaceLongPressEnabled = spaceLongPressAvailable()
         machine.down(id, x, y, event.eventTime)
         // Glide: a letter touch may become a glide (never while a long-press panel owns the keyboard).
         val letter = !machine.blocksGlide(id) && slotAt(x, y)?.let { isGlideLetter(it.key) } == true
