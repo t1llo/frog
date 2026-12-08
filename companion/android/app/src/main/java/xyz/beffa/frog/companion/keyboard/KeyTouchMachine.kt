@@ -57,7 +57,8 @@ interface TouchOutput<S : Any> {
     fun selectMoreKey(index: Int)
     fun hideMoreKeys()
     /**
-     * The long-press panel's choice was just typed (in the same event, before this): the panel closes,
+     * The long-press panel's text choice was just typed (in the same event, before this; a shortcut
+     * choice closes it with [hideMoreKeys] instead): the panel closes,
      * though it may stay on screen a moment while the strip updates under it (Gboard). It no longer
      * owns any touch.
      */
@@ -637,9 +638,12 @@ class KeyTouchMachine<S : Any>(
                     val i = moreKeys.selected
                     moreKeysOwner = null
                     if (i >= 0 && i < p.choices.size) {
-                        // Typed on the lift itself, before the panel goes, as Gboard does.
-                        out.commitChoice(p.choices[i])
-                        out.closeMoreKeysAfterChoice()
+                        // Typed on the lift itself, before the panel goes, as Gboard does. Only typed
+                        // text may leave the panel on screen a moment: a shortcut (emoji, one-handed,
+                        // settings) can switch or resize the keyboard, so its panel goes at once.
+                        val choice = p.choices[i]
+                        out.commitChoice(choice)
+                        if (Choice.shortcutOf(choice) != null) out.hideMoreKeys() else out.closeMoreKeysAfterChoice()
                     } else {
                         out.hideMoreKeys()
                     }

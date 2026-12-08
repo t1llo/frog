@@ -1259,6 +1259,31 @@ class KeyTouchMachineTest {
         assertEquals(listOf("hideMoreKeys"), events.filter { it.startsWith("text:") || it.endsWith("MoreKeys") })
     }
 
+    @Test fun aTypedTextChoiceLetsThePanelLingerButAShortcutClosesItAtOnce() {
+        // Text: typed in the lift's own event, then the panel may stay on screen a moment (Gboard).
+        down(0, "e", 0)
+        machine.onTimer(300)
+        events.clear()
+        up(0, "e", 400)
+        assertEquals(listOf("text:3", "closeMoreKeys"), events.filter { it.startsWith("text:") || it.endsWith("MoreKeys") })
+        // A shortcut (the comma's settings) can switch or resize the keyboard, so its panel goes at once.
+        val settings = Choice.shortcut(ShortcutKind.SETTINGS)
+        board.rows = place(
+            letters.dropLast(1) + listOf(
+                listOf(
+                    Key(KeyType.TO_SYMBOLS, "?123", 1.5f), Key.char(",", more = "$settings ${Choice.shortcut(ShortcutKind.EMOJI)}"),
+                    Key(KeyType.EMOJI), Key(KeyType.SPACE, width = 4f), Key.char("."), Key(KeyType.ENTER, width = 1.5f),
+                ),
+            ),
+        )
+        down(0, ",", 1_000)
+        machine.onTimer(1_300)
+        events.clear()
+        up(0, ",", 1_400)
+        assertEquals(listOf("text:$settings", "hideMoreKeys"), events.filter { it.startsWith("text:") || it.endsWith("MoreKeys") })
+        assertFalse(machine.isMoreKeysOpen)
+    }
+
     @Test fun aTypedChoiceLeavesNoPanelOwningTouches() {
         down(0, "e", 0)
         machine.onTimer(300)
