@@ -319,13 +319,19 @@ class WordPredictor(
 
     /**
      * A valid word the words before it make a contraction, as Gboard: "I think its fine" -> "it's", but
-     * "its" at a field start or in "wagged its tail" stays. Unless the person keeps the word as typed.
+     * "its" at a field start or in "wagged its tail" stays. Unless the person keeps the word as typed right
+     * after that word (an undone correction counts twice); writing the possessive elsewhere does not count.
      */
     private fun contractionInContext(typed: String, key: String, context: TypingContext): String? {
         val (target, after) = CONTRACTIONS_IN_CONTEXT[key] ?: return null
         val previous = context.previous ?: return null
-        if (UserHistory.keyOf(previous) !in after || lexicons.none { it.language == "en" }) return null
-        if (history.count(typed) >= UserHistory.EXPLICIT) return null
+        val trigger = UserHistory.keyOf(previous)
+        if (trigger !in after.words || lexicons.none { it.language == "en" }) return null
+        // "the company said its", "make sure its battery": a possessive unless a person thinks or says it.
+        val subject = context.beforePrevious?.let(UserHistory::keyOf)
+        if (trigger in after.needSubject && subject !in SUBJECT_PRONOUNS) return null
+        if (subject != null && subject in after.notAfter) return null
+        if (history.pairCount(previous, typed) >= UserHistory.EXPLICIT) return null
         return TextRules.matchCase(target, typed, locale)
     }
 
@@ -913,8 +919,24 @@ class WordPredictor(
          * without its apostrophe ("I think its fine", "I'm sure its late"): [contractionInContext].
          */
         private val CONTRACTIONS_IN_CONTEXT = mapOf(
-            "its" to ("it's" to setOf("think", "guess", "hope", "believe", "suppose", "bet", "sure", "know", "said")),
+            "its" to (
+                "it's" to ContractionContext(
+                    words = setOf("think", "guess", "hope", "believe", "suppose", "bet", "sure", "know", "said"),
+                    // "I know its", "she said its", but "I know its name" is rare, "the company said its" is not.
+                    needSubject = setOf("know", "said"),
+                    // "make sure its battery": what follows is the object, so "its" stays.
+                    notAfter = setOf("make", "makes", "making", "made"),
+                )
+            ),
         )
+
+        /**
+         * After which [words] a contraction is typed without its apostrophe; [needSubject] of them only with
+         * a personal pronoun right before ("I know its"), and none of them right after [notAfter].
+         */
+        private class ContractionContext(val words: Set<String>, val needSubject: Set<String>, val notAfter: Set<String>)
+
+        private val SUBJECT_PRONOUNS = setOf("i", "you", "he", "she", "we", "they")
 
         /**
          * Unigram cost (-ln P) above which an entry is rare: a capitalised one ("Kim" 13.3, "Fifi", "Huck")

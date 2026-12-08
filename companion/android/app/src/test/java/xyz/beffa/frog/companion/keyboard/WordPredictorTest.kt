@@ -56,9 +56,22 @@ class WordPredictorTest {
         for (before in listOf("the dog wagged ", "the company and ", "on ", "the city lost ", "one of ")) {
             assertNull(before, auto("its", TextRules.typingContext(before)))
         }
-        // Someone who writes "its" there on purpose keeps it.
+        // A possessive after a thing that says or knows, or after "make sure": "the company said its results".
+        for (before in listOf("the company said ", "the report said ", "make sure ", "makes sure ", "we know ")) {
+            val want = if (before == "we know ") "it's" else null
+            assertEquals(before, want, auto("its", TextRules.typingContext(before)))
+        }
+        // Someone who writes "its" there on purpose keeps it (an undone correction counts as explicit).
         val keeps = UserHistory().apply { learn("its", "think", UserHistory.EXPLICIT) }
         assertNull(auto("its", TextRules.typingContext("I think "), english(keeps)))
+        // Writing the possessive elsewhere, however often, does not turn the correction off.
+        val possessive = UserHistory().apply {
+            repeat(5) {
+                learn("its", "wagged", beforePrevious = "dog")
+                learn("its", null)
+            }
+        }
+        assertEquals("it's", auto("its", TextRules.typingContext("I think "), english(possessive)))
     }
 
     @Test fun leavesValidWordsAndChatSpellingAlone() {
