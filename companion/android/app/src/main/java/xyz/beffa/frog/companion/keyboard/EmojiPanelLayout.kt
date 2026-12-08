@@ -128,13 +128,43 @@ object EmojiPanelLayout {
     const val BAR_HEIGHT_DP = 134f / 3f
     /** A section's label band: 77 px, so labels and rows land where Gboard's do (rows 45 dp below it). */
     const val SECTION_HEIGHT_DP = 77f / 3f
+    /**
+     * Gboard's rows are a whole 135 px apart at density 3, not 135.67: on emoji__gboard the plain faces'
+     * ink tops sit at y 1373, 1508, 1643, 1778, 1913 and 2048 (21 px under each row's top). The odd row
+     * that looks 1-3 px off (rolling on the floor, the tongue faces, melting face, hearts) is that
+     * glyph's own drawing in Gboard's bundled emoji font, not the row.
+     */
     const val ROW_HEIGHT_DP = 45f
-    /** Section label: cap tops 25 px below the section top, glyphs from x 38 (1.5 px of tracking per letter). */
-    const val LABEL_X_DP = 12.3f
+    /**
+     * Section label: cap tops 25 px below the section top. "SMILEYS AND EMOTIONS" spans x 37-529
+     * (493 px) on Gboard; at 0.102 em of tracking Frog's ran 38-540 (503 px). 20 letters put 19
+     * tracking steps between the first and last glyph, so 10 px less is 10 / 19 / 36 px = 0.0146 em
+     * less; the start moves left by 1 px, half of it from the smaller half-step before the first glyph.
+     */
+    const val LABEL_X_DP = 36.17f / 3f
     const val LABEL_BASELINE_DP = 17.17f
-    const val LABEL_TRACKING_EM = 0.102f
+    const val LABEL_TRACKING_EM = 0.0874f
     /** Emoji sit 1 px lower than their row's centre by font metrics, as Gboard's do (21 px under a 135 px row's top). */
     const val EMOJI_DROP_DP = 1f / 3f
+
+    /** Top of row [row] of a section whose label band starts at [sectionTop] (px). */
+    fun rowTop(sectionTop: Float, row: Int, density: Float): Float =
+        sectionTop + (SECTION_HEIGHT_DP + row * ROW_HEIGHT_DP) * density
+
+    /**
+     * The corner mark of an emoji with skin tones or genders: a right triangle with 12.5 px legs at
+     * density 3, its right edge 56.4 px right of the cell's centre and its bottom 66.25 px under the
+     * row's centre (1.25 px above the row's bottom), in Material's outline tone. Measured on
+     * skin_tone__gboard: edges at x 129.75 / 246.75 / 362.75 for the first three columns and y 1485.75
+     * for the row from 1352, in both themes.
+     */
+    const val MARK_SIZE_DP = 12.5f / 3f
+    const val MARK_RIGHT_DP = 56.42f / 3f
+    const val MARK_BOTTOM_DP = 66.25f / 3f
+
+    /** The mark's right edge for a cell centred at [cx], and its bottom for a row centred at [cy] (px). */
+    fun markRight(cx: Float, density: Float) = cx + MARK_RIGHT_DP * density
+    fun markBottom(cy: Float, density: Float) = cy + MARK_BOTTOM_DP * density
 
     // Skin tone and gender popup ---------------------------------------------------------------------------
 

@@ -95,8 +95,17 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
             ContextCompat.getColor(context, android.R.color.system_surface_container_lowest_dark)
         else -> ColorUtils.blendARGB(theme.background, 0xFF000000.toInt(), 0.55f)
     }
-    private val labelColor = ColorUtils.blendARGB(theme.hintInk, gridBg, 0.27f)
-    private val markColor = ColorUtils.blendARGB(theme.hintInk, gridBg, 0.55f)
+    /**
+     * Section labels and the skin-tone corner marks share Material's outline tone on Gboard (#75777F /
+     * #8F9099 in the captures): the wallpaper's on Dynamic Color, else the hint ink toward the grid.
+     */
+    private val labelColor: Int =
+        if (theme.style == KeyboardThemeStyle.DYNAMIC && Build.VERSION.SDK_INT >= 31) {
+            ContextCompat.getColor(context, if (theme.dark) android.R.color.system_neutral2_400 else android.R.color.system_neutral2_500)
+        } else {
+            ColorUtils.blendARGB(theme.hintInk, gridBg, 0.27f)
+        }
+    private val markColor = labelColor
     private val iconColor = theme.hintInk
     /** A pressed or long-pressed cell: Gboard's state layer (#C6C6C8 on white, #424349 on near-black). */
     private val pressedCell = ColorUtils.blendARGB(gridBg, theme.ink, EmojiPanelLayout.PRESSED_INK)
@@ -522,6 +531,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         private val labelPaint = labelPaint()
         private val pressPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pressedCell }
         private val markPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = markColor }
+        private val markSize = dp(EmojiPanelLayout.MARK_SIZE_DP)
 
         private var pressedSection = -1
         private var pressedIndex = -1
@@ -541,7 +551,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
 
         init {
             // Corner mark for emoji with variants: a small right triangle, drawn translated per cell.
-            val m = dp(4.5f)
+            val m = markSize
             mark.moveTo(m, 0f)
             mark.lineTo(m, m)
             mark.lineTo(0f, m)
@@ -615,7 +625,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
                 val firstRow = ((clip.top - top - sectionH) / rowH).toInt().coerceAtLeast(0)
                 val lastRow = ((clip.bottom - top - sectionH) / rowH).toInt().coerceAtMost(rows - 1)
                 for (row in firstRow..lastRow) {
-                    val cy = top + sectionH + (row + 0.5f) * rowH
+                    val cy = EmojiPanelLayout.rowTop(top, row, theme.density) + rowH / 2f
                     val start = row * columns
                     val end = min(sec.items.size, start + columns)
                     for (i in start until end) {
@@ -636,7 +646,10 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
                             canvas.drawText(sec.items[i], cx, cy + emojiDy, emojiPaint)
                             if (sec.cells?.get(i)?.hasVariants == true) {
                                 canvas.save()
-                                canvas.translate(cx + glyphPx / 2f - dp(1.5f), cy + glyphPx / 2f - dp(1.5f))
+                                canvas.translate(
+                                    EmojiPanelLayout.markRight(cx, theme.density) - markSize,
+                                    EmojiPanelLayout.markBottom(cy, theme.density) - markSize,
+                                )
                                 canvas.drawPath(mark, markPaint)
                                 canvas.restore()
                             }
