@@ -8,13 +8,22 @@ nothing was run on a device (the lead owns adb and the emulator).
 Round 4 showed whatever word half the path happened to fit while gliding ("hajj", "wiki", "weepy",
 "whorl", "wort", "he'll"), and after the lift it offered words of any rarity.
 
-- **Live word** (`GlideRules.liveGuess`). Only common words are shown, meaning prior >= `COMMON_PRIOR`
-  (-7.5, about rank 1800). Among the common words within `LIVE_MARGIN` (6) of the best score whose path
-  fit is no worse than -`LIVE_MIN_FIT` (8), it picks the one with the best score + 0.5 x prior, and an
-  apostrophe form gives way to its plain twin. A rare best word is shown only when it fits the path
-  closely (fit >= -1.5) and beats every common candidate by `LIVE_RARE_MARGIN` (8).
-  `GestureDecoder.Candidate` now carries its `fit` (the score without prior and context) so the rule
-  can tell a close fit from a common word.
+- **Live word** (`GlideLiveGuess`, one per keyboard, over `GlideRules.liveGuess`; revised after
+  review, see below). A word is common (`GestureDecoder.Candidate.common`, `GlideIndex.common`) when
+  its prior in its own language, before a second language's penalty, is >= `COMMON_PRIOR` (-7.5, about
+  rank 1800); the person's learned words are all common. Each update shows the best-scoring common
+  word within `LIVE_MARGIN` (6) of the best score whose fit is no worse than -`LIVE_MIN_FIT` (8), an
+  apostrophe form giving way to its plain twin. A rare best word shows instead when no such common
+  word is within `LIVE_RARE_LEAD` (5) and it fits as a finished glide does: fit >= -`LIVE_RARE_FIT` (3)
+  and a lead of `LIVE_RARE_CLEAR` (4) over any other word, or fit >= -8 with a lead of
+  `LIVE_CLEAR_LEAD` (6) (long words). Rare names need fit >= -1.5 and a lead of 8; rare acronyms never
+  show. And a word that stays the decoder's best from one update to the next, its fit not falling by
+  more than 0.5, shows whatever its frequency (`GlideRules.steadyShows`: fit >= -4, or >= -8 with a
+  lead of 5): the path keeps meaning it, as on the way into the last key, while a rare word half the
+  path fits for a moment ("wiki") fits worse with the next step. The glide's first live word may be any
+  common word within fit -`LIVE_FIRST_MIN_FIT` (15), so one is up at once, as Gboard's is.
+  `GestureDecoder.Candidate` carries its `fit` (the score without prior and context) and its context
+  `bonus`.
 - **Live decode** (`GlideEngine.decodeLive`). Decodes 12 candidates with margin 8 on the worker. The
   update cadence is unchanged (50 ms). At 100 ms the last live word before the lift on `world` was
   "working".
@@ -31,16 +40,48 @@ Round 4 showed whatever word half the path happened to fit while gliding ("hajj"
 - **Results**:
   - rec_glide `world` after the lift offers {works, worlds} (Gboard offers the same two).
   - `hello` offers help and hero, or help and hell; all are common.
-  - The live words are common, and the last one before the lift is the typed word:
-    - hello: he, hey, hell, hello;
+  - The live words are common, and the last one before the lift is the typed word (34 ms events):
+    - hello: hug, her, he, hey, hell, hello;
     - world: wet, why, who, weekly, wrote, worry, work, working, world.
   - The eval decodes clean 30/30 and hard 30/30. Holdout is 58/60; the two misses (there#5003 and
     happy#5027) don't come from this round, since decode scoring is unchanged.
 - **Tests**:
   - `GlideLiveTest.recGlideShowsCommonWordsEndingOnTheWord` (events 17, 34, 45 and 60 ms apart, and
     every prefix);
+  - `GlideLiveTest.aRareWordGlidedToTheEndIsTheLastLiveWord`, `learnedAndSecondLanguageWordsShowLive`,
+    `noRareWordShowsUpWhileGlidingHelloOrWorld`, `theFirstLiveWordComesAsSoonAsGboardsFirstRealOne`;
   - `GlideDeviceStrokeTest.recGlideOffersCommonAlternatives`;
   - `GlideSessionTest`.
+
+### After review
+
+The first cut held back every rare word unless the path fitted it almost perfectly (fit >= -1.5) and
+it beat every common word by 8. Finished glides of uncommon words fit at -2 to -4, so the live word was
+a different common word ("glide" showed "glove", "threats" showed "that's") or stayed on a stale one
+(penguin). That hit learned words too (typed three times they rank about 2000, prior -7.62) and a
+second language, whose penalty of 1.2 left it about 550 common words. And the extra prior weight in
+the live ranking turned some common words into more common ones.
+
+Fitted on JVM replays through `GlideInput` (synthetic finger glides of 2500 dictionary words with
+aiming error, events at the trace's own pace, plus the rec_glide and eval strokes):
+
+| Rule | the live word ends on a rare typed word | rec_glide hello/world |
+|---|---|---|
+| round 4 (always the best word) | 95-97% | hajj, wiki, weepy, wept, wort, whorl |
+| first r5 cut | about 10% | clean |
+| now | 80-90% (220 of 244 in the test sample) | clean |
+
+The rest are glides lifted soon after the last 50 ms update, which showed the word before; the lift
+then types the word. German words common in German end on the word 16 of 16 times in a bilingual
+index, learned words too. The first live word is up within 100 ms on every eval hello and world (was
+150 ms on the hesitant noisy hello).
+
+Also fixed: a word in two lexicons (a learned word the dictionary has too) kept the later lexicon's
+score and fit but the earlier one's prior, so the alternatives' ranking back-derived a wrong context
+bonus; candidates now carry their `bonus` and keep score, fit, prior and bonus from one source. After a
+lift with a resting finger (the whole ribbon at the 0.3 floor) the ribbon was gone in 250 ms and the
+view kept drawing an invisible trail until 700 ms; the fade now subtracts what the head had at the lift
+(`GlideTrail.liftBase`), so it fades over the same time and stops once nothing shows.
 
 ## R5-18: the trail as Gboard draws it
 
@@ -148,8 +189,11 @@ the ribbon wider to make up for a slow recording would make it wider than Gboard
 - `TrailPointsTest.afterTheLiftTheInkFadesGentlyAsGboards` (the old grey-level model) is replaced by
   `GlideTrailInkTest`.
 - `GlideRules` (GlideSession.kt): `RARE_NAME_PRIOR` and `LIVE_NAME_MARGIN` are removed, and
-  `COMMON_PRIOR`, `LIVE_*` and `inflections` are added.
-- `GestureDecoder.Candidate` gained `fit`.
-- `GlideIndex` gained `keysOf` and `find(word, scratch, n)`.
-- `GlideEngine.decodeLive` now passes a margin.
-- `FrogKeyboardService` is not touched.
+  `COMMON_PRIOR`, `LIVE_*`, `steadyShows`, `plainTwin` and `inflections` are added.
+- New `glide/GlideLiveGuess.kt`.
+- `GestureDecoder.Candidate` gained `fit`, `common` and `bonus`.
+- `GlideIndex` gained `keysOf`, `find(word, scratch, n)`, `common` and `build(..., commonFrom)`.
+- `GlideEngine`: `decodeLive` passes `LIVE_DECODE_MARGIN`; the learned index is built all common.
+- `FrogKeyboardService`: three lines, a `GlideLiveGuess` field, `reset()` in `onGlideStart`, `next()`
+  in `onGlideUpdate`.
+- `TrailPoints.pieceAlpha` gained a `liftBase` parameter (default: the head alpha).
