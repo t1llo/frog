@@ -820,6 +820,10 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         try {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    // Every sample of this gesture (all its fingers) as it comes, not batched to the next
+                    // vsync: a slide, trackpad drag or glide never runs a frame behind the finger. The
+                    // framework honours this on ACTION_DOWN only, for the whole gesture.
+                    requestUnbufferedDispatch(event)
                     // A new gesture: any pointer still tracked lost its UP.
                     glide.cancel()
                     if (machine.pointerCount > 0) machine.cancelAll()
@@ -830,7 +834,8 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                     if (!glide.isGliding) pointerDown(event, event.actionIndex)
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    // Replay batched samples too, so fast flicks on the trackpad and slides lose no travel.
+                    // Replay historical samples too (should the system still batch some), so fast flicks
+                    // on the trackpad and slides lose no travel.
                     val history = event.historySize
                     for (i in 0 until event.pointerCount) {
                         val id = event.getPointerId(i)
