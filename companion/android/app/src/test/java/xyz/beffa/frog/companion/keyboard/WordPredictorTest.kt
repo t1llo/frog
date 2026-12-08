@@ -321,6 +321,18 @@ class WordPredictorTest {
         assertEquals("I've", auto("ive"))
     }
 
+    @Test fun weakFollowersStayOutOfTheTopThree() {
+        // "hello" is followed by a name or "how", never by the dialogs' "assistant".
+        assertFalse(en.predict(TextRules.typingContext("hello ")).contains("assistant"))
+        // The commonest words follow "the", never a rare one a few sentences start with.
+        val lex = Dictionaries.lexicon("en")
+        val rank = HashMap<Int, Int>()
+        for (r in 0 until 1000) rank[lex.wordByRank(r)] = r
+        for (word in en.predict(TextRules.typingContext("the "))) {
+            assertTrue("the -> $word", (rank[lex.find(UserHistory.keyOf(word))] ?: Int.MAX_VALUE) < 500)
+        }
+    }
+
     @Test fun anAccentedLetterAloneCompletesLikeItsPlainLetter() {
         val accented = en.suggest("ë", TypingContext.NONE)
         assertTrue("${accented.suggestions}", accented.suggestions.isNotEmpty())

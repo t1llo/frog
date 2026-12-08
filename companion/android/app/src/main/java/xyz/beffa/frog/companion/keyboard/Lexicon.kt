@@ -40,6 +40,8 @@ class Lexicon private constructor(
     private val followWord: IntArray,
     private val followCost: ByteArray,
     private val emoji: HashMap<String, List<String>>,
+    /** Strict emoji ([emojiFor]) of the keywords whose strict list differs from their [emoji]. */
+    private val strictEmoji: HashMap<String, List<String>>,
 ) {
     /** Trie node arrays: alphabet code, next sibling (-1 for none), first word index of the subtree. */
     internal val nodeCode: ByteArray
@@ -182,8 +184,14 @@ class Lexicon private constructor(
     /** A forced correction for the lower-case [key] ("im" -> "I'm"), or null. */
     fun whitelisted(key: String): String? = whitelist[key]
 
-    /** Emoji for a lower-case keyword, best first. */
-    fun emojiFor(key: String): List<String> = emoji[key].orEmpty()
+    /**
+     * Emoji for a lower-case keyword, best first: a word, or a phrase the text before the cursor may end with
+     * ("how are you"). [strict] keeps only the emoji CLDR ties to the word itself, by name or as one of a
+     * thing's few keywords ("world" -> 🌎 🌍), never moods or greetings ("hello" has none): for a word shown
+     * on its own, such as a glide's.
+     */
+    fun emojiFor(key: String, strict: Boolean = false): List<String> =
+        (if (strict) strictEmoji[key] ?: emoji[key] else emoji[key]).orEmpty()
 
     /**
      * Continuations of the word at [context] (the first index of its key), or of a sentence start for
@@ -290,6 +298,8 @@ class Lexicon private constructor(
             throw IOException("damaged dictionary", e)
         }
 
+        private fun emojiList(text: String): List<String> = text.split(' ').filter { it.isNotEmpty() }
+
         private fun parse(bytes: ByteArray): Lexicon = Reader(bytes).run {
             if (bytes.size < 5 || bytes[0] != 'F'.code.toByte() || bytes[1] != 'D'.code.toByte() ||
                 bytes[2] != 'I'.code.toByte() || bytes[3] != 'C'.code.toByte()
@@ -395,16 +405,20 @@ class Lexicon private constructor(
             }
             quadFirst[quadCount] = followWord.size
             val emoji = HashMap<String, List<String>>()
+            val strictEmoji = HashMap<String, List<String>>()
             repeat(u16()) {
                 val keyword = utf8()
-                emoji[keyword] = utf8().split(' ').filter { it.isNotEmpty() }
+                val text = utf8()
+                val bar = text.indexOf('|')
+                emoji[keyword] = emojiList(if (bar < 0) text else text.substring(0, bar))
+                if (bar >= 0) strictEmoji[keyword] = emojiList(text.substring(bar + 1))
             }
             if (pos != bytes.size) throw IOException("trailing bytes in dictionary")
             val ranks = followWord.toArray()
             Lexicon(
                 language, version, alphabet, n, codes.copyOf(total), keyStart, costs, flags, explicit, whitelist,
                 bigramContext, bigramFirst, trigramContext, trigramFirst, quadContext, quadFirst, backoff.toArray(),
-                ranks, followCost.toArray(), emoji,
+                ranks, followCost.toArray(), emoji, strictEmoji,
             ).also { lexicon ->
                 // N-gram words are stored by frequency rank; map them to word indices now that ranks exist.
                 for (i in ranks.indices) ranks[i] = lexicon.wordByRank(ranks[i])

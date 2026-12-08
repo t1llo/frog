@@ -70,6 +70,35 @@ class DictionaryTest {
         assertTrue(Dictionaries.lexicon("de").emojiFor("hallo").isNotEmpty())
     }
 
+    @Test fun ranksEmojiByHowCommonTheyAreWithTheRegionsGlobeFirst() {
+        val en = Dictionaries.lexicon("en")
+        // The globes are what people send for "world", the Americas first in English; the world map trails.
+        assertEquals(listOf("🌎", "🌍"), en.emojiFor("world"))
+        assertEquals(listOf("🌎", "🌍"), en.emojiFor("earth"))
+        assertEquals("🌍", Dictionaries.lexicon("de").emojiFor("erde").firstOrNull())
+        // An emoji people send often beats a rarer one CLDR ties as closely to the word.
+        assertEquals("🌙", en.emojiFor("moon").first())
+        assertEquals("⚽", en.emojiFor("ball").first())
+        assertEquals("🎃", en.emojiFor("halloween").first())
+    }
+
+    @Test fun strictEmojiAreTheOnesTheWordNames() {
+        val en = Dictionaries.lexicon("en")
+        assertEquals(listOf("🌎", "🌍"), en.emojiFor("world", strict = true))
+        assertEquals(listOf("🍕"), en.emojiFor("pizza", strict = true))
+        // A greeting is only a keyword of faces and gestures ("hello": 👋 🤗), never their name.
+        assertEquals(listOf("👋", "🤗"), en.emojiFor("hello"))
+        assertTrue(en.emojiFor("hello", strict = true).isEmpty())
+        assertTrue(en.emojiFor("thanks", strict = true).isEmpty())
+    }
+
+    @Test fun carriesEmojiForPhrases() {
+        val en = Dictionaries.lexicon("en")
+        assertEquals(listOf("👋", "☺️"), en.emojiFor("how are you"))
+        assertTrue(en.emojiFor("how are you", strict = true).isEmpty())
+        assertTrue(en.emojiFor("you").isEmpty())
+    }
+
     @Test fun rejectsFilesThatAreNotDictionaries() {
         assertThrows { Lexicon.read(ByteArray(0)) }
         assertThrows { Lexicon.read("hello world".toByteArray()) }

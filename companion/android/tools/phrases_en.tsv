@@ -1,0 +1,284 @@
+# Everyday text messages for English next-word predictions, written for Frog from general knowledge
+# (MIT like the rest of Frog; no corpus, keyboard or other product's output was used).
+#
+# The corpora behind en.dict are a language-learning sentence collection and task dialogs with a booking
+# assistant: they know "talk to you about" and "i am looking for", but rarely the short replies, check-ins and
+# plans people text each other. This list adds that register. Each line is one message, counted from the start
+# of a sentence; the weight says how common the message is in everyday texting (1 occasional, 2 common,
+# 3 very common), and each weight point counts as PHRASE_UNIT in build_dictionaries.py: enough to lead a
+# specific chat context, never to override a common one.
+#
+# A line may not contain a context of NextWordEvalTest.HOLD_OUT followed by another word (the test reads this
+# file and checks it), so the hold-out keeps measuring the corpora. Words must be in the dictionary.
+#
+# message	weight
+hey how are you	3
+hi how are you	3
+hello how are you	2
+how are you	3
+how are you doing	3
+how are you feeling	2
+how are you today	1
+hey how is it going	1
+hi how is it going	1
+hello how is everything	1
+how is it going	3
+how is everything	1
+how is your day	1
+how is work	1
+good morning	3
+good morning how did you sleep	1
+good night	2
+good night sleep well	1
+good evening	1
+sleep well	1
+sweet dreams	1
+did you sleep well	1
+did you get home safe	1
+did you eat	1
+did you see my message	1
+did you get my text	1
+have you eaten yet	1
+where are you	3
+where are you now	1
+are you free tonight	2
+are you free tomorrow	1
+are you free this weekend	1
+are you coming	2
+are you coming tonight	1
+are you still coming	1
+are you coming home	1
+are you home	2
+are you ok	2
+are you okay	2
+are you there	1
+are you there yet	1
+are you busy	1
+are you awake	1
+are you sure	1
+are you hungry	1
+are you going to the party	1
+are you feeling better	1
+are we still on for tonight	1
+are we still meeting	1
+on my way	3
+on my way home	1
+on my way now	1
+i am on my way	1
+i am here	1
+i am at home	1
+i am going home	1
+i am going to be late	1
+i am going to the gym	1
+i am so tired	1
+i am not sure	1
+i am outside	1
+i am almost there	1
+i'm here	2
+i'm outside	1
+i'm on my way	2
+i'm home	2
+i'm going to bed	1
+i'm going to the store	1
+i'm leaving now	1
+i'm done	1
+i'm almost done	1
+i'm busy	1
+i'm driving	1
+i'm hungry	1
+i'm sure	1
+i'm excited	1
+i'm good thanks	1
+i'm good how are you	1
+i'm fine thanks	1
+i'm doing well	1
+i'm okay	1
+i'm feeling better	1
+just got home	2
+just woke up	1
+just finished work	1
+just left	1
+leaving now	1
+going to bed	1
+going to sleep	1
+be there soon	2
+be there in five minutes	1
+we are on our way	1
+we are almost there	1
+we are here	1
+we are going out tonight	1
+see you soon	3
+see you later	3
+see you tomorrow	3
+see you there	2
+see you then	1
+see you tonight	1
+see you next week	1
+see you on monday	1
+see you at five	1
+see you in five minutes	1
+see you guys later	1
+ok see you soon	1
+okay see you then	1
+talk to you later	3
+talk to you soon	2
+talk to you tomorrow	1
+talk later	1
+talk tomorrow	1
+call me when you get home	2
+call me when you can	2
+call me when you're free	1
+call me when you wake up	1
+call me back	2
+call me later	1
+call me if you need anything	1
+call you later	1
+call you tomorrow	1
+text you later	1
+text me when you get home	2
+text me when you are free	1
+text me when you're done	1
+please call me	1
+please call me back	1
+please text me	1
+please let me know	1
+let me know when you get home	2
+let me know if you need anything	2
+let me know what you think	2
+let me know when you are ready	1
+let me know if you can come	1
+let me check	1
+let me see	1
+let me think about it	1
+let me call you back	1
+can i call you	2
+can i call you later	1
+can i come over	1
+can i ask you something	1
+can we talk	1
+can we meet tomorrow	1
+can you send me the address	2
+can you send me a picture	1
+can you send it again	1
+can you call me	2
+can you call me back	1
+can you pick me up	2
+can you help me	1
+can you bring it	1
+can you check	1
+can you please call me	1
+could you send it	1
+should i bring anything	1
+send me the address	1
+send me a picture	1
+send me your location	1
+send it to me	1
+please send me the link	1
+did you send it	1
+i sent it	1
+i'll send it	1
+i'll send you the address	1
+do you want some coffee	1
+do you want me to come	1
+do you want anything	1
+do you have time	1
+do you have a minute	1
+do you know where it is	1
+do you need anything	1
+do you need help	1
+what do you think	2
+what do you wanna eat	1
+where do you wanna go	1
+wanna grab lunch	1
+what are you doing	3
+what are you doing tonight	1
+what are you up to	2
+what are you up to tonight	1
+what are we doing tonight	1
+what are your plans for the weekend	1
+any plans for tonight	1
+where are we going	1
+when are you coming home	1
+when are you free	1
+when do you get off work	1
+how did it go	1
+how much is it	1
+how long will you be	1
+is everything ok	1
+is it ok if i come later	1
+i will be there	1
+i will call you later	1
+i will let you know	1
+i will text you	1
+i'll call you later	1
+i'll call you back	1
+i'll text you later	1
+i'll see you there	1
+i'll call you when i'm done	1
+okay i will	1
+yes i will	1
+will do	1
+sounds good	3
+sounds great	2
+sounds like a plan	1
+okay sounds good	1
+yes sounds good	1
+that works	1
+that works for me	1
+works for me	1
+perfect thanks	1
+awesome thanks	1
+great thanks	1
+cool thanks	1
+got it thanks	1
+thank you	3
+thank you very much	1
+thanks so much	2
+thanks again	1
+you too	1
+same to you	1
+love you	3
+love you too	2
+i love you	3
+i love you too	2
+miss you	1
+miss you too	1
+happy birthday	3
+happy birthday to you	1
+happy anniversary	1
+happy friday	1
+happy holidays	1
+happy thanksgiving	1
+congratulations on your new job	1
+have a good day	2
+have a good night	2
+have a great day	1
+have a good one	1
+have a safe trip	1
+enjoy your day	1
+good luck	2
+good job	1
+good to hear	1
+glad to hear that	1
+that's good	1
+that's amazing	1
+that's so sweet	1
+that is so cute	1
+haha yes	1
+haha that's funny	1
+oh nice	1
+yeah sure	1
+yes i am	1
+not really	1
+so do i	1
+not much you	1
+nothing much	1
+not bad	1
+pretty good	1
+doing good	1
+doing well thanks	1
+good how are you	1
+good and you	1
+so excited	1
+dinner is ready	1
+we should hang out soon	1
