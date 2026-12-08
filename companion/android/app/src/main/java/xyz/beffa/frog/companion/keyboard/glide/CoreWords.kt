@@ -29,6 +29,8 @@ object CoreWords {
             }
 
             override fun emojiFor(word: String): List<String> = lexicon?.emojiFor(word).orEmpty()
+
+            override fun emojiFor(word: String, strict: Boolean): List<String> = lexicon?.emojiFor(word, strict).orEmpty()
         }
     }
 

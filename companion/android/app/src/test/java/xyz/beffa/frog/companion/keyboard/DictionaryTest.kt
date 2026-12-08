@@ -94,6 +94,12 @@ class DictionaryTest {
         assertEquals(listOf("🌎", "🌍"), en.glideLexicon().emojiFor("World", strict = true))
         assertTrue(en.glideLexicon().emojiFor("hello", strict = true).isEmpty())
         assertEquals(listOf("👋", "🤗"), en.glideLexicon().emojiFor("hello"))
+        // As GlideEngine reads it: through the core words added to the English glide lexicon.
+        val glide = xyz.beffa.frog.companion.keyboard.glide.CoreWords.withCoreWords("en", en.glideLexicon())!!
+        assertEquals(listOf("🌎", "🌍"), glide.emojiFor("world", true))
+        assertTrue(glide.emojiFor("hello", true).isEmpty())
+        assertEquals(listOf("👋", "🤗"), glide.emojiFor("hello", false))
+        assertEquals(listOf("👋", "🤗"), glide.emojiFor("hello"))
     }
 
     @Test fun carriesEmojiForPhrases() {
