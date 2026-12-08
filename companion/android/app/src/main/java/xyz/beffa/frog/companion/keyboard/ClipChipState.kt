@@ -3,12 +3,12 @@ package xyz.beffa.frog.companion.keyboard
 /**
  * The bar's centred chip, Gboard's "suggested paste" and its Undo. Like Gboard, each copy is offered
  * once: the offer outlives typing, glides, new fields and the clipboard panel (the strip hides it while
- * suggestions show and brings it back once the strip is idle), and ends only with a paste through the
- * chip, the clip's deletion, a newer copy, an Undo chip taking the slot, or after [CHIP_MS]. A clip
- * from the Mac is offered the same way. After a paste the chip turns into an Undo chip for a few
- * seconds; a run of deletes that took away a whole word offers Undo too ([deleteUndo]). Pure (the caller
- * passes the clock, SystemClock.elapsedRealtime()), so the rules are tested on the JVM; the service only
- * maps the result onto the strip.
+ * suggestions or a delete's Undo show and brings it back once the strip is idle), and ends only with a
+ * paste through the chip, a delete's Undo used in its place, the clip's deletion, a newer copy, or after
+ * [CHIP_MS]. A clip from the Mac is offered the same way. After a paste the chip turns into an Undo
+ * chip for a few seconds; a bulk delete (held or swiped) offers Undo too ([deleteUndo]).
+ * Pure (the caller passes the clock, SystemClock.elapsedRealtime()), so the rules are tested on the JVM;
+ * the service only maps the result onto the strip.
  */
 class ClipChipState {
     /** What the chip offers. [at] is when it appeared, on the caller's clock. */
@@ -27,14 +27,14 @@ class ClipChipState {
     var recent: Recent? = null
         private set
 
-    /** Undo for the text a run of deletes removed; it wins over a clip while it is on offer. */
+    /** Undo for the text a bulk delete removed; it hides the clip on offer while it shows. */
     val deleteUndo = DeleteUndo()
 
     /** The clip chip still on offer at [now]; drops it once its lifetime is over. */
     fun current(now: Long): Recent? {
         val r = recent ?: return null
         if (now - r.at >= lifetime(r)) {
-            recent = null
+            drop()
             return null
         }
         return r
@@ -43,16 +43,17 @@ class ClipChipState {
     /** Milliseconds until the current clip chip expires (at least 50), or null when there is none. */
     fun msUntilExpiry(now: Long): Long? = current(now)?.let { (lifetime(it) - (now - it.at)).coerceAtLeast(50L) }
 
-    /** Milliseconds until the chip changes by itself: a clip expires or a delete's Undo shows up. */
+    /** Milliseconds until the chip changes by itself: a clip expires, or a delete's Undo shows up or goes. */
     fun msUntilChange(now: Long): Long? {
         val expiry = msUntilExpiry(now)
-        val undo = deleteUndo.msUntilShown(now)
+        val undo = deleteUndo.msUntilChange(now)
         return if (expiry == null) undo else if (undo == null) expiry else minOf(expiry, undo)
     }
 
     /**
-     * The strip's chip at [now]. In password fields the clip is masked, one dot per character, so the
-     * strip never holds the secret (the Undo chip shows no text).
+     * The strip's chip at [now]. A delete's Undo takes the slot while it shows; the clip on offer waits
+     * behind it and comes back when the Undo goes unused. In password fields the clip is masked, one dot
+     * per character, so the strip never holds the secret (the Undo chip shows no text).
      */
     fun chip(
         now: Long,
@@ -62,10 +63,7 @@ class ClipChipState {
     ): Strip.Chip? {
         deleteUndo.text(now)?.let {
             // The cursor went elsewhere since the deletes: their Undo is gone (Gboard drops it too).
-            if (deleteUndo.stillAt(selStart, selEnd)) {
-                // The Undo wins the chip; the clip stays on offer unless the Undo is shown ([onUndoShown]).
-                return Strip.Chip(it.take(PREVIEW_CHARS), Strip.ChipKind.UNDO)
-            }
+            if (deleteUndo.stillAt(selStart, selEnd)) return Strip.Chip(it.take(PREVIEW_CHARS), Strip.ChipKind.UNDO)
             deleteUndo.end()
         }
         val r = current(now) ?: return null
@@ -88,12 +86,14 @@ class ClipChipState {
 
     /** A clip that arrived from the Mac at [at] (may be in the past, for a clip that waited). */
     fun onMacClip(text: String, at: Long) {
-        if (text.isNotEmpty()) recent = Recent(text, at, fromMac = true)
+        if (text.isEmpty()) return
+        drop()
+        recent = Recent(text, at, fromMac = true)
     }
 
     /**
      * A tap on the chip at [now]: says what to do and moves on (paste → Undo chip, undo → gone, a
-     * delete's Undo → the deleted text back).
+     * delete's Undo → the deleted text back, and the clip it stood in for is not offered again).
      */
     fun tap(now: Long, selStart: Int = DeleteUndo.UNCHECKED, selEnd: Int = DeleteUndo.UNCHECKED): Tap? {
         if (deleteUndo.text(now) != null) {
@@ -102,7 +102,10 @@ class ClipChipState {
                 deleteUndo.end()
                 return null
             }
-            deleteUndo.take(now)?.let { return Tap.Restore(it) }
+            deleteUndo.take(now)?.let {
+                if (recent?.undo == false) drop()
+                return Tap.Restore(it)
+            }
         }
         // A paste (or its Undo) is input too: any run of deletes is over.
         deleteUndo.end()
@@ -111,17 +114,10 @@ class ClipChipState {
             recent = null
             Tap.Undo(r.text)
         } else {
+            drop()
             recent = Recent(r.text, now, undo = true)
             Tap.Paste(r.text)
         }
-    }
-
-    /**
-     * The strip showed an Undo chip (of deletes) in the chip's slot: like Gboard, the clip on offer does
-     * not come back. An Undo hidden behind suggestions leaves the offer alone.
-     */
-    fun onUndoShown() {
-        if (recent?.undo == false) recent = null
     }
 
     /**
@@ -129,12 +125,12 @@ class ClipChipState {
      * not be offered either ([onLocalCopy]). A Mac clip and a paste's Undo stay.
      */
     fun onHistoryOff() {
-        if (recent?.let { !it.fromMac && !it.undo } == true) recent = null
+        if (recent?.let { !it.fromMac && !it.undo } == true) drop()
     }
 
     /** A clip with [text] was deleted from history. */
     fun onDeleted(text: String?) {
-        if (text != null && recent?.text == text) recent = null
+        if (text != null && recent?.text == text) drop()
     }
 
     /**
@@ -151,6 +147,11 @@ class ClipChipState {
 
     /** Something other than a delete happened: a delete's Undo is no longer offered. */
     fun endDeleteRun() = deleteUndo.end()
+
+    /** The offer on the chip ends. */
+    private fun drop() {
+        recent = null
+    }
 
     companion object {
         /** One offer per copy, for up to five minutes (Gboard still offered a copy 110 s after it). */
@@ -187,10 +188,11 @@ class ClipChipState {
 
 /**
  * Gboard's Undo after a bulk delete. Consecutive deletes (taps, held repeats, a swipe across the
- * delete key) make one run; any other input ends it ([end]). Once the run removed a whole word (the
- * word being typed went entirely, a word's start was crossed, the field start was reached, or a
- * swipe deleted words) and the deleting paused for [SETTLE_MS], the strip offers Undo, which puts the
- * text back at the cursor. A backspace over a single character offers nothing.
+ * delete key) make one run; any other input ends it ([end]). Only a bulk delete offers Undo: a swipe
+ * across Delete, or a held Delete whose repeats reached or crossed a word's start. Taps never do, however
+ * much they took (Gboard's rec_typing: four taps removed "helo", then the next words showed, no Undo).
+ * Once the key is up ([released]) and the deleting paused for [SETTLE_MS], the strip offers Undo for
+ * [SHOW_MS]; it puts the text back at the cursor. A single character is never worth one.
  *
  * The run also keeps where its deletes left the cursor ([cursor]), counted from the first delete's
  * cursor by the deletes alone. Once the deleting has settled, a selection anywhere else (a tap in the
@@ -199,12 +201,15 @@ class ClipChipState {
  */
 class DeleteUndo {
     private val removed = StringBuilder()
-    private var wholeWord = false
+    /** A held Delete reached or crossed a word's start, or a swipe took words: Undo is offered. */
+    private var bulk = false
     private var lastAt = 0L
     private var running = false
+    /** The Delete key is down: its Undo waits for the lift. */
+    private var pressed = false
     // The run as it was before the latest delete, for [unrecordLast].
     private var lastLength = 0
-    private var wholeBefore = false
+    private var bulkBefore = false
 
     /** Where the run's deletes left the cursor; -1 when the first delete's cursor was not known. */
     var cursor = -1
@@ -214,16 +219,17 @@ class DeleteUndo {
     val active: Boolean get() = running
 
     /**
-     * [deleted] went from just before the cursor at [now]. [wordGone]: it finished off a whole word (the
-     * word being typed went entirely, a word was deleted at once, or the delete reached a word's start).
-     * [cursorBefore] is the cursor before this delete; only the run's first delete uses it, later ones
-     * move the run's own [cursor] back, so a stale reading mid-run cannot shift it.
+     * A press of Delete took [deleted] from just before the cursor at [now]; [held]: one of its repeats,
+     * not the touch-down. [wordGone]: it reached a word's start (the word being typed went entirely, a
+     * word was deleted at once, or a space or the field start precedes what it took). [cursorBefore] is
+     * the cursor before this delete; only the run's first delete uses it, later ones move the run's own
+     * [cursor] back, so a stale reading mid-run cannot shift it.
      */
-    fun record(deleted: CharSequence, now: Long, wordGone: Boolean = false, cursorBefore: Int = -1) {
+    fun record(deleted: CharSequence, now: Long, held: Boolean = false, wordGone: Boolean = false, cursorBefore: Int = -1) {
         if (deleted.isEmpty()) return
         if (!running) {
             removed.setLength(0)
-            wholeWord = false
+            bulk = false
             running = true
             cursor = if (cursorBefore >= 0) cursorBefore else -1
         }
@@ -233,23 +239,38 @@ class DeleteUndo {
             return
         }
         lastLength = removed.length
-        wholeBefore = wholeWord
+        bulkBefore = bulk
         removed.insert(0, deleted)
         lastAt = now
+        pressed = true
         if (cursor >= 0) cursor = (cursor - deleted.length).coerceAtLeast(0)
-        if (wordGone || crossesWordStart(removed)) wholeWord = true
+        if (held && (wordGone || crossesWordStart(deleted))) bulk = true
     }
 
-    /** A swipe across the delete key removed [deleted] (one or more words). */
-    fun swiped(deleted: CharSequence, now: Long, cursorBefore: Int = -1) =
-        record(deleted, now, wordGone = true, cursorBefore = cursorBefore)
+    /** A swipe across the delete key removed [deleted] (one or more words) and ended the press. */
+    fun swiped(deleted: CharSequence, now: Long, cursorBefore: Int = -1) {
+        record(deleted, now, cursorBefore = cursorBefore)
+        if (running && deleted.isNotEmpty()) bulk = true
+        pressed = false
+    }
+
+    /**
+     * The Delete key went up at [now] (or a swipe across it was called off): a bulk delete's Undo shows
+     * [SETTLE_MS] later. True when one is due, so the caller wakes the strip for it.
+     */
+    fun released(now: Long): Boolean {
+        if (!running || !pressed) return false
+        pressed = false
+        lastAt = now
+        return offered()
+    }
 
     /** The latest delete was put back (the press turned into a swipe): forgets it. */
     fun unrecordLast(restored: CharSequence) {
         if (!running || removed.length - lastLength != restored.length) return
         for (i in restored.indices) if (removed[i] != restored[i]) return
         removed.delete(0, restored.length)
-        wholeWord = wholeBefore
+        bulk = bulkBefore
         lastLength = removed.length
         if (cursor >= 0) cursor += restored.length
     }
@@ -257,8 +278,9 @@ class DeleteUndo {
     /** Any other input: the run is over and its Undo gone. */
     fun end() {
         running = false
+        pressed = false
         removed.setLength(0)
-        wholeWord = false
+        bulk = false
         cursor = -1
     }
 
@@ -281,16 +303,32 @@ class DeleteUndo {
         return true
     }
 
-    private fun offered(): Boolean = running && wholeWord && removed.length >= MIN_CHARS
+    private fun offered(): Boolean = running && bulk && !pressed && removed.length >= MIN_CHARS
 
-    /** The text the Undo chip would put back, once the deleting has paused; null while there is none. */
-    fun text(now: Long): String? = if (offered() && now - lastAt >= SETTLE_MS) removed.toString() else null
-
-    /** Milliseconds until the Undo chip shows up, or null when it is already up or will not. */
-    fun msUntilShown(now: Long): Long? {
+    /**
+     * The text the Undo chip puts back while it shows: from [SETTLE_MS] after the deleting paused, for
+     * [SHOW_MS]; then the run is over and the clip on offer comes back. Null while there is none.
+     */
+    fun text(now: Long): String? {
         if (!offered()) return null
-        val left = SETTLE_MS - (now - lastAt)
-        return if (left > 0) left else null
+        val since = now - lastAt
+        if (since < SETTLE_MS) return null
+        if (since >= SETTLE_MS + SHOW_MS) {
+            end()
+            return null
+        }
+        return removed.toString()
+    }
+
+    /** Milliseconds until the Undo chip shows up or goes, or null when it will not change by itself. */
+    fun msUntilChange(now: Long): Long? {
+        if (!offered()) return null
+        val since = now - lastAt
+        return when {
+            since < SETTLE_MS -> SETTLE_MS - since
+            since < SETTLE_MS + SHOW_MS -> SETTLE_MS + SHOW_MS - since
+            else -> null
+        }
     }
 
     /** A tap on the Undo chip: the text to put back; the run is over. */
@@ -305,6 +343,8 @@ class DeleteUndo {
         const val UNCHECKED = Int.MIN_VALUE
         /** Gboard shows a delete's Undo about half a second after the last delete (rec_typing: 0.5 s). */
         const val SETTLE_MS = 500L
+        /** How long an unused Undo stays before the clip on offer comes back: as long as a paste's Undo. */
+        const val SHOW_MS = ClipChipState.UNDO_CHIP_MS
         /** A single character is never worth an Undo chip. */
         const val MIN_CHARS = 2
         const val MAX_CHARS = 20_000

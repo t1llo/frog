@@ -907,7 +907,7 @@ class FrogKeyboardService :
         }
         if (composing.isNotEmpty()) {
             if (TouchRules.deletesWord(repeat)) {
-                recordDelete(composing, wordGone = true)
+                recordDelete(composing, held = repeat > 0, wordGone = true)
                 composing.clear()
             } else {
                 val end = composing.length
@@ -915,7 +915,7 @@ class FrogKeyboardService :
                 val removed = composing.substring(cut, end)
                 if (repeat == 0) rememberTapDelete(removed)
                 // The word being typed went entirely: a whole word is gone.
-                recordDelete(removed, wordGone = cut == 0)
+                recordDelete(removed, held = repeat > 0, wordGone = cut == 0)
                 composing.setLength(cut)
             }
             ic.setComposingText(composing, 1)
@@ -937,7 +937,7 @@ class FrogKeyboardService :
             val count = (before.length - trimmed.length) + wordLength
             if (count > 0) {
                 ic.deleteSurroundingText(count, 0)
-                recordDelete(before.substring(before.length - count), wordGone = true)
+                recordDelete(before.substring(before.length - count), held = repeat > 0, wordGone = true)
             } else {
                 clipChip.endDeleteRun()
                 ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
@@ -960,6 +960,7 @@ class FrogKeyboardService :
             } else {
                 recordDelete(
                     before.subSequence(before.length - count, before.length),
+                    held = repeat > 0,
                     wordGone = DeleteUndo.reachesWordStart(before, count, atFieldStart = selStart - count <= 0),
                 )
                 beforeCursor.deleted(before, count, selStart, complete = mirrored == null && before.length < GRAPHEME_LOOKBACK)
@@ -970,13 +971,21 @@ class FrogKeyboardService :
     }
 
     /**
-     * Keeps what a delete removed for Gboard's Undo chip ([DeleteUndo]); [wordGone]: it finished off a
-     * whole word. Never in passwords (no copy of them is kept) or on the pads.
+     * Keeps what a delete removed for Gboard's Undo chip ([DeleteUndo]): [held] says a repeat of a held
+     * Delete took it (taps never offer Undo), [wordGone] that it reached a word's start. Never in
+     * passwords (no copy of them is kept) or on the pads.
      */
-    private fun recordDelete(removed: CharSequence, wordGone: Boolean, cursorBefore: Int = selStart.takeIf { it == selEnd } ?: -1) {
-        if (field == FieldKind.PASSWORD || !StripModeRules.deleteUndoAllowed(stripField.inputType)) return
-        clipChip.deleteUndo.record(removed, SystemClock.elapsedRealtime(), wordGone, cursorBefore)
+    private fun recordDelete(
+        removed: CharSequence,
+        held: Boolean,
+        wordGone: Boolean,
+        cursorBefore: Int = selStart.takeIf { it == selEnd } ?: -1,
+    ) {
+        if (!deleteUndoAllowed()) return
+        clipChip.deleteUndo.record(removed, SystemClock.elapsedRealtime(), held = held, wordGone = wordGone, cursorBefore = cursorBefore)
     }
+
+    private fun deleteUndoAllowed(): Boolean = field != FieldKind.PASSWORD && StripModeRules.deleteUndoAllowed(stripField.inputType)
 
     private fun rememberTapDelete(removed: String?) {
         tapDeleteRestore = removed
@@ -1048,15 +1057,21 @@ class FrogKeyboardService :
             autoSpace = false
             correction = null
             // The swiped words join the run: Gboard then offers Undo for all of them.
-            if (swiped != null) recordDelete(swiped, wordGone = true, cursorBefore = if (anchor >= 0) anchor else selStart)
+            if (swiped != null && deleteUndoAllowed()) {
+                clipChip.deleteUndo.swiped(swiped, SystemClock.elapsedRealtime(), cursorBefore = if (anchor >= 0) anchor else selStart)
+            }
         } else if (anchor >= 0) {
             ic.setSelection(anchor, anchor)
         }
+        // The swipe was the press: a swipe called off ends it like a lift.
+        clipChip.deleteUndo.released(SystemClock.elapsedRealtime())
         updateAutoShift()
         requestStripRefresh()
     }
 
     override fun onDeleteRelease() {
+        // A held Delete's Undo shows once the finger is up and the deleting has settled: wake the strip for it.
+        if (clipChip.deleteUndo.released(SystemClock.elapsedRealtime())) refreshStrip()
         // Defer recomposing until onUpdateSelection confirms the post-delete cursor position, preventing +1 offset bugs.
         if (suggestionsOff || composing.isNotEmpty()) return
         pendingRecomposeAfterDelete = true
@@ -1419,8 +1434,6 @@ class FrogKeyboardService :
         s.suggestions = slots.words
         s.autoIndex = slots.autoIndex
         s.emojiSuggestions = slots.emoji
-        // A delete's Undo that now shows in the chip's slot ends the clip offer; one behind words does not.
-        if (s.mode == StripMode.UNDO) clipChip.onUndoShown()
     }
 
     /** Predictions follow Shift like Gboard's: "The" with Shift on, "THE" with caps lock. */
