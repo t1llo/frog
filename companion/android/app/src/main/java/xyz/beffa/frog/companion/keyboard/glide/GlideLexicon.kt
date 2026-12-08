@@ -17,6 +17,12 @@ fun interface GlideLexicon {
     /** Emoji for [word] ("pizza" -> 🍕), best first; none unless the dictionary has some. Any thread. */
     fun emojiFor(word: String): List<String> = emptyList()
 
+    /**
+     * Emoji for [word]; [strict] keeps only those named by the word itself ("world" -> 🌎 🌍, "hello" none),
+     * as [xyz.beffa.frog.companion.keyboard.Lexicon.emojiFor] does. Without a strict list, none.
+     */
+    fun emojiFor(word: String, strict: Boolean): List<String> = if (strict) emptyList() else emojiFor(word)
+
     companion object {
         /** Frequency steps per natural-log unit of word probability (255 spans ranks 1 to ~200k). */
         const val FREQ_PER_NAT = 21f

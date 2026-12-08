@@ -281,12 +281,127 @@ class WordPredictorTest {
 
     @Test fun suggestsEmojiForTheWord() {
         assertEquals("🍕", en.suggest("pizza", TypingContext.NONE).emoji.first())
-        // Only for a word typed right, as Gboard: "hello" offers 👋, "helo" (a typo) none.
         assertEquals(listOf("👋", "🤗"), en.suggest("hello", TypingContext.NONE).emoji.take(2))
-        assertTrue(en.suggest("helo", TypingContext.NONE).emoji.isEmpty())
+        // Neither a word nor corrected: none.
         assertTrue(en.suggest("qwzx", TypingContext.NONE).emoji.isEmpty())
+        // Not corrected when autocorrection is off: the typo has none.
+        assertTrue(en.suggest("helo", TypingContext.NONE, allowAutoCorrect = false).emoji.isEmpty())
         // After the word: the next-word strip's emoji.
         assertEquals(listOf("👋", "🤗"), en.emojiFor("hello").take(2))
+        // Strict, for a glided word: only emoji the word names.
+        assertEquals(listOf("🌎", "🌍"), en.emojiFor("world", strict = true))
+        assertTrue(en.emojiFor("hello", strict = true).isEmpty())
+    }
+
+    // region Gboard's emoji moments: one test per strip recorded on Gboard (typed -> left / centre / right)
+
+    private fun typingStrip(typed: String, context: TypingContext = TypingContext.NONE): TextRules.StripSlots {
+        val r = en.suggest(typed, context)
+        return TextRules.arrangeStrip(typed, r.suggestions, r.autoCorrection, r.emoji)
+    }
+
+    /** Types [text] as the keyboard commits it (Space autocorrects); the context after it and its strip. */
+    private fun committed(text: String): TypingContext {
+        var context = TypingContext.START
+        for (word in text.trim().split(' ')) context = context.then(en.suggest(word, context).autoCorrection ?: word)
+        return context
+    }
+
+    private fun predictionStrip(text: String): TextRules.StripSlots {
+        val context = committed(text)
+        return TextRules.arrangePredictions(en.predict(context), en.emojiAfter(context))
+    }
+
+    /** "helo": helo / **hello** / 👋 🤗, the emoji of the word Space will commit. */
+    @Test fun aTypoShowsTheEmojiOfItsCorrection() {
+        val strip = typingStrip("helo")
+        assertEquals(listOf("helo", "hello", ""), strip.words)
+        assertEquals(1, strip.autoIndex)
+        assertEquals(listOf("👋", "🤗"), strip.emoji)
+    }
+
+    /** "th": th / the / thanks, no emoji for a word still being typed. */
+    @Test fun aWordBeingTypedHasNoEmoji() {
+        val strip = typingStrip("th")
+        assertEquals("the", strip.words[1])
+        assertTrue(strip.emoji.isEmpty())
+    }
+
+    /** "pizza": pizza / Pizza / 🍕. */
+    @Test fun aWordTypedRightShowsItsEmoji() {
+        val strip = typingStrip("pizza")
+        assertEquals(listOf("pizza", "Pizza", ""), strip.words)
+        assertEquals(listOf("🍕"), strip.emoji)
+    }
+
+    /** "how are ": things / you / the, no emoji. */
+    @Test fun noEmojiAfterHowAre() {
+        val strip = predictionStrip("how are ")
+        assertEquals("you", strip.words[1])
+        assertTrue(strip.emoji.isEmpty())
+    }
+
+    /** "teh ", committed as "the": I / and / is, no emoji. */
+    @Test fun noEmojiAfterTheCorrectedWord() {
+        assertEquals("the", committed("teh ").previous)
+        assertTrue(predictionStrip("teh ").emoji.isEmpty())
+    }
+
+    /** "hello ": my / I / 👋 🤗. */
+    @Test fun helloIsFollowedByItsEmoji() {
+        val strip = predictionStrip("hello ")
+        assertEquals(listOf("👋", "🤗"), strip.emoji)
+        assertEquals("", strip.words[2])
+    }
+
+    /** "hello how ": is / are / was, no emoji. */
+    @Test fun noEmojiAfterHelloHow() {
+        val strip = predictionStrip("hello how ")
+        assertTrue(strip.words.containsAll(listOf("is", "are")))
+        assertTrue(strip.emoji.isEmpty())
+    }
+
+    /** "hello how are ": your / you / things, no emoji. */
+    @Test fun noEmojiAfterHelloHowAre() {
+        val strip = predictionStrip("hello how are ")
+        assertEquals("you", strip.words[1])
+        assertTrue(strip.emoji.isEmpty())
+    }
+
+    /** "hello how are you ": feeling / doing / 👋 ☺️, the phrase's emoji where "you" has none. */
+    @Test fun howAreYouIsAnsweredWithAWaveAndASmile() {
+        val strip = predictionStrip("hello how are you ")
+        assertEquals(listOf("feeling", "doing", ""), strip.words)
+        assertEquals(listOf("👋", "☺️"), strip.emoji)
+        assertEquals(listOf("👋", "☺️"), predictionStrip("how are you ").emoji)
+        // Not across a sentence end: "How are. You " has only the last word, which has none.
+        val split = TypingContext("you", "are", third = "how", firstOfSentence = 1)
+        assertTrue(en.emojiAfter(split).isEmpty())
+    }
+
+    /** "hello how are you teh ": this / I / doing, no emoji. */
+    @Test fun noEmojiAfterAWordThatHasNone() {
+        assertTrue(predictionStrip("hello how are you teh ").emoji.isEmpty())
+    }
+
+    /** A glided "world": would / works / 🌎 🌍, from the strict list ("hello" glided has none). */
+    @Test fun aGlidedWordShowsTheEmojiItNames() {
+        assertEquals(listOf("🌎", "🌍"), Dictionaries.lexicon("en").glideLexicon().emojiFor("world", strict = true))
+        assertTrue(Dictionaries.lexicon("en").glideLexicon().emojiFor("hello", strict = true).isEmpty())
+    }
+
+    // endregion
+
+    @Test fun weakFollowersStayOutOfTheTopThree() {
+        // "hello" is followed by a name or "how", never by the dialogs' "assistant".
+        assertFalse(en.predict(TextRules.typingContext("hello ")).contains("assistant"))
+        // The commonest words follow "the", never a rare one a few sentences start with.
+        val lex = Dictionaries.lexicon("en")
+        val rank = HashMap<Int, Int>()
+        for (r in 0 until 1000) rank[lex.wordByRank(r)] = r
+        for (word in en.predict(TextRules.typingContext("the "))) {
+            assertTrue("the -> $word", (rank[lex.find(UserHistory.keyOf(word))] ?: Int.MAX_VALUE) < 500)
+        }
     }
 
     @Test fun passesTheAutocorrectEval() {
@@ -319,18 +434,6 @@ class WordPredictorTest {
         assertTrue(en.suggest("hel", TypingContext.NONE).suggestions.none { it == "Hel" })
         // The apostrophe alone is still added to short words.
         assertEquals("I've", auto("ive"))
-    }
-
-    @Test fun weakFollowersStayOutOfTheTopThree() {
-        // "hello" is followed by a name or "how", never by the dialogs' "assistant".
-        assertFalse(en.predict(TextRules.typingContext("hello ")).contains("assistant"))
-        // The commonest words follow "the", never a rare one a few sentences start with.
-        val lex = Dictionaries.lexicon("en")
-        val rank = HashMap<Int, Int>()
-        for (r in 0 until 1000) rank[lex.wordByRank(r)] = r
-        for (word in en.predict(TextRules.typingContext("the "))) {
-            assertTrue("the -> $word", (rank[lex.find(UserHistory.keyOf(word))] ?: Int.MAX_VALUE) < 500)
-        }
     }
 
     @Test fun anAccentedLetterAloneCompletesLikeItsPlainLetter() {

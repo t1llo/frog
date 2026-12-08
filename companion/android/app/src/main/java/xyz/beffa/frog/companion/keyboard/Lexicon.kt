@@ -253,7 +253,10 @@ class Lexicon private constructor(
             }
         }
 
-        override fun emojiFor(word: String): List<String> = this@Lexicon.emojiFor(word.lowercase(Locale.ROOT).replace('\u2019', '\''))
+        override fun emojiFor(word: String): List<String> = emojiFor(word, strict = false)
+
+        override fun emojiFor(word: String, strict: Boolean): List<String> =
+            this@Lexicon.emojiFor(word.lowercase(Locale.ROOT).replace('\u2019', '\''), strict)
     }
 
     /**

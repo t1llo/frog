@@ -90,6 +90,10 @@ class DictionaryTest {
         assertEquals(listOf("👋", "🤗"), en.emojiFor("hello"))
         assertTrue(en.emojiFor("hello", strict = true).isEmpty())
         assertTrue(en.emojiFor("thanks", strict = true).isEmpty())
+        // The glide strip's view of the dictionary reads them too, ignoring case.
+        assertEquals(listOf("🌎", "🌍"), en.glideLexicon().emojiFor("World", strict = true))
+        assertTrue(en.glideLexicon().emojiFor("hello", strict = true).isEmpty())
+        assertEquals(listOf("👋", "🤗"), en.glideLexicon().emojiFor("hello"))
     }
 
     @Test fun carriesEmojiForPhrases() {

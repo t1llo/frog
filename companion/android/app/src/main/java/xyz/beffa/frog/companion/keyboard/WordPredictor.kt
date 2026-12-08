@@ -178,8 +178,9 @@ class WordPredictor(
             if (suggestions.size >= MAX_SUGGESTIONS) break
             if (word != typed && word !in suggestions) suggestions.add(word)
         }
-        // Like Gboard, emoji only for a word typed right ("pizza"), never for a correction still pending ("helo").
-        val emoji = if (valid.asTyped && auto == null) emojiFor(typed) else emptyList()
+        // Like Gboard, emoji for the word Space commits: the correction ("helo" -> hello's 👋 🤗), or the
+        // word typed right ("pizza"); none for a word that is neither ("th").
+        val emoji = if (auto != null || valid.asTyped) emojiFor(auto ?: typed) else emptyList()
         return Result(typed, suggestions, auto, valid.asTyped, emoji)
     }
 
@@ -696,14 +697,38 @@ class WordPredictor(
 
     private fun predictable(lex: Lexicon, w: Int): Boolean = !lex.isOffensive(w) && !lex.isName(w)
 
-    /** Emoji for [word] ("pizza" -> 🍕), from the first language that has some. */
-    override fun emojiFor(word: String): List<String> {
+    override fun emojiFor(word: String): List<String> = emojiFor(word, strict = false)
+
+    /**
+     * Emoji for [word] ("pizza" -> 🍕), from the first language that has some; [strict] keeps only those
+     * named by the word itself ("world" -> 🌎 🌍, "hello" none), see [Lexicon.emojiFor].
+     */
+    fun emojiFor(word: String, strict: Boolean): List<String> {
         val key = UserHistory.keyOf(word)
         for (lex in lexicons) {
-            val list = lex.emojiFor(key)
+            val list = lex.emojiFor(key, strict)
             if (list.isNotEmpty()) return list
         }
         return emptyList()
+    }
+
+    /**
+     * Emoji to offer with the predictions after [context]: those of a phrase its last words make, longest
+     * first ("how are you" -> 👋 ☺️), else those of the last word ("hello" -> 👋 🤗). A phrase never reaches
+     * back into the sentence before.
+     */
+    override fun emojiAfter(context: TypingContext): List<String> {
+        val last = context.previous ?: return emptyList()
+        val words = if (context.firstOfSentence in 1..2) context.firstOfSentence else 3
+        val second = context.beforePrevious
+        val third = context.third
+        if (words >= 3 && second != null && third != null) {
+            emojiFor("$third $second $last").let { if (it.isNotEmpty()) return it }
+        }
+        if (words >= 2 && second != null) {
+            emojiFor("$second $last").let { if (it.isNotEmpty()) return it }
+        }
+        return emojiFor(last)
     }
 
     // endregion

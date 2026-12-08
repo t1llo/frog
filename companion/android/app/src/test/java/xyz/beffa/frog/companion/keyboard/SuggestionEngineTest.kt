@@ -216,6 +216,9 @@ class SuggestionEngineTest {
         assertTrue(hello.predictions.isNotEmpty())
         val the = e.await(query("", TypingContext("the")), timeoutMs = 5_000)!!
         assertTrue(the.emoji.isEmpty())
+        // A phrase's emoji where its last word has none: "how are you " -> 👋 ☺️.
+        val howAreYou = e.await(query("", TypingContext("you", "are", third = "how", firstOfSentence = 3)), timeoutMs = 5_000)!!
+        assertEquals(listOf("👋", "☺️"), howAreYou.emoji)
         finish(e)
     }
 
