@@ -218,16 +218,30 @@ object MoreKeysStyle {
      * Whether cell [i] is drawn enlarged while [selected] is the selection. Gboard keeps the default
      * cell (0) in its selected look once the finger moves on: enlarged, in the on-accent colour, only
      * without its circle, so on the light theme it vanishes into the panel ("è _ é" with é selected).
+     * With nothing selected ([selected] -1: the finger is past the slide allowance and lifting types
+     * nothing) every cell is plain, so the default stays visible.
      */
-    fun isEnlarged(i: Int, selected: Int): Boolean = i == selected || i == 0
+    fun isEnlarged(i: Int, selected: Int): Boolean = i == selected || (i == 0 && selected > 0)
 
-    /** Whether cell [i] draws its glyph in the on-accent colour (else the ink colour), as Gboard does. */
-    fun usesAccentInk(i: Int): Boolean = i == 0
+    /**
+     * Whether cell [i] draws its glyph in the on-accent colour (else the ink colour) while [selected]
+     * is the selection, as Gboard does: only the default cell, and only while some cell is selected.
+     */
+    fun usesAccentInk(i: Int, selected: Int): Boolean = i == 0 && selected >= 0
 
     /** The panel pops in from [POP_IN_FROM_SCALE] and [POP_IN_FROM_ALPHA] to full over this long. */
     const val POP_IN_MS = 75L
     const val POP_IN_FROM_SCALE = 0.35f
     const val POP_IN_FROM_ALPHA = 0.4f
+
+    /** The panel's pop-in clock before its first frame is drawn. */
+    const val POP_IN_NOT_DRAWN = -1L
+
+    /**
+     * When the pop-in started, drawing at [now] with the clock at [shownAt]: the first drawn frame
+     * starts it, so that frame shows [POP_IN_FROM_SCALE] however late it comes after the long-press.
+     */
+    fun popInStart(shownAt: Long, now: Long): Long = if (shownAt == POP_IN_NOT_DRAWN) now else shownAt
 
     /** Decelerating progress 0..1 of the pop-in, [elapsed] ms after the panel opened. */
     fun popInProgress(elapsed: Long): Float {

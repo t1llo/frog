@@ -79,14 +79,34 @@ class OverlayStyleTest {
         near(62f / 49f, MoreKeysStyle.SELECTED_GLYPH_SCALE, 0.02f, "selected glyph scale")
         // Default selected: only it is enlarged, in the on-accent colour.
         assertTrue(MoreKeysStyle.isEnlarged(0, selected = 0))
-        assertTrue(MoreKeysStyle.usesAccentInk(0))
+        assertTrue(MoreKeysStyle.usesAccentInk(0, selected = 0))
         assertTrue(!MoreKeysStyle.isEnlarged(2, selected = 0))
         // "é" selected: it is enlarged in the ink colour, and "3" keeps its on-accent look without the
         // circle, so on the light theme it disappears into the panel as on Gboard.
         assertTrue(MoreKeysStyle.isEnlarged(2, selected = 2))
-        assertTrue(!MoreKeysStyle.usesAccentInk(2))
+        assertTrue(!MoreKeysStyle.usesAccentInk(2, selected = 2))
         assertTrue(MoreKeysStyle.isEnlarged(0, selected = 2))
+        assertTrue(MoreKeysStyle.usesAccentInk(0, selected = 2))
         assertTrue(!MoreKeysStyle.isEnlarged(1, selected = 2))
+    }
+
+    @Test fun withNothingSelectedTheDefaultCellStaysVisible() {
+        // Past the slide allowance lifting types nothing: no cell is enlarged or drawn in the on-accent
+        // colour (white on the white light panel), so the default digit does not vanish.
+        for (i in 0 until 6) {
+            assertTrue("cell $i enlarged", !MoreKeysStyle.isEnlarged(i, selected = -1))
+            assertTrue("cell $i on-accent", !MoreKeysStyle.usesAccentInk(i, selected = -1))
+        }
+    }
+
+    @Test fun thePopInStartsOnTheFirstDrawnFrame() {
+        // However late the first frame is drawn after the long-press, it shows the pop-in's start.
+        val first = MoreKeysStyle.popInStart(MoreKeysStyle.POP_IN_NOT_DRAWN, now = 5_016L)
+        assertEquals(5_016L, first)
+        near(MoreKeysStyle.POP_IN_FROM_SCALE, MoreKeysStyle.popInScale(5_016L - first), 0.001f, "first frame scale")
+        // Later frames keep that start.
+        assertEquals(first, MoreKeysStyle.popInStart(first, now = 5_033L))
+        near(0.65f, MoreKeysStyle.popInScale(5_036L - first), 0.02f, "scale 20 ms after the first frame")
     }
 
     @Test fun widePanelGlyphsAreSmaller() {

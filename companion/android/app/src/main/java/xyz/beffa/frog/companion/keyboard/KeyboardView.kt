@@ -1003,8 +1003,11 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
     /** Visible bubbles, oldest first, filled per frame by [PreviewTiming.Pool.drawOrder]. */
     private val previewOrder = IntArray(MAX_PREVIEWS)
     private var choicesPanel: MoreKeysPanel? = null
-    /** When the panel opened, for its pop-in ([MoreKeysStyle.popInScale]). */
-    private var choicesShownAt = 0L
+    /**
+     * When the panel's first frame was drawn, for its pop-in ([MoreKeysStyle.popInScale]);
+     * [MoreKeysStyle.POP_IN_NOT_DRAWN] until then, so that frame is the pop-in's 0 ms.
+     */
+    private var choicesShownAt = MoreKeysStyle.POP_IN_NOT_DRAWN
     private var choicesDx = 0f
     private var choicesDy = 0f
     private var choices: List<String> = emptyList()
@@ -1072,7 +1075,7 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
         choices = items
         choiceKinds = Array(items.size) { Choice.shortcutOf(items[it]) }
         selected = panel.selected
-        choicesShownAt = SystemClock.uptimeMillis()
+        choicesShownAt = MoreKeysStyle.POP_IN_NOT_DRAWN
         measureChoiceText()
         invalidate()
     }
@@ -1182,6 +1185,7 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
         panelRect.set(panel.left + dx, panel.top + dy, panel.right + dx, panel.bottom + dy)
         // Gboard's pop-in: from a third of its size and translucent to full over 75 ms, about the
         // panel's bottom centre. Only the drawing grows; the cells are hit-tested at full size at once.
+        choicesShownAt = MoreKeysStyle.popInStart(choicesShownAt, now)
         val elapsed = now - choicesShownAt
         val popping = elapsed < MoreKeysStyle.POP_IN_MS
         val popAlpha = if (popping) (MoreKeysStyle.popInAlpha(elapsed) * 255f).toInt().coerceIn(0, 255) else 255
@@ -1212,7 +1216,7 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
             // on-accent colour) without its circle once the finger moves on, and the newly selected
             // cell is enlarged in the normal ink colour.
             val enlarged = MoreKeysStyle.isEnlarged(i, sel)
-            val base = if (MoreKeysStyle.usesAccentInk(i)) theme.onAccent else theme.ink
+            val base = if (MoreKeysStyle.usesAccentInk(i, sel)) theme.onAccent else theme.ink
             val color = if (popAlpha == 255) base else ColorUtils.setAlphaComponent(base, Color.alpha(base) * popAlpha / 255)
             val kind = choiceKinds[i]
             if (kind != null) {
