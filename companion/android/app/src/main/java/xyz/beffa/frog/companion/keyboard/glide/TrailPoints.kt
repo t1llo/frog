@@ -133,14 +133,15 @@ class TrailPoints(private val capacity: Int = 512) {
         }
 
         /**
-         * Width of the trail at a point [ageMs] old: [headWidth] at the fingertip, narrowing evenly over
-         * [TAPER_MS] as Gboard's ribbon does (see GlideTrail for the measurements) down to a thin line,
-         * [MIN_WIDTH] of the head, that holds so a long word's start stays on screen while it is drawn,
-         * then thins out over the last [END_FADE_MS] before [lifetimeMs].
+         * Width of the trail at a point [ageMs] old: [headWidth] at the fingertip, narrowing evenly (as
+         * if to nothing at [WIDTH_TAPER_MS]) as Gboard's ribbon does (see GlideTrail for the
+         * measurements) down to [MIN_WIDTH] of the head, a ribbon still, never a hairline, that holds so
+         * a word's whole path stays on screen while it is drawn, then thins out over the last
+         * [END_FADE_MS] before [lifetimeMs].
          */
         fun widthAt(ageMs: Long, lifetimeMs: Long, headWidth: Float): Float {
             if (ageMs >= lifetimeMs) return 0f
-            val t = ageMs.coerceAtLeast(0L).toFloat() / TAPER_MS
+            val t = ageMs.coerceAtLeast(0L).toFloat() / WIDTH_TAPER_MS
             return headWidth * max(1f - t, MIN_WIDTH) * endFade(ageMs, lifetimeMs)
         }
 
@@ -179,11 +180,22 @@ class TrailPoints(private val capacity: Int = 512) {
         private fun endFade(ageMs: Long, lifetimeMs: Long): Float =
             ((lifetimeMs - ageMs).toFloat() / END_FADE_MS).coerceIn(0f, 1f)
 
-        /** Age over which the ribbon narrows from the head to its thin tail. */
+        /** Age over which the ribbon's opacity falls from the head's to the tail's ([alphaAt]). */
         const val TAPER_MS = 850f
 
-        /** The thin tail's width, as a share of the head's (Gboard's thinnest measured: 9 of 39 px). */
-        const val MIN_WIDTH = 0.25f
+        /**
+         * The age at which the ribbon's width, narrowing evenly from the head, would reach nothing; it
+         * stops at [MIN_WIDTH] first, from about 590 ms. Gboard's ribbon (rec_glide, the same points
+         * followed frame by frame): 36 px at the head, 34 at 100 ms, 30 at 200, 26 at 300, 23 at 400,
+         * 19 at 500, 16 at 600.
+         */
+        const val WIDTH_TAPER_MS = 1050f
+
+        /**
+         * The older part's width, as a share of the head's: 17 px of 39, so a word's older segments stay
+         * a ribbon of 16 px or more for as long as the finger is down, as Gboard's do while a word is drawn.
+         */
+        const val MIN_WIDTH = 0.44f
 
         /** The thin tail's opacity (Gboard's faintest measured: 29% at 665 ms). */
         const val MIN_ALPHA = 0.3f
