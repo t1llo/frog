@@ -60,6 +60,8 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         fun onClipboardHeader(action: ClipHeaderAction)
         /** A digit of a password field's number row was tapped: type [text] like a key would. */
         fun onStripText(text: String)
+        /** The Mac page header's "Send copies automatically" switch was tapped. */
+        fun onToggleSendCopies() {}
     }
 
     enum class ActivePanel { NONE, CLIPBOARD, LANGUAGE, EMOJI, MENU, TEXT_EDIT, RESIZE, MAC }
@@ -144,6 +146,12 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     var clipSelectedCount = 0
         set(value) { if (field != value) { field = value; invalidate() } }
 
+    /** Mac page header: a paired Mac gets the "Send copies automatically" switch, in this state. */
+    var macPaired = false
+        set(value) { if (field != value) { field = value; invalidate() } }
+    var macSendCopies = false
+        set(value) { if (field != value) { field = value; invalidate() } }
+
     val panelOpen: Boolean get() = activePanel != ActivePanel.NONE
 
     /** What the strip shows now (see [StripModeRules]). */
@@ -194,7 +202,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     private var pressedIndex = -1
     private var hitIndex = -1
 
-    private enum class Area { BACK, MENU, MAC, TOOL, S0, S1, S2, CHIP, GEAR, CLIP_TOGGLE, CLIP_EDIT, CLIP_PIN, CLIP_DELETE, E0, E1, REMOVE, DIGIT }
+    private enum class Area { BACK, MENU, MAC, TOOL, S0, S1, S2, CHIP, GEAR, CLIP_TOGGLE, CLIP_EDIT, CLIP_PIN, CLIP_DELETE, E0, E1, REMOVE, DIGIT, MAC_TOGGLE }
 
     // Suggestion drawing state, reused so onDraw allocates nothing.
     private val boldFace: Typeface = Typeface.create(theme.keyFace, 700, false)
@@ -379,7 +387,12 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
                 !clipEditing && kotlin.math.abs(x - geometry.clipToggleX) < theme.dp(25f) -> Area.CLIP_TOGGLE
                 else -> null
             }
-            ActivePanel.LANGUAGE, ActivePanel.MAC ->
+            ActivePanel.MAC -> when {
+                x > width - sideHit -> Area.GEAR
+                macPaired && kotlin.math.abs(x - geometry.clipToggleX) < theme.dp(25f) -> Area.MAC_TOGGLE
+                else -> null
+            }
+            ActivePanel.LANGUAGE ->
                 if (x > width - sideHit) Area.GEAR else null
             else -> null
         }
@@ -450,6 +463,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
                         Area.GEAR -> listener.onSettings()
                         Area.CHIP -> listener.onChip()
                         Area.CLIP_TOGGLE -> listener.onClipboardHeader(ClipHeaderAction.TOGGLE)
+                        Area.MAC_TOGGLE -> listener.onToggleSendCopies()
                         Area.CLIP_EDIT -> listener.onClipboardHeader(ClipHeaderAction.EDIT)
                         Area.CLIP_PIN -> if (clipSelectedCount > 0) listener.onClipboardHeader(ClipHeaderAction.PIN)
                         Area.CLIP_DELETE -> if (clipSelectedCount > 0) listener.onClipboardHeader(ClipHeaderAction.DELETE)
@@ -529,7 +543,8 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         val titleX = bx + theme.dp(29f)
         val actionsLeft = when (activePanel) {
             ActivePanel.CLIPBOARD -> if (clipEdit) secondActionX() - theme.dp(22f) else geometry.clipToggleX - theme.dp(17f)
-            ActivePanel.LANGUAGE, ActivePanel.MAC -> width - sideHit
+            ActivePanel.MAC -> if (macPaired) geometry.clipToggleX - theme.dp(17f) else width - sideHit
+            ActivePanel.LANGUAGE -> width - sideHit
             else -> width - theme.dp(12f)
         }
         // Gboard's "Clipboard": baseline 20 px under the circles' centre at 3x.
@@ -557,7 +572,19 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
                     ToolbarIcons.draw(canvas, ToolbarIcons.Kind.PENCIL_FILLED, rightAnchorX, cy, iconBox, disabledInk(), iconPaint)
                 }
             }
-            ActivePanel.LANGUAGE, ActivePanel.MAC ->
+            ActivePanel.MAC -> {
+                // The Mac page's header follows the clipboard's: its switch (send copies automatically)
+                // where the clipboard has its on/off switch, settings where the pencil is.
+                if (macPaired) {
+                    val tx = geometry.clipToggleX
+                    paint.color = if (pressedArea == Area.MAC_TOGGLE) theme.pressedKey else theme.key
+                    canvas.drawCircle(tx, cy, theme.dp(17f), paint)
+                    val toggle = if (macSendCopies) ChipGlyphs.Kind.TOGGLE_ON else ChipGlyphs.Kind.TOGGLE_OFF
+                    ChipGlyphs.draw(canvas, toggle, tx, cy, theme.dp(24f), theme.ink, iconPaint)
+                }
+                drawIcon(canvas, Area.GEAR, ToolbarIcons.Kind.GEAR, rightAnchorX, cy, theme.ink)
+            }
+            ActivePanel.LANGUAGE ->
                 drawIcon(canvas, Area.GEAR, ToolbarIcons.Kind.GEAR, rightAnchorX, cy, theme.ink)
             else -> Unit
         }

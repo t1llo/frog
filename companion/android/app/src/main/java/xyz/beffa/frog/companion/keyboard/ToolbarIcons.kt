@@ -20,7 +20,7 @@ object ToolbarIcons {
         GRID, CLIPBOARD, CLIP_PLAIN, CLIP_LINK, GEAR, PALETTE, ONE_HANDED, TEXT_EDITING, RESIZE, EMOJI,
         UNDO, GLOBE, MAC, BACK, PENCIL, PIN, PIN_FILLED, TRASH, CHECK, CHEVRON_UP, CHEVRON_DOWN,
         CHEVRON_LEFT, CHEVRON_RIGHT, HOME, END, BACKSPACE, EXPAND, COPY, SELECT_ALL, CLOSE, KEYBOARD,
-        FLOATING, PENCIL_FILLED,
+        FLOATING, PENCIL_FILLED, SEND_TO_MAC, MAC_ADD, OPEN_APP,
     }
 
     fun forTool(tool: ToolbarTool): Kind = when (tool) {
@@ -203,6 +203,28 @@ object ToolbarIcons {
             Kind.MAC -> {
                 rr(4.6f, 5f, 19.4f, 15.8f, 1.6f)
                 line(2.2f, 19.2f, 21.8f, 19.2f)
+            }
+            Kind.SEND_TO_MAC -> {
+                // The Mac with an arrow rising on its screen.
+                rr(4.6f, 5f, 19.4f, 15.8f, 1.6f)
+                line(2.2f, 19.2f, 21.8f, 19.2f)
+                line(12f, 13f, 12f, 8.2f)
+                line(9.7f, 10.3f, 12f, 8f, 14.3f, 10.3f)
+                units = 1.8f
+            }
+            Kind.MAC_ADD -> {
+                // The Mac with a plus on its screen: pair one.
+                rr(4.6f, 5f, 19.4f, 15.8f, 1.6f)
+                line(2.2f, 19.2f, 21.8f, 19.2f)
+                line(12f, 7.8f, 12f, 13f)
+                line(9.4f, 10.4f, 14.6f, 10.4f)
+                units = 1.8f
+            }
+            Kind.OPEN_APP -> {
+                // A window with an arrow leaving through its top right corner.
+                line(10.8f, 4.4f, 4.4f, 4.4f, 4.4f, 19.6f, 19.6f, 19.6f, 19.6f, 13.2f)
+                line(13.6f, 4.4f, 19.6f, 4.4f, 19.6f, 10.4f)
+                line(19.2f, 4.8f, 11.4f, 12.6f)
             }
             Kind.BACK -> {
                 // Gboard's header arrow is 48 px square at 3x in a 67 px box: a 2.2 unit stroke and a

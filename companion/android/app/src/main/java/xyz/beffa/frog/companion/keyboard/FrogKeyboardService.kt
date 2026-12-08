@@ -232,7 +232,7 @@ class FrogKeyboardService :
                 refreshStrip()
                 when (strip?.activePanel) {
                     Strip.ActivePanel.CLIPBOARD -> refreshClipPanel()
-                    Strip.ActivePanel.MAC -> quickPanel?.showMac(macState())
+                    Strip.ActivePanel.MAC -> showMacPage()
                     else -> Unit
                 }
             }
@@ -1927,7 +1927,7 @@ class FrogKeyboardService :
         q.fixedHeight = k.height
         when (mode) {
             QuickPanel.Mode.LANGUAGE -> q.showLanguage(keyLayout, suggestionLanguages)
-            QuickPanel.Mode.MAC -> q.showMac(macState())
+            QuickPanel.Mode.MAC -> showMacPage()
         }
         k.visibility = View.INVISIBLE
         showPanelAnimated(q, animate)
@@ -1955,6 +1955,14 @@ class FrogKeyboardService :
             connected = linkTone() == Strip.Tone.GOOD,
             sendCopies = prefs.sendCopies,
         )
+    }
+
+    /** The Mac page and its header switch (send copies automatically), from the current link. */
+    private fun showMacPage() {
+        val state = macState()
+        quickPanel?.showMac(state)
+        strip?.macPaired = state.paired
+        strip?.macSendCopies = state.sendCopies
     }
 
     override fun onSendClipboardToMac() {
@@ -1994,7 +2002,7 @@ class FrogKeyboardService :
 
     override fun onToggleSendCopies() {
         prefs.sendCopies = !prefs.sendCopies
-        quickPanel?.showMac(macState())
+        showMacPage()
     }
 
     override fun onOpenFrog() {

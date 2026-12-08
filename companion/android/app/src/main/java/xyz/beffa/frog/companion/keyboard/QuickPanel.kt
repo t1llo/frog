@@ -3,9 +3,13 @@ package xyz.beffa.frog.companion.keyboard
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.text.TextPaint
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -15,13 +19,16 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.graphics.ColorUtils
+import kotlin.math.roundToInt
 
 /**
  * Inline quick-settings panel that takes the keys' place for fast in-keyboard adjustments:
  * - [Mode.LANGUAGE]: independently pick physical key layout (e.g. QWERTZ + ÄÖÜ) and active word
  *   suggestion languages (e.g. English, or English + Deutsch), plus Switch keyboard.
- * - [Mode.MAC]: Frog's Mac page behind the bar's Mac button: link status, send the clipboard now,
- *   the automatic-send switch and a way into the app.
+ * - [Mode.MAC]: Frog's Mac page behind the bar's Mac button, in the clipboard panel's language: the
+ *   link in a small "RECENT"-style label, then clipboard-style tiles to send the clipboard now and to
+ *   open Frog (or one to pair a Mac). The automatic-send switch sits in the strip's header ([Strip]).
  * Like Gboard's panels there is no bottom bar; the header's back circle returns to the keys.
  * Themes live on the app's full-screen Theme page and sizes in Settings > Layout, as on Gboard.
  */
@@ -88,6 +95,8 @@ class QuickPanel(
     fun showLanguage(currentLayout: KeyLayout, activeLanguages: List<SuggestionLanguage>) {
         mode = Mode.LANGUAGE
         content.removeAllViews()
+        val ph = theme.dp(12f).toInt()
+        content.setPadding(ph, theme.dp(4f).toInt(), ph, theme.dp(8f).toInt())
 
         content.addView(sectionTitle("Key layout", "Independent of suggestion languages", topDp = 0f))
         content.addView(
@@ -117,57 +126,147 @@ class QuickPanel(
         content.addView(chipFlow(listOf(chip("Switch keyboard", selected = false) { listener.onSwitchSystemKeyboard() })))
     }
 
-    /** Frog's Mac page: link status, send the clipboard now, the automatic-send switch, open Frog. */
+    /**
+     * Frog's Mac page, in Gboard's clipboard panel language: a "RECENT"-style label with the Mac and
+     * its link (green while connected), then clipboard tiles: send the clipboard now and open Frog, or
+     * pair a Mac. The "Send copies automatically" switch is in the strip's header, where the clipboard
+     * has its on/off switch.
+     */
     fun showMac(state: MacState) {
         mode = Mode.MAC
         content.removeAllViews()
-        content.addView(LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(theme.dp(4f).toInt(), theme.dp(6f).toInt(), theme.dp(4f).toInt(), theme.dp(12f).toInt())
-            addView(object : View(context) {
-                private val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-                override fun onDraw(canvas: android.graphics.Canvas) {
-                    p.color = if (state.connected) androidx.core.graphics.ColorUtils.blendARGB(theme.key, theme.good, 0.2f) else theme.key
-                    canvas.drawCircle(width / 2f, height / 2f, width / 2f, p)
-                    ToolbarIcons.draw(canvas, ToolbarIcons.Kind.MAC, width / 2f, height / 2f, theme.dp(24f), if (state.connected) theme.good else theme.ink, p)
-                }
-            }, LinearLayout.LayoutParams(theme.dp(44f).toInt(), theme.dp(44f).toInt()).apply { marginEnd = theme.dp(12f).toInt() })
-            addView(LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                addView(TextView(context).apply {
-                    text = if (state.paired) state.name ?: "Your Mac" else "No Mac paired"
-                    setTextColor(theme.ink)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-                    typeface = theme.keyMediumFace
-                    maxLines = 1
-                })
-                addView(TextView(context).apply {
-                    text = state.status
-                    setTextColor(if (state.connected) theme.good else theme.muted)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                    maxLines = 2
-                })
-            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        })
-        if (state.paired) {
-            content.addView(
-                chipFlow(
-                    listOf(
-                        chip("Send clipboard to Mac", selected = false) { listener.onSendClipboardToMac() },
-                        chip("Send copies automatically", selected = state.sendCopies) { listener.onToggleSendCopies() },
-                        chip("Open Frog", selected = false) { listener.onOpenFrog() },
-                    ),
-                ),
+        content.setPadding(0, 0, 0, theme.dp(8f).toInt())
+        val label = if (state.paired) "${state.name ?: "Your Mac"} · ${state.status}" else state.status
+        val macLabel = MacLabel(label.uppercase())
+        content.addView(macLabel)
+        val tiles = if (state.paired) {
+            listOf(
+                MacTile("Send clipboard to Mac", ToolbarIcons.Kind.SEND_TO_MAC) { listener.onSendClipboardToMac() },
+                MacTile("Open Frog", ToolbarIcons.Kind.OPEN_APP) { listener.onOpenFrog() },
             )
         } else {
-            content.addView(TextView(context).apply {
-                text = "Pair your Mac in the Frog app: what you copy here then lands on the Mac, and the Mac's copies wait in this bar."
-                setTextColor(theme.muted)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                setPadding(theme.dp(4f).toInt(), 0, theme.dp(4f).toInt(), theme.dp(10f).toInt())
-            })
-            content.addView(chipFlow(listOf(chip("Pair a Mac", selected = true) { listener.onOpenFrog() })))
+            listOf(MacTile("Pair a Mac", ToolbarIcons.Kind.MAC_ADD) { listener.onOpenFrog() })
+        }
+        content.addView(
+            TileRow().apply { tiles.forEach(::addView) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                // Under a label Gboard's cards start 29 px (9.7 dp) below its baseline.
+                topMargin = theme.dp(29f / 3f).roundToInt() - macLabel.descent
+            },
+        )
+    }
+
+    /** The clipboard panel's section label ("RECENT"): 12 sp, wide letters, its baseline 9 dp down. */
+    @SuppressLint("ViewConstructor")
+    private inner class MacLabel(private val text: String) : View(context) {
+        private val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = theme.keyFace
+            textSize = theme.sp(12f)
+            letterSpacing = 0.1f
+            color = ColorUtils.blendARGB(theme.muted, theme.background, 0.15f)
+        }
+        private var shown = text
+        /** Room under the baseline, in px. */
+        val descent: Int = kotlin.math.ceil(paint.descent()).toInt()
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val w = MeasureSpec.getSize(widthMeasureSpec)
+            shown = TextUtils.ellipsize(text, paint, (w - 2 * theme.dp(10f)).coerceAtLeast(0f), TextUtils.TruncateAt.END).toString()
+            // Tall enough for a descender (a "Q" or "," in the Mac's name), which the tiles' margin absorbs.
+            setMeasuredDimension(w, theme.dp(LABEL_BASELINE_DP).roundToInt() + descent)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            canvas.drawText(shown, theme.dp(10f), theme.dp(LABEL_BASELINE_DP), paint)
+        }
+    }
+
+    /**
+     * A clipboard-panel tile: Gboard's key-coloured card (8 dp corners, 45.3 dp tall) with Frog's own
+     * glyph in a tonal circle and one line of 14 sp text.
+     */
+    @SuppressLint("ViewConstructor")
+    private inner class MacTile(
+        private val text: String,
+        private val icon: ToolbarIcons.Kind,
+        private val onTap: () -> Unit,
+    ) : View(context) {
+        private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = theme.keyFace
+            textSize = theme.sp(14f)
+            color = theme.ink
+        }
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        private var shown = text
+        private var baseline = 0f
+
+        init {
+            val shape = GradientDrawable().apply {
+                cornerRadius = theme.dp(8f)
+                setColor(theme.key)
+            }
+            background = RippleDrawable(ColorStateList.valueOf(theme.pressedKey), shape, null)
+            isClickable = true
+            contentDescription = text
+            setOnClickListener {
+                if (theme.vibrateEnabled) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                onTap()
+            }
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val w = MeasureSpec.getSize(widthMeasureSpec)
+            val h = theme.dp(TILE_HEIGHT_DP).roundToInt()
+            val avail = (w - theme.dp(TILE_TEXT_DP + 12f)).coerceAtLeast(0f)
+            shown = TextUtils.ellipsize(text, textPaint, avail, TextUtils.TruncateAt.END).toString()
+            val fm = textPaint.fontMetrics
+            baseline = h / 2f - (fm.ascent + fm.descent) / 2f
+            setMeasuredDimension(w, h)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val cx = theme.dp(12f + 11f)
+            val cy = height / 2f
+            fill.color = theme.specialKey
+            canvas.drawCircle(cx, cy, theme.dp(11f), fill)
+            ToolbarIcons.draw(canvas, icon, cx, cy, theme.dp(16f), ColorUtils.blendARGB(theme.accent, theme.ink, 0.35f), fill)
+            canvas.drawText(shown, theme.dp(TILE_TEXT_DP), baseline, textPaint)
+        }
+    }
+
+    /** Gboard's two clipboard columns: 6.7 dp side margins and a 9.3 dp gutter; tiles fill them in order. */
+    private inner class TileRow : ViewGroup(context) {
+        private val margin get() = theme.dp(20f / 3f)
+        private val gutter get() = theme.dp(28f / 3f)
+        private val gap get() = theme.dp(8f).roundToInt()
+
+        private fun columnWidth(w: Int) = ((w - 2 * margin - gutter) / 2f).toInt().coerceAtLeast(0)
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val w = MeasureSpec.getSize(widthMeasureSpec)
+            val childW = MeasureSpec.makeMeasureSpec(columnWidth(w), MeasureSpec.EXACTLY)
+            val childH = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+            var h = 0
+            for (i in 0 until childCount) {
+                val c = getChildAt(i)
+                c.measure(childW, childH)
+                if (i % 2 == 0) h += (if (i > 0) gap else 0) + c.measuredHeight
+            }
+            setMeasuredDimension(w, h)
+        }
+
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            val w = r - l
+            val colW = columnWidth(w)
+            val leftX = margin.roundToInt()
+            val rightX = (w - margin).roundToInt() - colW
+            var top = 0
+            for (i in 0 until childCount) {
+                val c = getChildAt(i)
+                val x = if (i % 2 == 0) leftX else rightX
+                c.layout(x, top, x + c.measuredWidth, top + c.measuredHeight)
+                if (i % 2 == 1) top += c.measuredHeight + gap
+            }
         }
     }
 
@@ -265,5 +364,14 @@ class QuickPanel(
                 if (ch > rowH) rowH = ch
             }
         }
+    }
+
+    private companion object {
+        /** The clipboard panel's first label baseline, under the panel top. */
+        const val LABEL_BASELINE_DP = 9f
+        /** A one-line clipboard tile: 136 px at 3x. */
+        const val TILE_HEIGHT_DP = 136f / 3f
+        /** Tile text start: past the 22 dp glyph circle 12 dp in, and 10 dp of air. */
+        const val TILE_TEXT_DP = 44f
     }
 }
