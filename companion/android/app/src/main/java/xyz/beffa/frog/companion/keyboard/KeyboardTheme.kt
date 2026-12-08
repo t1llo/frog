@@ -13,12 +13,27 @@ import androidx.core.content.res.ResourcesCompat
 import androidx.core.graphics.ColorUtils
 import xyz.beffa.frog.companion.R
 
-enum class KeyboardThemeStyle(val id: String, val label: String) {
-    DYNAMIC("dynamic", "Dynamic"),
+/**
+ * A keyboard theme, stored by [id] in [KeyboardPrefs.themeStyle]. [fixedDark] is null for themes that
+ * follow the system's dark mode; the gallery's Default, Default Dark and solid colour themes keep one look.
+ */
+enum class KeyboardThemeStyle(val id: String, val label: String, val fixedDark: Boolean? = null) {
+    DYNAMIC("dynamic", "Dynamic Color"),
+    SYSTEM("system", "System Auto"),
+    LIGHT("light", "Default", fixedDark = false),
+    DARK("dark", "Default Dark", fixedDark = true),
     FROG("frog", "Frog"),
     CLEAN("clean", "Clean"),
     AMOLED("amoled", "AMOLED"),
-    SAGE("sage", "Sage");
+    SAGE("sage", "Sage"),
+    MIST("mist", "Mist", fixedDark = false),
+    GRAPHITE("graphite", "Graphite", fixedDark = true),
+    PAPER("paper", "Paper", fixedDark = false),
+    CHARCOAL("charcoal", "Charcoal", fixedDark = true),
+    CRIMSON("crimson", "Crimson", fixedDark = true),
+    FOREST("forest", "Forest", fixedDark = true),
+    OCEAN("ocean", "Ocean", fixedDark = true),
+    VIOLET("violet", "Violet", fixedDark = true);
 
     companion object {
         fun byId(id: String?): KeyboardThemeStyle = entries.firstOrNull { it.id == id } ?: DYNAMIC
@@ -71,7 +86,9 @@ class KeyboardTheme(
     /** Resize mode's factor on the key rows' height ([KeyboardResize]). */
     val heightScale: Float = 1f,
 ) {
-    val dark = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+    /** Dark surfaces: the system's dark mode, unless the theme keeps one look ([KeyboardThemeStyle.fixedDark]). */
+    val dark = style.fixedDark
+        ?: (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
     val density = context.resources.displayMetrics.density
     private val fontScale = context.resources.configuration.fontScale
     /** Synced from KeyboardPrefs.vibrate so every keyboard surface respects the user's haptic setting. */
@@ -97,29 +114,7 @@ class KeyboardTheme(
     private fun bundledFace(context: Context, res: Int): Typeface? =
         runCatching { ResourcesCompat.getFont(context, res) }.getOrNull()
 
-    private data class Palette(
-        val background: Int,
-        val stripBackground: Int,
-        val key: Int,
-        val specialKey: Int,
-        val onSpecialKey: Int,
-        val enterKey: Int,
-        val onEnterKey: Int,
-        val pressedKey: Int,
-        val pressedSpecialKey: Int,
-        val card: Int,
-        val cardBorder: Int,
-        val ink: Int,
-        val hintInk: Int,
-        val muted: Int,
-        val separator: Int,
-        val accent: Int,
-        val accentSoft: Int,
-        val onAccent: Int,
-        val popup: Int,
-    )
-
-    private val palette: Palette = buildPalette(context, style, dark)
+    private val palette: KeyboardPalettes.Palette = KeyboardPalettes.buildPalette(context, style, dark)
 
     val background = palette.background
     val stripBackground = palette.stripBackground
@@ -161,21 +156,112 @@ class KeyboardTheme(
     val stripRowCenter = metrics.stripRowCenter
     val extraBottomPx = dp(bottomLift.extraBottomDp).toInt()
     val radius = metrics.radius
+}
 
-    private fun buildPalette(context: Context, style: KeyboardThemeStyle, dark: Boolean): Palette {
+/**
+ * Every keyboard theme's colours. All but [dynamicPalette] are plain numbers, so the app's theme
+ * gallery ([xyz.beffa.frog.companion.ui.ThemeCatalog]) and JVM tests read the palettes the keys use.
+ */
+internal object KeyboardPalettes {
+    /** One theme's colours; [KeyboardTheme] exposes each as a property. */
+    data class Palette(
+        val background: Int,
+        val stripBackground: Int,
+        val key: Int,
+        val specialKey: Int,
+        val onSpecialKey: Int,
+        val enterKey: Int,
+        val onEnterKey: Int,
+        val pressedKey: Int,
+        val pressedSpecialKey: Int,
+        val card: Int,
+        val cardBorder: Int,
+        val ink: Int,
+        val hintInk: Int,
+        val muted: Int,
+        val separator: Int,
+        val accent: Int,
+        val accentSoft: Int,
+        val onAccent: Int,
+        val popup: Int,
+    )
+
+    fun buildPalette(context: Context, style: KeyboardThemeStyle, dark: Boolean): Palette {
         if (style == KeyboardThemeStyle.DYNAMIC && Build.VERSION.SDK_INT >= 31) {
             return dynamicPalette(context, dark)
         }
+        return fixedPalette(style, dark)
+    }
+
+    /**
+     * [style]'s palette without wallpaper colours: Dynamic Color falls back to Clean, Material You's
+     * baseline. [dark] is the system's dark mode; themes with [KeyboardThemeStyle.fixedDark] ignore it.
+     */
+    fun fixedPalette(style: KeyboardThemeStyle, dark: Boolean): Palette {
+        val d = style.fixedDark ?: dark
         return when (style) {
-            KeyboardThemeStyle.DYNAMIC, KeyboardThemeStyle.CLEAN -> cleanPalette(dark)
-            KeyboardThemeStyle.FROG -> frogPalette(dark)
-            KeyboardThemeStyle.AMOLED -> amoledPalette(dark)
-            KeyboardThemeStyle.SAGE -> sagePalette(dark)
+            KeyboardThemeStyle.DYNAMIC, KeyboardThemeStyle.CLEAN -> cleanPalette(d)
+            KeyboardThemeStyle.SYSTEM, KeyboardThemeStyle.LIGHT, KeyboardThemeStyle.DARK -> defaultPalette(d)
+            KeyboardThemeStyle.FROG -> frogPalette(d)
+            KeyboardThemeStyle.AMOLED -> amoledPalette(d)
+            KeyboardThemeStyle.SAGE -> sagePalette(d)
+            KeyboardThemeStyle.MIST -> solidPalette(0xFFE3E9EC, 0xFFF7F9FA, 0xFF1F7A70, d)
+            KeyboardThemeStyle.GRAPHITE -> solidPalette(0xFF202629, 0xFF343C40, 0xFF7FCBBF, d)
+            KeyboardThemeStyle.PAPER -> solidPalette(0xFFECECE6, 0xFFFFFFFF, 0xFF2F62D0, d)
+            KeyboardThemeStyle.CHARCOAL -> solidPalette(0xFF2B2D30, 0xFF414448, 0xFF8AB4F8, d)
+            KeyboardThemeStyle.CRIMSON -> solidPalette(0xFF9F2A26, 0xFFB8443F, 0xFFFFC9C2, d)
+            KeyboardThemeStyle.FOREST -> solidPalette(0xFF2E6B43, 0xFF3F8257, 0xFFCDEFD5, d)
+            KeyboardThemeStyle.OCEAN -> solidPalette(0xFF1C4F8A, 0xFF2F66A6, 0xFFCFE3FF, d)
+            KeyboardThemeStyle.VIOLET -> solidPalette(0xFF4E3A86, 0xFF64509E, 0xFFE4D9FF, d)
         }
     }
 
+    /**
+     * A solid colour theme from three colours: the keyboard [background], its letter [key]s and the
+     * [accent] of the enter key. The rest is mixed from them, so every preset reads alike.
+     */
+    private fun solidPalette(background: Long, key: Long, accent: Long, dark: Boolean): Palette {
+        val bg = background.toInt()
+        val k = key.toInt()
+        val a = accent.toInt()
+        val ink = if (dark) 0xFFF1F3F4.toInt() else 0xFF1B1C1F.toInt()
+        val onAccent = if (luminance(a) > 0.4f) 0xFF1B1C1F.toInt() else 0xFFFFFFFF.toInt()
+        val special = mix(k, a, 0.18f)
+        return Palette(
+            background = bg,
+            stripBackground = bg,
+            key = k,
+            specialKey = special,
+            onSpecialKey = ink,
+            enterKey = a,
+            onEnterKey = onAccent,
+            pressedKey = mix(k, ink, 0.14f),
+            pressedSpecialKey = mix(special, ink, 0.14f),
+            card = k,
+            cardBorder = if (dark) 0x1AFFFFFF else 0x14000000,
+            ink = ink,
+            hintInk = mix(ink, bg, 0.22f),
+            muted = mix(ink, bg, 0.36f),
+            separator = mix(ink, bg, 0.75f),
+            accent = a,
+            accentSoft = (a and 0x00FFFFFF) or ((if (dark) 0x33 else 0x24) shl 24),
+            onAccent = onAccent,
+            popup = special,
+        )
+    }
+
+    /** Per-channel mix of two opaque colours, [t] of the way from [a] to [b]. */
+    fun mix(a: Int, b: Int, t: Float): Int {
+        fun ch(shift: Int) = Math.round(((a shr shift) and 0xFF) * (1 - t) + ((b shr shift) and 0xFF) * t)
+        return (0xFF shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+    }
+
+    /** Approximate relative luminance (0 black, 1 white), for choosing ink on a colour. */
+    fun luminance(color: Int): Float =
+        (0.2126f * ((color shr 16) and 0xFF) + 0.7152f * ((color shr 8) and 0xFF) + 0.0722f * (color and 0xFF)) / 255f
+
     /** Matches Gboard's exact Material You Dynamic Light & Dark secondary-container tokens. */
-    private fun dynamicPalette(context: Context, dark: Boolean): Palette {
+    fun dynamicPalette(context: Context, dark: Boolean): Palette {
         fun sys(res: Int) = ContextCompat.getColor(context, res)
         return if (dark) {
             val n1_900 = sys(android.R.color.system_neutral1_900)
@@ -255,6 +341,53 @@ class KeyboardTheme(
                 popup = special,
             )
         }
+    }
+
+    /** The gallery's Default and Default Dark: Material's baseline blues with a filled enter key. */
+    private fun defaultPalette(dark: Boolean) = if (dark) {
+        Palette(
+            background = 0xFF1E1F20.toInt(),
+            stripBackground = 0xFF1E1F20.toInt(),
+            key = 0xFF444746.toInt(),
+            specialKey = 0xFF35425A.toInt(),
+            onSpecialKey = 0xFFD3E3FD.toInt(),
+            enterKey = 0xFFA8C7FA.toInt(),
+            onEnterKey = 0xFF062E6F.toInt(),
+            pressedKey = 0xFF5A5D5C.toInt(),
+            pressedSpecialKey = 0xFF46546E.toInt(),
+            card = 0xFF2D2F31.toInt(),
+            cardBorder = 0x1AFFFFFF,
+            ink = 0xFFE3E3E3.toInt(),
+            hintInk = 0xFFC4C7C5.toInt(),
+            muted = 0xFF9AA0A6.toInt(),
+            separator = 0xFF444746.toInt(),
+            accent = 0xFFA8C7FA.toInt(),
+            accentSoft = 0x33A8C7FA,
+            onAccent = 0xFF062E6F.toInt(),
+            popup = 0xFF35425A.toInt(),
+        )
+    } else {
+        Palette(
+            background = 0xFFF0F4F9.toInt(),
+            stripBackground = 0xFFF0F4F9.toInt(),
+            key = 0xFFFFFFFF.toInt(),
+            specialKey = 0xFFD3E3FD.toInt(),
+            onSpecialKey = 0xFF041E49.toInt(),
+            enterKey = 0xFF0B57D0.toInt(),
+            onEnterKey = 0xFFFFFFFF.toInt(),
+            pressedKey = 0xFFDDE3EA.toInt(),
+            pressedSpecialKey = 0xFFBCCFEF.toInt(),
+            card = 0xFFFFFFFF.toInt(),
+            cardBorder = 0x14000000,
+            ink = 0xFF1F1F1F.toInt(),
+            hintInk = 0xFF444746.toInt(),
+            muted = 0xFF5F6368.toInt(),
+            separator = 0xFFC4C7C5.toInt(),
+            accent = 0xFF0B57D0.toInt(),
+            accentSoft = 0x220B57D0,
+            onAccent = 0xFFFFFFFF.toInt(),
+            popup = 0xFFD3E3FD.toInt(),
+        )
     }
 
     private fun cleanPalette(dark: Boolean) = if (dark) {
