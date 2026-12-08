@@ -39,11 +39,21 @@ object GlideRules {
      */
     fun keepsPhantomSpace(text: String): Boolean = text.length == 1 && text[0] in FOLLOWED_BY_SPACE
 
-    /** The glided [word] as Shift was when the glide began: "Hello" with Shift, "HELLO" with caps lock. */
+    /**
+     * The glided [word] as Shift was when the glide began: "Hello" with Shift, "HELLO" with caps lock.
+     * A word written with a capital inside ("iPhone", "macOS") keeps its spelling under Shift, as on
+     * Gboard: "IPhone" is no way to write it.
+     */
     fun applyShift(word: String, shift: ShiftState, locale: Locale): String = when (shift) {
         ShiftState.OFF -> word
-        ShiftState.ON -> word.replaceFirstChar { if (it.isLowerCase()) it.titlecase(locale) else it.toString() }
+        ShiftState.ON -> if (hasInnerCapital(word)) word else word.replaceFirstChar { if (it.isLowerCase()) it.titlecase(locale) else it.toString() }
         ShiftState.LOCKED -> word.uppercase(locale)
+    }
+
+    /** True for a capital after a small letter: "iPhone", "macOS", "McDonald's". */
+    private fun hasInnerCapital(word: String): Boolean {
+        for (i in 1 until word.length) if (word[i].isUpperCase() && word[i - 1].isLowerCase()) return true
+        return false
     }
 
     /**
@@ -144,11 +154,36 @@ class GlideSession {
     /** True while a glided word, or the space pending after it, waits for the next input. */
     val active: Boolean get() = tail.isNotEmpty()
 
+    /**
+     * Where the cursor sits right after [tail], as the editor reported it, or [AWAITING] until the
+     * editor reports the edit that typed it. The glided word is finished text, so no composing span
+     * tells the keyboard the cursor left it: this does ([selectionChanged]).
+     */
+    private var cursor = AWAITING
+
     /** A glide typed [word] (with [alternatives], best first, it included or not). */
     fun glided(word: String, alternatives: List<String>) {
         this.word = word
         this.alternatives = alternatives
         tail = word
+        cursor = AWAITING
+    }
+
+    /**
+     * The editor reported the selection [start]..[end] (no composing text). The first report after
+     * the glide (or after an edit of [tail]) is where the cursor now belongs; any later report
+     * elsewhere, or a selection, means the cursor moved away: the session ends and this returns true
+     * (the strip should drop the glide's alternatives). Without this a backspace or a strip pick could
+     * act on the same word typed earlier, wherever the cursor was put next to it.
+     */
+    fun selectionChanged(start: Int, end: Int): Boolean {
+        if (!active) return false
+        if (start == end && (cursor == AWAITING || cursor == start)) {
+            cursor = start
+            return false
+        }
+        clear()
+        return true
     }
 
     /** Types the glided [word] into [editor] as finished text and remembers it. */
@@ -180,6 +215,8 @@ class GlideSession {
             editor.commit(replacement)
         }
         replaced(replacement)
+        // A replacement of another length moves the cursor; one of the same length may not be reported.
+        if (replacement.length != current.length) cursor = AWAITING
         return true
     }
 
@@ -212,10 +249,22 @@ class GlideSession {
             word = null
             alternatives = emptyList()
             tail += text
+            cursor = AWAITING
             return false
         }
         clear()
         return false
+    }
+
+    /**
+     * An emoji is about to go in after the glided word (a strip pick such as the word's own 🌎): it
+     * takes the pending space, as on Gboard ("world 🌎"), and ends the session. True when the space
+     * goes in first.
+     */
+    fun beforeEmoji(): Boolean {
+        if (!active) return false
+        clear()
+        return true
     }
 
     /** Backspace: true when it should take the whole glided word (the first press right after a glide). */
@@ -230,5 +279,10 @@ class GlideSession {
         word = null
         alternatives = emptyList()
         tail = ""
+        cursor = AWAITING
+    }
+
+    private companion object {
+        const val AWAITING = -1
     }
 }

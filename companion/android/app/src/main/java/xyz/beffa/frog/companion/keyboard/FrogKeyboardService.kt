@@ -539,6 +539,8 @@ class FrogKeyboardService :
             doubleSpaceUndo = false
             if (composing.isEmpty() && lastCommittedWord != null) recheckNextWordContext(newSelStart, newSelEnd)
         }
+        // A glided word is finished text: only the session can tell the cursor has left it.
+        if (composing.isEmpty() && glideSession.selectionChanged(newSelStart, newSelEnd)) refreshStrip()
         if (pendingRecomposeAfterDelete) {
             pendingRecomposeAfterDelete = false
             tryRecomposeWordBeforeCursor()
@@ -1158,10 +1160,13 @@ class FrogKeyboardService :
     /** An emoji from the strip follows the word being typed (corrected as on Space): "pizza 🍕". */
     override fun onPickEmojiSuggestion(emoji: String) {
         val ic = currentInputConnection ?: return
+        // After a glide the emoji takes the pending space too: "world 🌎".
+        val glideBatch = settleGlide(emoji, emoji = true)
         ic.beginBatchEdit()
         if (composing.isNotEmpty()) finishWord(autocorrect = true, separator = " ")
         ic.commitText(emoji, 1)
         ic.endBatchEdit()
+        if (glideBatch) ic.endBatchEdit()
         if (learning()) prefs.recordEmoji(emoji)
         lastCommittedWord = null
         correction = null
@@ -2072,11 +2077,11 @@ class FrogKeyboardService :
      * kept as glided. Returns true when it opened a batch edit, which the caller closes after its own
      * edits so the editor reports one selection change for all of them.
      */
-    private fun settleGlide(next: String?): Boolean {
+    private fun settleGlide(next: String?, emoji: Boolean = false): Boolean {
         if (!glideSession.active) return false
         val word = glideSession.word
         val tail = glideSession.tail
-        val space = glideSession.beforeTyping(next.orEmpty())
+        val space = if (emoji) glideSession.beforeEmoji() else glideSession.beforeTyping(next.orEmpty())
         val ic = currentInputConnection
         // The text may have changed under us (a cursor move, the app editing it): then nothing is owed.
         if (ic == null || ic.getTextBeforeCursor(tail.length, 0)?.toString() != tail) {

@@ -278,4 +278,80 @@ class GlideSessionTest {
         assertFalse(s.deleteWord(e, repeat = 2))
         assertEquals("hello!world", e.text)
     }
+
+    @Test fun anEmojiPickedAfterAGlideTakesThePendingSpace() {
+        // Glide "world", tap 🌎 in the strip: "world 🌎", as Gboard types it and as "pizza 🍕" goes in.
+        val e = FakeEditor("Hello ")
+        val s = GlideSession()
+        s.commit(e, "world", listOf("world", "would", "works"))
+        assertTrue(s.beforeEmoji())
+        assertFalse(s.active)
+        assertNull(s.word)
+        // The strip goes back to normal: nothing glided is left to offer.
+        assertTrue(s.alternatives.isEmpty())
+        // After punctuation the space is still owed: "world, 🌎".
+        s.commit(e, "world", listOf("world"))
+        assertFalse(s.beforeTyping(","))
+        assertTrue(s.beforeEmoji())
+        // Without a glide nothing is owed.
+        assertFalse(s.beforeEmoji())
+    }
+
+    @Test fun movingTheCursorAwayEndsTheGlide() {
+        // "the cat sat by the" with "the" glided last: the editor reports the cursor at 18.
+        val e = FakeEditor("the cat sat by ")
+        val s = GlideSession()
+        s.commit(e, "the", listOf("the", "they"))
+        assertFalse(s.selectionChanged(18, 18))
+        assertTrue(s.active)
+        // A repeated report of the same place changes nothing.
+        assertFalse(s.selectionChanged(18, 18))
+        // A tap right after the first "the": the session ends, so backspace or a pick can't touch it.
+        assertTrue(s.selectionChanged(3, 3))
+        assertFalse(s.active)
+        assertFalse(s.deleteWord(FakeEditor("the"), repeat = 0))
+        assertFalse(s.pick(FakeEditor("the"), "they"))
+        // Nothing active, nothing to report.
+        assertFalse(s.selectionChanged(9, 9))
+    }
+
+    @Test fun selectingTextEndsTheGlide() {
+        val s = GlideSession()
+        s.commit(FakeEditor(""), "hello", listOf("hello"))
+        assertFalse(s.selectionChanged(5, 5))
+        assertTrue(s.selectionChanged(0, 5))
+        assertFalse(s.active)
+        // Even when the selection is the first report after the glide.
+        s.commit(FakeEditor(""), "hello", listOf("hello"))
+        assertTrue(s.selectionChanged(0, 5))
+    }
+
+    @Test fun theSessionFollowsItsOwnEdits() {
+        val e = FakeEditor("")
+        val s = GlideSession()
+        s.commit(e, "hello", listOf("hello", "help", "hellp"))
+        assertFalse(s.selectionChanged(5, 5))
+        // A pick of another length moves the cursor: the next report is where it now belongs.
+        s.pick(e, "help")
+        assertFalse(s.selectionChanged(4, 4))
+        assertTrue(s.active)
+        // One of the same length may go unreported; the cursor is where it was.
+        s.pick(e, "hell")
+        assertFalse(s.selectionChanged(4, 4))
+        // Punctuation that keeps the space pending moves the cursor one on.
+        assertFalse(s.beforeTyping(","))
+        assertFalse(s.selectionChanged(5, 5))
+        assertTrue(s.active)
+        // A move anywhere else ends it.
+        assertTrue(s.selectionChanged(2, 2))
+        assertFalse(s.active)
+    }
+
+    @Test fun shiftKeepsBrandSpellings() {
+        assertEquals("iPhone", GlideRules.applyShift("iPhone", ShiftState.ON, Locale.ENGLISH))
+        assertEquals("eBay", GlideRules.applyShift("eBay", ShiftState.ON, Locale.ENGLISH))
+        assertEquals("McDonald's", GlideRules.applyShift("McDonald's", ShiftState.ON, Locale.ENGLISH))
+        // Caps lock still writes everything in capitals.
+        assertEquals("IPHONE", GlideRules.applyShift("iPhone", ShiftState.LOCKED, Locale.ENGLISH))
+    }
 }
