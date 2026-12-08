@@ -83,6 +83,34 @@ class GestureDecoderTest {
         assertTrue("messy $messy", messy.top3 >= 0.85f)
     }
 
+    /**
+     * The strip after a glide needs two alternatives; the best word's own first/last-key bucket can hold
+     * it alone ("it": nothing else starts on i and ends on t here), so the decoder looks at the other
+     * words starting on its first key. The word typed never changes.
+     */
+    @Test fun alternativesComeFromTheFirstKeyWhenTheBucketHoldsOnlyTheWord() {
+        val words = listOf("it", "in", "is", "if", "hello", "the")
+        val d = GestureDecoder(GlideIndex.build(kb.chars.concatToString(), listOf(RankedWordList(words))))
+        val t = trace(kb, "it")
+        val got = d.decodeWithAlternatives(kb, t.xs, t.ys, t.size).map { it.word }
+        assertEquals("it", got.first())
+        val alternatives = got.drop(1).filter { GlideRules.offers(it, "it") }
+        assertTrue("$got", alternatives.size >= 2 && alternatives.all { it in listOf("in", "is", "if") })
+    }
+
+    /** Two alternatives for every common word, short ones included, clean and sloppy. */
+    @Test fun everyCommonWordComesWithTwoAlternatives() {
+        val words = english.take(1000).filter { distinctKeys(it) >= 2 }
+        val few = ArrayList<String>()
+        for (w in words) for (seed in 0L..1L) {
+            val t = if (seed == 0L) trace(kb, w) else trace(kb, w, aimSigma = 0.15f, cornerSigma = 0.25f, jitterPx = 1.5f, seed = seed)
+            val got = decoder.decodeWithAlternatives(kb, t.xs, t.ys, t.size).map { it.word }
+            val first = got.firstOrNull() ?: continue
+            if (got.drop(1).count { GlideRules.offers(it, first) } < 2) few.add("$w→$got")
+        }
+        assertTrue("fewer than two alternatives: $few", few.isEmpty())
+    }
+
     @Test fun doubleLettersAndSameShapeWordsFallBackOnFrequency() {
         // "hello" glides h-e-l-o; "good" and "god" share g-o-d, the more common one wins and the other follows.
         val words = listOf("to", "of", "good", "hello", "too", "off", "hell", "god")

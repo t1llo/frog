@@ -173,8 +173,8 @@ class GestureDecoder(private val indexes: List<GlideIndex>, private val p: Param
      * [decode] for a glide that has lifted: the same best word first, then at least [alternatives] more
      * words the strip offers ([GlideRules.offers]) whenever the lexicon has any, as Gboard always offers
      * two ("help | hello | hey"). It looks wider only when it must: first at words up to [WIDE_MARGIN]
-     * below the best rather than [SCORE_MARGIN] (two to four times the time of [decode]), then at the
-     * most common words starting and ending on the best word's keys, scored however poorly they fit.
+     * below the best rather than [SCORE_MARGIN], then at the most common words starting and ending on
+     * the best word's keys, then starting on its first key, however poorly they fit ([sameEnds]).
      */
     fun decodeWithAlternatives(
         keyboard: GlideKeyboard,
@@ -208,41 +208,57 @@ class GestureDecoder(private val indexes: List<GlideIndex>, private val p: Param
     }
 
     /**
-     * Up to [needed] words of the bucket of the last [decode]'s best word (its first and last key), not
-     * in [have], scored on that decode's trace without any cut: the [FILL_SCAN] most common of them, best
-     * score first. The trace and scratch state must still be that decode's.
+     * Up to [needed] words not in [have], scored on the last [decode]'s trace without any cut, best
+     * score first: the [FILL_SCAN] most common words starting and ending on the best word's keys and,
+     * should that bucket hold too few (a two-letter word, a rare pair of keys, a learned word), the
+     * [FILL_NEAR] most common of every other bucket starting on its first key. The trace and scratch
+     * state must still be that decode's.
      */
     private fun sameEnds(keyboard: GlideKeyboard, have: List<Candidate>, needed: Int, context: Context?): List<Candidate> {
         val ref = bestRef
         if (ref < 0 || have.isEmpty()) return emptyList()
         val index = indexes[ref ushr 24]
         val bestId = ref and 0xFFFFFF
-        val best = have[0].word
         loadKeys(keyboard, index, 1f / keyboard.keyWidth)
         val first = index.seq[index.seqStart[bestId]].toInt()
         val last = index.seq[index.seqStart[bestId + 1] - 1].toInt()
-        val sd = keyDistance(ux[0], uy[0], keyX[first], keyY[first]) / p.startSigma
-        val ed = keyDistance(ux[n - 1], uy[n - 1], keyX[last], keyY[last]) / p.endSigma
-        val endsTerm = -0.5f * (sd * sd + ed * ed)
-        val bucket = first * index.keyCount + last
         val found = ArrayList<Candidate>()
         lenient = true
         try {
-            val end = minOf(index.bucketStart[bucket + 1], index.bucketStart[bucket] + FILL_SCAN)
-            for (w in index.bucketStart[bucket] until end) {
-                val id = index.bucketWords[w]
-                val word = index.words[id]
-                if (!GlideRules.offers(word, best)) continue
-                if (have.any { it.word.equals(word, ignoreCase = true) } || found.any { it.word.equals(word, ignoreCase = true) }) continue
-                val s = scoreOf(index, id, p.priorWeight * index.prior[id], endsTerm, -Float.MAX_VALUE)
-                if (s == NO_FIT) continue
-                found.add(Candidate(word, s + (context?.bonus(word) ?: 0f), index.prior[id]))
+            fillFrom(index, first, last, FILL_SCAN, have, found, context)
+            if (found.size < needed) {
+                for (other in 0 until index.keyCount) if (other != last) fillFrom(index, first, other, FILL_NEAR, have, found, context)
             }
         } finally {
             lenient = false
         }
         found.sortByDescending { it.score }
         return if (found.size > needed) found.subList(0, needed).toList() else found
+    }
+
+    /**
+     * Adds to [found] the words among the [limit] most common of bucket [first]..[last] of [index] that
+     * the strip offers for [have]'s best word and neither list holds yet, scored without cuts.
+     */
+    private fun fillFrom(index: GlideIndex, first: Int, last: Int, limit: Int, have: List<Candidate>, found: ArrayList<Candidate>, context: Context?) {
+        if (!keyOk[first] || !keyOk[last]) return
+        val bucket = first * index.keyCount + last
+        val from = index.bucketStart[bucket]
+        val end = minOf(index.bucketStart[bucket + 1], from + limit)
+        if (from >= end) return
+        val sd = keyDistance(ux[0], uy[0], keyX[first], keyY[first]) / p.startSigma
+        val ed = keyDistance(ux[n - 1], uy[n - 1], keyX[last], keyY[last]) / p.endSigma
+        val endsTerm = -0.5f * (sd * sd + ed * ed)
+        val best = have[0].word
+        for (w in from until end) {
+            val id = index.bucketWords[w]
+            val word = index.words[id]
+            if (!GlideRules.offers(word, best)) continue
+            if (have.any { it.word.equals(word, ignoreCase = true) } || found.any { it.word.equals(word, ignoreCase = true) }) continue
+            val s = scoreOf(index, id, p.priorWeight * index.prior[id], endsTerm, -Float.MAX_VALUE)
+            if (s == NO_FIT) continue
+            found.add(Candidate(word, s + (context?.bonus(word) ?: 0f), index.prior[id]))
+        }
     }
 
     private fun priorOf(ref: Int): Float = indexes[ref ushr 24].prior[ref and 0xFFFFFF]
@@ -604,9 +620,11 @@ class GestureDecoder(private val indexes: List<GlideIndex>, private val p: Param
         /** Words scoring this far below the best are not kept (about 55 times less likely; more than any context bonus). */
         private const val SCORE_MARGIN = 4f
         /** How far below the best [decodeWithAlternatives] looks when the usual margin leaves too few words. */
-        private const val WIDE_MARGIN = 8f
+        private const val WIDE_MARGIN = 6f
         /** Most common words of the best word's bucket [decodeWithAlternatives] scores as a last resort. */
         private const val FILL_SCAN = 64
+        /** Most common words of each other bucket on the best word's first key, when its own holds too few. */
+        private const val FILL_NEAR = 6
         private const val MIN_SHAPE_KEYS = 2f
         private const val NO_FIT = -Float.MAX_VALUE
 
