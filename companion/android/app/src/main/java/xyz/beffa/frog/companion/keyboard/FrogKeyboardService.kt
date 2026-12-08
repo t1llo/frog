@@ -751,6 +751,7 @@ class FrogKeyboardService :
             beforeCursor.composing(composing.length)
         } else {
             if (composing.isEmpty()) beforeCursor.notComposing()
+            if (TextRules.attachesToWord(text)) separatorAfterUncomposedWord(ic)
             ic.beginBatchEdit()
             // The mirror says whether the pick's space is still there; only when it knows nothing is one char read.
             if (autoSpace && TextRules.attachesToWord(text) &&
@@ -762,7 +763,10 @@ class FrogKeyboardService :
                 autoSpace = true
                 autoSpaceReports = 0
             } else {
-                if (composing.isNotEmpty()) finishWord(autocorrect = TextRules.attachesToWord(text), separator = "", readContext = false)
+                if (composing.isNotEmpty()) {
+                    val punctuation = TextRules.attachesToWord(text)
+                    finishWord(autocorrect = punctuation, separator = "", readContext = false, endsOffer = punctuation)
+                }
                 ic.commitText(text, 1)
                 beforeCursor.committed(text)
                 autoSpace = false
@@ -801,6 +805,7 @@ class FrogKeyboardService :
             // Read once when the mirror knows nothing; the mirror keeps the read for the keys after this one.
             val before = beforeCursor.known() ?: ic.getTextBeforeCursor(CONTEXT_CHARS, 0)
                 ?.also { beforeCursor.remember(it, CONTEXT_CHARS, beforeCursor.expectedStart) } ?: ""
+            separatorAfterUncomposedWord(ic, before)
             if (prefs.doubleSpacePeriod && !suggestionsOff && TouchRules.isDoubleSpace(now, lastSpaceAt) && TextRules.doubleSpaceMakesPeriod(before)) {
                 ic.deleteSurroundingText(1, 0)
                 ic.commitText(". ", 1)
@@ -828,8 +833,16 @@ class FrogKeyboardService :
     /**
      * Ends the word being typed: applies a confident correction, commits it and [separator]. [readContext]
      * false (on the key path) corrects only when the word's context is known without an editor read.
+     * [endsOffer]: a separator follows the word (Space, punctuation, Enter), which ends the clip on offer
+     * as on Gboard; a word only finished before something else (the emoji panel, a glide, a chip paste)
+     * leaves the offer alone.
      */
-    private fun finishWord(autocorrect: Boolean, separator: String, readContext: Boolean = true) {
+    private fun finishWord(
+        autocorrect: Boolean,
+        separator: String,
+        readContext: Boolean = true,
+        endsOffer: Boolean = separator.isNotEmpty(),
+    ) {
         val ic = currentInputConnection ?: return
         val typed = composing.toString()
         composing.clear()
@@ -848,6 +861,7 @@ class FrogKeyboardService :
         val final = fix ?: typed
         ic.commitText(final + separator, 1)
         beforeCursor.committed(final + separator)
+        if (endsOffer) clipChip.onWordCommitted()
         val context = composingContext ?: TypingContext.NONE
         lastCommittedWord = if (separator == " ") context.then(final) else null
         if (fix != null) correction = Correction(typed, fix, separator, context)
@@ -1091,7 +1105,8 @@ class FrogKeyboardService :
         doubleSpaceUndo = false
         autoSpace = false
         lastCommittedWord = null
-        if (composing.isNotEmpty()) finishWord(autocorrect = true, separator = "")
+        separatorAfterUncomposedWord(ic)
+        if (composing.isNotEmpty()) finishWord(autocorrect = true, separator = "", endsOffer = true)
         // Only "no action" types a newline; Previous, Next, Go… are performed (Previous used to type "\n").
         if (EditorActions.entersNewline(enterAction)) {
             sendKeyChar('\n')
@@ -1476,6 +1491,8 @@ class FrogKeyboardService :
         ic.commitText("$word ", 1)
         ic.endBatchEdit()
         beforeCursor.committed("$word ")
+        // The picked word and its space: the clip on offer ends, as after Space.
+        clipChip.onWordCommitted()
         // Tapping the word as typed keeps it: autocorrect leaves it alone from now on. A next-word
         // prediction picked counts more than a word typed.
         learn(word, context, if (typed.isNotEmpty() && word == typed) UserHistory.EXPLICIT else 1, picked = typed.isEmpty())
@@ -1709,7 +1726,8 @@ class FrogKeyboardService :
 
     override fun onChip() {
         val ic = currentInputConnection ?: return
-        val tap = clipChip.tap(SystemClock.elapsedRealtime(), selStart, selEnd)
+        val now = SystemClock.elapsedRealtime()
+        val tap = clipChip.tap(now, selStart, selEnd)
         if (tap == null) {
             // A delete's Undo whose cursor moved away was dropped instead: show what is left.
             refreshStrip()
@@ -2674,7 +2692,7 @@ class FrogKeyboardService :
      * kept as glided. Returns true when it opened a batch edit, which the caller closes after its own
      * edits so the editor reports one selection change for all of them.
      */
-    private fun settleGlide(next: String?, emoji: Boolean = false): Boolean {
+    private fun settleGlide(next: String?, emoji: Boolean = false, endsOffer: Boolean = true): Boolean {
         if (!glideSession.active) return false
         val word = glideSession.word
         val tail = glideSession.tail
@@ -2687,6 +2705,7 @@ class FrogKeyboardService :
         }
         ic.beginBatchEdit()
         if (word != null) learn(word, glideWordContext)
+        if (word != null && endsOffer) clipChip.onWordCommitted()
         if (space) {
             ic.commitText(" ", 1)
             beforeCursor.committed(" ")
@@ -2696,9 +2715,26 @@ class FrogKeyboardService :
         return true
     }
 
-    /** Finishes a glided word exactly as glided before something other than typing (emoji panel, a pasted chip). */
+    /**
+     * Finishes a glided word exactly as glided before something other than typing (emoji panel, a pasted
+     * chip). No separator follows it, so the clip on offer stays (and a chip paste keeps its Undo).
+     */
     private fun endGlidedWord() {
-        if (settleGlide(null)) currentInputConnection?.endBatchEdit()
+        if (settleGlide(null, endsOffer = false)) currentInputConnection?.endBatchEdit()
+    }
+
+    /**
+     * Space, punctuation or Enter right after a word in a field that does not compose words (a password
+     * field, a field without suggestions) commits that word, as [finishWord] does a composed one: the clip
+     * on offer ends. One character is read only while a clip is on offer and the mirror does not know it;
+     * [before] is the text before the cursor when the caller already has it.
+     */
+    private fun separatorAfterUncomposedWord(ic: InputConnection, before: CharSequence? = null) {
+        if (composing.isNotEmpty() || clipChip.recent == null) return
+        val uncomposed = suggestionsOff || field == FieldKind.PASSWORD
+        if (!uncomposed || field == FieldKind.NUMBER || field == FieldKind.PHONE) return
+        val last = before ?: beforeCursor.known() ?: ic.getTextBeforeCursor(1, 0)
+        if (ClipChipState.separatorCommitsWord(last)) clipChip.onWordCommitted()
     }
 
     /** The first backspace right after a glide removes the whole glided word (its leading space stays). */

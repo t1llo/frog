@@ -14,7 +14,9 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import androidx.core.content.res.ResourcesCompat
 import androidx.core.graphics.ColorUtils
+import xyz.beffa.frog.companion.R
 import kotlin.math.round
 
 /**
@@ -194,9 +196,16 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
-    /** Chip labels: Gboard's regular 14.9 sp with a little air between letters. */
+    /**
+     * Gboard's strip text is not the key face's weight: its chip label is heavier and its suggestion
+     * words lighter. Like the key face, the device's Google Sans Text when it has one, otherwise Frog
+     * Strip Sans, static Google Sans Flex instances fitted to each (tools/strip_font).
+     */
+    private val chipFace: Typeface = stripFace(R.font.strip_chip)
+    private val wordFace: Typeface = stripFace(R.font.strip_word)
+    /** Chip labels: Gboard's 14.9 sp (scaled like the chip) with a little air between letters. */
     private val chipPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = theme.keyFace
+        typeface = chipFace
         textSize = theme.sp(StripGeometry.CHIP_TEXT_SP)
         letterSpacing = StripGeometry.CHIP_LETTER_SPACING
     }
@@ -215,7 +224,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     private enum class Area { BACK, MENU, MAC, TOOL, S0, S1, S2, CHIP, GEAR, CLIP_TOGGLE, CLIP_EDIT, CLIP_PIN, CLIP_DELETE, E0, REMOVE, DIGIT, MAC_TOGGLE }
 
     // Suggestion drawing state, reused so onDraw allocates nothing.
-    private val boldFace: Typeface = Typeface.create(theme.keyFace, 700, false)
+    private val boldFace: Typeface = Typeface.create(wordFace, 700, false)
     private val slotRect = RectF()
     private val sugFitSource = arrayOfNulls<String>(3)
     private val sugFitWidth = FloatArray(3)
@@ -259,10 +268,9 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     private val leftAnchorX get() = geometry.leftAnchorX
     private val rightAnchorX get() = geometry.rightAnchorX
     private val sideHit get() = geometry.sideHit
-    // Gboard's suggestion span (width-scaled so 360dp and 411dp screens match it 1:1): dividers at
-    // 391 and 684 px of 1080, outer slot centres at 259 and 813 px, the centre slot 36% of the span.
-    private val sugLeft get() = theme.dp(48.3f * s)
-    private val sugRight get() = width - theme.dp(52.5f * s)
+    // Gboard's suggestion span ([StripGeometry.slotEdge], width-scaled so 360dp and 411dp screens match it 1:1).
+    private val sugLeft get() = geometry.suggestionLeft
+    private val sugRight get() = geometry.suggestionRight
     private val iconBox get() = theme.dp(22.4f) * theme.stripControlScale
     // The round buttons' radii, smaller one-handed ([KeyboardTheme.stripControlScale]).
     private val buttonR get() = theme.dp(17f) * theme.stripControlScale
@@ -291,16 +299,13 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     )
 
     /** Left edge of suggestion slot [i] (0..2); [i] = 3 gives the right edge of the last slot. */
-    private fun slotEdge(i: Int): Float {
-        val span = sugRight - sugLeft
-        val side = span * (1f - CENTRE_SHARE) / 2f
-        return when (i) {
-            0 -> sugLeft
-            1 -> sugLeft + side
-            2 -> sugRight - side
-            else -> sugRight
-        }
-    }
+    private fun slotEdge(i: Int): Float = geometry.slotEdge(i)
+
+    /** A Google Sans Text face of the device, else the bundled [res], else the key face. */
+    private fun stripFace(res: Int): Typeface =
+        Typeface.create("google-sans-text", Typeface.NORMAL).takeIf { it != Typeface.DEFAULT }
+            ?: runCatching { ResourcesCompat.getFont(context, res) }.getOrNull()
+            ?: theme.keyFace
 
     /** Where the "Remove suggestion" pill sits: centred over the suggestion span. */
     private fun removeBounds(out: RectF) {
@@ -327,12 +332,26 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
 
     /** The chip's bounds into [out]; false when there is no chip or no room for one. */
     private fun chipBounds(out: RectF): Boolean {
-        if (chip == null) return false
-        if (chipLabelWidth < 0f) chipLabelWidth = chipPaint.measureText(chipLabel)
-        val w = geometry.chipWidth(chipLabelWidth) ?: return false
+        val w = geometry.chipWidth(chipLabelWidth() ?: return false) ?: return false
         val left = geometry.chipLeft(w)
         out.set(left, geometry.chipTop, left + round(w), geometry.chipBottom)
         return true
+    }
+
+    /**
+     * Width of the chip's label at the chip's text size: a masked label's dots, or the text, measured
+     * once per chip and size. Null without a chip.
+     */
+    private fun chipLabelWidth(): Float? {
+        val c = chip ?: return null
+        if (c.masked) return geometry.maskLabelWidth(chipLabel.length)
+        val size = geometry.chipTextSize(theme.sp(StripGeometry.CHIP_TEXT_SP))
+        if (chipPaint.textSize != size) {
+            chipPaint.textSize = size
+            chipLabelWidth = -1f
+        }
+        if (chipLabelWidth < 0f) chipLabelWidth = chipPaint.measureText(chipLabel)
+        return chipLabelWidth
     }
 
     private fun areaAt(x: Float, y: Float): Area? {
@@ -712,9 +731,19 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         val iconTint = if (c.kind == ChipKind.MAC) theme.good else theme.ink
         ChipGlyphs.draw(canvas, ChipGlyphs.forChip(c.kind), geometry.chipIconCenterX(rect.left), rect.centerY(), geometry.chipIconBox, iconTint, iconPaint)
 
-        chipPaint.color = theme.ink
         val textX = geometry.chipTextX(rect.left)
-        val limit = geometry.chipTextLimit(rect.right, geometry.chipFits(chipLabelWidth))
+        val limit = geometry.chipTextLimit(rect.right, geometry.chipFits(chipLabelWidth() ?: return))
+        if (c.masked) {
+            // Gboard's masked label: round dots on a fixed pitch, as many as fit, never the text.
+            paint.color = theme.ink
+            val y = geometry.maskDotCenterY(rect.centerY())
+            val r = geometry.maskDotRadius
+            for (i in 0 until geometry.maskDotsThatFit(chipLabel.length, limit - textX)) {
+                canvas.drawCircle(geometry.maskDotCenterX(textX, i), y, r, paint)
+            }
+            return
+        }
+        chipPaint.color = theme.ink
         drawText(canvas, chipPaint, chipLabel, textX, rect.centerY(), limit - textX)
     }
 
@@ -723,7 +752,6 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
             drawRemoveOffer(canvas, cy)
             return
         }
-        val sepW = theme.dp(1.1f * s)
         val sepHalfH = theme.dp(13.7f * s)
         val showEmoji = emojiSuggestions.isNotEmpty()
         textPaint.textSize = StripGeometry.suggestionTextSize(theme.density, s)
@@ -735,10 +763,11 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
             val word = suggestions.getOrNull(i).orEmpty()
             val emojiHere = i == 1 && showEmoji
             val filled = word.isNotEmpty() || emojiHere
-            // Gboard draws a 1dp divider between every two slots that both hold something.
+            // Gboard draws a 1dp divider between every two slots that both hold something, from the
+            // slot's left edge.
             if (i > 0 && filled && previousFilled) {
                 paint.color = theme.separator
-                canvas.drawRect(round(left - sepW / 2f), round(cy - sepHalfH), round(left + sepW / 2f), round(cy + sepHalfH), paint)
+                canvas.drawRect(geometry.dividerLeft(i), round(cy - sepHalfH), geometry.dividerRight(i), round(cy + sepHalfH), paint)
             }
             previousFilled = filled
             if (emojiHere) {
@@ -748,7 +777,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
             if (word.isEmpty()) continue
             if (pressedArea == Area.entries[Area.S0.ordinal + i]) drawPressed(canvas, left, right)
             val bold = i == autoIndex
-            textPaint.typeface = if (bold) boldFace else theme.keyFace
+            textPaint.typeface = if (bold) boldFace else wordFace
             val shown = fitSuggestion(i, word, right - left - theme.dp(12f * s), bold)
             textPaint.textScaleX = sugFitScale[i]
             val tw = textPaint.measureText(shown)
@@ -864,8 +893,6 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         const val TITLE_TEXT_SP = 61f / 3f
         const val TITLE_LETTER_SPACING = -0.03f
         const val TITLE_BASELINE_DP = 20f / 3f
-        /** Share of the suggestion span the centre slot takes (Gboard: 293 of 815 px). */
-        const val CENTRE_SHARE = 0.36f
         /** How far a long word is condensed before its middle is cut. */
         const val MIN_SCALE_X = 0.7f
         const val REMOVE_LABEL = "Remove suggestion"

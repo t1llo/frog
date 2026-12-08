@@ -2,14 +2,16 @@ package xyz.beffa.frog.companion.keyboard
 
 /**
  * The bar's centred chip, Gboard's "suggested paste" and its Undo. Like Gboard, each copy is offered
- * once: the offer outlives typing, glides, new fields and the clipboard panel (the strip hides it while
- * suggestions or a delete's Undo show and brings it back once the strip is idle), and ends only with a
- * paste through the chip, a delete's Undo used in its place, the clip's deletion, a newer copy, or after
- * [CHIP_MS]. A copy made while another keyboard was in use is offered when a field opens, from when it
- * was copied ([onSystemClip]); a clip from the Mac is offered the same way. After a paste the chip turns
- * into an Undo chip for a few seconds; a bulk delete (held or swiped) offers Undo too ([deleteUndo]).
- * Pure (the caller passes the clock, SystemClock.elapsedRealtime()), so the rules are tested on the JVM;
- * the service only maps the result onto the strip.
+ * once: the offer outlives single characters, cursor moves, deletes, new fields and the clipboard panel
+ * (the strip hides it while suggestions or a delete's Undo show and brings it back once the strip is
+ * idle), and ends with the first word committed with a separator ([onWordCommitted]: Gboard's "sentence"
+ * scene shows its toolbar after "I think it's fine. "), a paste through the chip, a delete's Undo used
+ * in its place, the clip's deletion, a newer copy, or after [CHIP_MS]. A copy made while another
+ * keyboard was in use is offered when a field opens, from when it was copied ([onSystemClip]); a clip
+ * from the Mac is offered the same way. After a paste the chip turns into an Undo chip for a few
+ * seconds; a swipe across Delete offers Undo too ([deleteUndo]). Pure (the caller passes the clock,
+ * SystemClock.elapsedRealtime()), so the rules are tested on the JVM; the service only maps the result
+ * onto the strip.
  */
 class ClipChipState {
     /**
@@ -188,9 +190,14 @@ class ClipChipState {
             Tap.Undo(r.text)
         } else {
             drop()
-            recent = Recent(r.text, now, undo = true)
+            onPasted(r.text, now)
             Tap.Paste(r.text)
         }
+    }
+
+    /** [text] went in through the chip at [now]: the chip is its Undo ([tap] makes it so). */
+    fun onPasted(text: String, now: Long) {
+        recent = Recent(text, now, undo = true)
     }
 
     /**
@@ -207,12 +214,25 @@ class ClipChipState {
     }
 
     /**
-     * Typing or a glide: a run of deletes and a paste's Undo are over. The clip on offer stays: the
-     * strip shows suggestions over it and offers it again once it is idle (Gboard's "sentence" scene).
+     * Typing or a glide: a run of deletes and a paste's Undo are over. The clip on offer stays: a single
+     * character does not end it (Gboard's rec_accent_cursor offers the copy again after an "é" and a
+     * cursor move), and the strip offers it again once it is idle.
      */
     fun onInput() {
         if (recent?.undo == true) recent = null
         deleteUndo.end()
+    }
+
+    /**
+     * A word was committed with a separator (Space, a picked suggestion with its space, punctuation or
+     * Enter after it, the next word after a glided one): input like [onInput], and the clip on offer,
+     * shown or waiting behind the suggestions, ends for good, a Mac clip too. Gboard shows its toolbar
+     * (or a password field's number row) after a typed sentence, not the copy again, also not when a
+     * new field opens ([ended]).
+     */
+    fun onWordCommitted() {
+        onInput()
+        drop()
     }
 
     /** A new field: an Undo (of a paste or of deletes) belongs to the old one; the clip stays on offer. */
@@ -228,8 +248,12 @@ class ClipChipState {
     }
 
     companion object {
-        /** One offer per copy, for up to five minutes (Gboard still offered a copy 110 s after it). */
-        const val CHIP_MS = 5 * 60_000L
+        /**
+         * One offer per copy, for up to 130 s: Gboard's dark run still offered its copy about 2:00 after
+         * it and no longer about 2:20 after it.
+         */
+        const val CHIP_MS = 130_000L
+        /** A clip from the Mac (a Frog extra) waits five minutes, unless a word is committed first. */
         const val MAC_CHIP_MS = 5 * 60_000L
         const val UNDO_CHIP_MS = 8_000L
         const val PREVIEW_CHARS = 160
@@ -277,16 +301,26 @@ class ClipChipState {
          */
         fun undoLength(pasted: String, before: CharSequence?): Int =
             if (before != null && before.toString() == pasted) pasted.length else 0
+
+        /**
+         * Whether a separator typed after [before] (the text before the cursor; only its last character
+         * counts) commits a word and so ends the offer ([onWordCommitted]). The service asks this in fields
+         * that do not compose words (a password field, a field without suggestions), where no composed
+         * word is ever finished.
+         */
+        fun separatorCommitsWord(before: CharSequence?): Boolean =
+            !before.isNullOrEmpty() && TextRules.isWordChar(before[before.length - 1])
     }
 }
 
 /**
- * Gboard's Undo after a bulk delete. Consecutive deletes (taps, held repeats, a swipe across the
- * delete key) make one run; any other input ends it ([end]). Only a bulk delete offers Undo: a swipe
- * across Delete, or a held Delete whose repeats reached or crossed a word's start. Taps never do, however
- * much they took (Gboard's rec_typing: four taps removed "helo", then the next words showed, no Undo).
- * Once the key is up ([released]) and the deleting paused for [SETTLE_MS], the strip offers Undo for
- * [SHOW_MS]; it puts the text back at the cursor. A single character is never worth one.
+ * Gboard's Undo after a swipe delete. Consecutive deletes (taps, held repeats, a swipe across the
+ * delete key) make one run; any other input ends it ([end]). Only a swipe across Delete offers Undo
+ * ([swiped]). Taps never do, however much they took (Gboard's rec_typing: four taps removed "helo", then
+ * the next words showed, no Undo), and neither does holding Delete (rec_delete_hold: a 4 s hold took 71
+ * characters across several words, then predictions, no Undo). Once the key is up ([released]) and the
+ * deleting paused for [SETTLE_MS], the strip offers Undo for [SHOW_MS]; it puts the text back at the
+ * cursor. A single character is never worth one.
  *
  * The run also keeps where its deletes left the cursor ([cursor]), counted from the first delete's
  * cursor by the deletes alone. Once the deleting has settled, a selection anywhere else (a tap in the
@@ -295,7 +329,7 @@ class ClipChipState {
  */
 class DeleteUndo {
     private val removed = StringBuilder()
-    /** A held Delete reached or crossed a word's start, or a swipe took words: Undo is offered. */
+    /** A swipe across Delete took part of the run: Undo is offered. */
     private var bulk = false
     private var lastAt = 0L
     private var running = false
@@ -315,10 +349,13 @@ class DeleteUndo {
     /**
      * A press of Delete took [deleted] from just before the cursor at [now]; [held]: one of its repeats,
      * not the touch-down. [wordGone]: it reached a word's start (the word being typed went entirely, a
-     * word was deleted at once, or a space or the field start precedes what it took). [cursorBefore] is
-     * the cursor before this delete; only the run's first delete uses it, later ones move the run's own
-     * [cursor] back, so a stale reading mid-run cannot shift it.
+     * word was deleted at once, or a space or the field start precedes what it took). Taps and held
+     * repeats only add to the run, so a swipe that follows them gives their text back too; by themselves
+     * they offer no Undo, whatever [held] and [wordGone] say. [cursorBefore] is the cursor before this
+     * delete; only the run's first delete uses it, later ones move the run's own [cursor] back, so a
+     * stale reading mid-run cannot shift it.
      */
+    @Suppress("UNUSED_PARAMETER")
     fun record(deleted: CharSequence, now: Long, held: Boolean = false, wordGone: Boolean = false, cursorBefore: Int = -1) {
         if (deleted.isEmpty()) return
         if (!running) {
@@ -338,7 +375,6 @@ class DeleteUndo {
         lastAt = now
         pressed = true
         if (cursor >= 0) cursor = (cursor - deleted.length).coerceAtLeast(0)
-        if (held && (wordGone || crossesWordStart(deleted))) bulk = true
     }
 
     /** A swipe across the delete key removed [deleted] (one or more words) and ended the press. */
@@ -442,16 +478,6 @@ class DeleteUndo {
         /** A single character is never worth an Undo chip. */
         const val MIN_CHARS = 2
         const val MAX_CHARS = 20_000
-
-        /** True when a word's start was deleted: a removed word character follows a removed non-word one. */
-        fun crossesWordStart(removed: CharSequence): Boolean {
-            var sawBreak = false
-            for (i in removed.indices) {
-                val word = TextRules.isWordChar(removed[i])
-                if (!word) sawBreak = true else if (sawBreak) return true
-            }
-            return false
-        }
 
         /**
          * Whether deleting the last [count] chars of [before] (text before the cursor) reached a word's
