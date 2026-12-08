@@ -169,13 +169,22 @@ class TrailPoints(private val capacity: Int = 512) {
 
         /**
          * The factor for the ribbon's opacity [sinceLiftMs] after the lift: falling evenly to 0 at
-         * [LIFT_ALPHA_MS] (Gboard's head: 78% of its colour at 200 ms, 56% at 400, 32% at 650), and 0
+         * [LIFT_ALPHA_MS] (Gboard's head: 78% of its colour at 200 ms, 56% at 400, 32% at 650; this
+         * gives 79%, 58% and 32%), and 0
          * from [LIFT_FADE_MS].
          */
         fun liftAlpha(sinceLiftMs: Long): Float {
             val t = sinceLiftMs.coerceAtLeast(0L).toFloat()
             return if (t >= LIFT_FADE_MS) 0f else (1f - t / LIFT_ALPHA_MS).coerceAtLeast(0f)
         }
+
+        /**
+         * The age a point [ageMs] old is drawn at while the finger is down (and, frozen, after the lift):
+         * no older than where its end fade would begin, so the floor of [widthAt] and [alphaAt] holds
+         * for as long as the finger is down, however slow or long the word, and only the ring's
+         * capacity limits how much of the path stays on screen.
+         */
+        fun heldAge(ageMs: Long, lifetimeMs: Long): Long = min(ageMs, lifetimeMs - END_FADE_MS.toLong())
 
         private fun endFade(ageMs: Long, lifetimeMs: Long): Float =
             ((lifetimeMs - ageMs).toFloat() / END_FADE_MS).coerceIn(0f, 1f)
@@ -204,18 +213,20 @@ class TrailPoints(private val capacity: Int = 512) {
         const val END_FADE_MS = 150f
 
         /**
-         * How long after the lift the ribbon is drawn at all. Gboard's ink, counted on its recording as
-         * the pixels that differ from the keys: 48% of it left 200 ms after the lift, 17% at 400 ms, 4%
-         * at 650 ms, none at 850 ms; [liftWidth] and [liftAlpha] on the frozen ribbon give about the
-         * same (TrailPointsTest).
+         * How long after the lift the ribbon is drawn at all. Gboard's ink, counted on its recordings as
+         * the pixels whose grey differs from the keyboard's by more than 30, in the same pale colour
+         * Frog draws: light about 39% of it left 200 ms after the lift, 10% at 400 ms, 2% at 650 ms;
+         * dark (where the colour stands out three times as much) 54%, 22% and 5%; none by 850 ms in
+         * either. [liftWidth] and [liftAlpha] on the frozen ribbon give about the same in each theme
+         * (TrailPointsTest).
          */
         const val LIFT_FADE_MS = 850f
 
         /** Time constant of the narrowing after the lift. */
-        const val LIFT_WIDTH_TAU_MS = 250f
+        const val LIFT_WIDTH_TAU_MS = 320f
 
         /** When the opacity, falling evenly after the lift, would reach 0. */
-        const val LIFT_ALPHA_MS = 900f
+        const val LIFT_ALPHA_MS = 950f
 
         private const val ALPHA_EXPONENT = 1.3
     }
