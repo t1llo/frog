@@ -335,6 +335,71 @@ class ThemeCatalogTest {
         assertTrue(MyThemeOptions.start.accent in MyThemeOptions.accents)
     }
 
+    @Test
+    fun aMyThemeIsDarkByItsOwnBackgroundWhateverTheSystemSays() {
+        val darkTheme = MyTheme(0xFF263238.toInt(), 0xFF3B464C.toInt(), 0xFF80CBC4.toInt())
+        val lightTheme = MyTheme(0xFFECEFF1.toInt(), 0xFFFFFFFF.toInt(), 0xFF1A73E8.toInt())
+        // KeyboardTheme.dark drives the navigation bar's buttons and the panels' tones, so it must
+        // agree with the palette: a dark custom theme is dark in light mode, a light one light at night.
+        assertTrue(MyTheme.isDark(KeyboardThemeStyle.MY1, darkTheme, systemNight = false))
+        assertFalse(MyTheme.isDark(KeyboardThemeStyle.MY1, lightTheme, systemNight = true))
+        // An empty slot draws Clean, which follows the system.
+        assertTrue(MyTheme.isDark(KeyboardThemeStyle.MY2, null, systemNight = true))
+        assertFalse(MyTheme.isDark(KeyboardThemeStyle.MY2, null, systemNight = false))
+        // Every other theme is untouched: one look, or the system's mode.
+        assertTrue(MyTheme.isDark(KeyboardThemeStyle.DARK, null, systemNight = false))
+        assertFalse(MyTheme.isDark(KeyboardThemeStyle.LIGHT, null, systemNight = true))
+        assertTrue(MyTheme.isDark(KeyboardThemeStyle.DYNAMIC, null, systemNight = true))
+        assertFalse(MyTheme.isDark(KeyboardThemeStyle.SYSTEM, darkTheme, systemNight = false))
+        assertEquals(darkTheme.dark, KeyboardPalettes.luminance(KeyboardPalettes.customPalette(darkTheme).ink) > 0.5f)
+    }
+
+    @Test
+    fun everyKeyTheEditorOffersCarriesReadableLetters() {
+        // The palette takes one ink from the background, so the editor only offers keys on the same
+        // side of light and dark. Every offered combination must read: WCAG's 4.5 for the bar's small
+        // text on the background, its large-text 3 for the key labels (22 sp letters; white on the
+        // red keys is 4.2) and the special and enter keys. A mismatched pair scored about 1.1.
+        for (bg in MyThemeOptions.backgrounds) {
+            val keys = MyThemeOptions.keysFor(bg)
+            assertTrue("keys for #%06X".format(bg and 0xFFFFFF), keys.isNotEmpty())
+            for (key in keys) for (accent in MyThemeOptions.accents) {
+                val p = KeyboardPalettes.customPalette(MyTheme(bg, key, accent))
+                val name = "#%06X/#%06X/#%06X".format(bg and 0xFFFFFF, key and 0xFFFFFF, accent and 0xFFFFFF)
+                assertTrue("$name letters ${contrast(p.ink, p.key)}", contrast(p.ink, p.key) >= 3.0)
+                assertTrue("$name bar ${contrast(p.ink, p.background)}", contrast(p.ink, p.background) >= 4.5)
+                assertTrue("$name special ${contrast(p.onSpecialKey, p.specialKey)}", contrast(p.onSpecialKey, p.specialKey) >= 3.0)
+                assertTrue("$name enter ${contrast(p.onEnterKey, p.enterKey)}", contrast(p.onEnterKey, p.enterKey) >= 3.0)
+            }
+        }
+        // Each key colour is offered with some background.
+        assertEquals(MyThemeOptions.keys.toSet(), MyThemeOptions.backgrounds.flatMap(MyThemeOptions::keysFor).toSet())
+    }
+
+    @Test
+    fun theEditorSwapsAKeyThatNoLongerFitsTheBackground() {
+        val black = 0xFF000000.toInt()
+        val white = 0xFFFFFFFF.toInt()
+        val swapped = MyThemeOptions.fit(MyTheme(black, white, 0xFF1A73E8.toInt()))
+        assertEquals(MyThemeOptions.keysFor(black).first(), swapped.key)
+        assertEquals(black, swapped.background)
+        val kept = MyTheme(0xFFECEFF1.toInt(), white, 0xFF1A73E8.toInt())
+        assertEquals(kept, MyThemeOptions.fit(kept))
+        assertEquals(MyThemeOptions.start, MyThemeOptions.fit(MyThemeOptions.start))
+    }
+
+    /** WCAG 2 contrast ratio of two opaque colours. */
+    private fun contrast(a: Int, b: Int): Double {
+        fun lin(c: Int): Double {
+            val v = c / 255.0
+            return if (v <= 0.03928) v / 12.92 else Math.pow((v + 0.055) / 1.055, 2.4)
+        }
+        fun lum(c: Int) = 0.2126 * lin((c shr 16) and 0xFF) + 0.7152 * lin((c shr 8) and 0xFF) + 0.0722 * lin(c and 0xFF)
+        val la = lum(a)
+        val lb = lum(b)
+        return (maxOf(la, lb) + 0.05) / (minOf(la, lb) + 0.05)
+    }
+
     // Preferences -----------------------------------------------------------------------------------
 
     @Test

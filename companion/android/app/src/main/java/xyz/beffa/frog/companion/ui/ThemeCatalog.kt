@@ -140,6 +140,22 @@ object MyThemeOptions {
     /** The editor's starting colours: the first preset of each row. */
     val start = MyTheme(backgrounds[0], keys[0], accents[0])
 
+    /**
+     * The key colours offered with [background]: light keys on a light board, dark keys on a dark
+     * one. A custom palette takes its one ink from the background ([MyTheme.dark]) for the bar and
+     * the key labels alike, so a key on the other side of that line would carry unreadable letters.
+     */
+    fun keysFor(background: Int): List<Int> {
+        val dark = MyTheme(background, background, background).dark
+        return keys.filter { (KeyboardPalettes.luminance(it) < 0.5f) == dark }
+    }
+
+    /** [theme] with its key colour swapped for the first one [keysFor] offers, when it does not fit. */
+    fun fit(theme: MyTheme): MyTheme {
+        val offered = keysFor(theme.background)
+        return if (theme.key in offered || offered.isEmpty()) theme else theme.copy(key = offered.first())
+    }
+
     private fun argb(vararg v: Long): List<Int> = v.map { it.toInt() }
 }
 

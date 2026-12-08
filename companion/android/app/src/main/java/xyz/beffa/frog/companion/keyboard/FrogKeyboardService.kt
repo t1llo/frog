@@ -254,7 +254,10 @@ class FrogKeyboardService :
 
     private fun appearanceKey(config: Configuration = resources.configuration): String {
         val night = config.uiMode and Configuration.UI_MODE_NIGHT_MASK
-        return "$night|${prefs.themeStyle.id}|${prefs.heightPreset.id}|${prefs.bottomLift.id}|${toolbarPrefs.heightScale}"
+        val style = prefs.themeStyle
+        // A "My themes" slot can be reused for new colours, so its colours are part of the key too.
+        val mine = if (style.isMine) MyThemeStore(this).get(style)?.encode().orEmpty() else ""
+        return "$night|${style.id}$mine|${prefs.heightPreset.id}|${prefs.bottomLift.id}|${toolbarPrefs.heightScale}"
     }
 
     override fun onCreateInputView(): View {

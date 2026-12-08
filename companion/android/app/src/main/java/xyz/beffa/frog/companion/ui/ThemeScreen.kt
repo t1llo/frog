@@ -70,6 +70,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
@@ -467,6 +468,8 @@ private fun Modifier.themeThumbnail(
     darkHalf: ThemeCatalog.Swatch?,
     selected: Boolean,
     page: ThemePageColors,
+    /** The editor's live card letters its space bar in the keys' ink, so a poor pairing shows. */
+    keyInk: Int? = null,
 ): Modifier = drawWithCache {
     val ring = Spec.RING_DP.dp.toPx()
     val corner = Spec.CORNER_DP.dp.toPx()
@@ -492,6 +495,14 @@ private fun Modifier.themeThumbnail(
     }
     val checkStroke = Stroke(width = 2.5f * unit, cap = StrokeCap.Round, join = StrokeJoin.Round)
     val ringColor = if (selected) page.accent.copy(alpha = Spec.SELECTED_RING_ALPHA) else page.ring
+    val letters = keyInk?.let { ink ->
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = ink
+            textAlign = android.graphics.Paint.Align.CENTER
+            textSize = pillSize.height * 0.62f
+        }
+    }
+    val lettersBaseline = letters?.let { pillTopLeft.y + pillSize.height / 2f - (it.ascent() + it.descent()) / 2f } ?: 0f
     onDrawBehind {
         drawRect(ringColor)
         clipPath(inner) {
@@ -503,6 +514,9 @@ private fun Modifier.themeThumbnail(
             clipRect(left = w / 2) { drawRoundRect(Color(darkHalf.key), pillTopLeft, pillSize, pillCorner) }
         }
         drawRoundRect(Color((darkHalf ?: swatch).enter), enterTopLeft, enterSize, enterCorner)
+        if (letters != null) {
+            drawContext.canvas.nativeCanvas.drawText("abc", pillTopLeft.x + pillSize.width / 2f, lettersBaseline, letters)
+        }
         if (selected) {
             drawCircle(page.accent, radius = badge / 2, center = center)
             drawPath(check, page.onAccent, style = checkStroke)
@@ -579,8 +593,10 @@ private fun MyThemeEditor(page: ThemePageColors, fonts: ThemeFonts, onDismiss: (
     var background by rememberSaveable { mutableIntStateOf(MyThemeOptions.start.background) }
     var key by rememberSaveable { mutableIntStateOf(MyThemeOptions.start.key) }
     var accent by rememberSaveable { mutableIntStateOf(MyThemeOptions.start.accent) }
-    val theme = MyTheme(background, key, accent)
+    // Only keys that read on the chosen background are offered ([MyThemeOptions.keysFor]).
+    val theme = MyThemeOptions.fit(MyTheme(background, key, accent))
     val swatch = ThemeCatalog.swatchOf(theme)
+    val keyInk = remember(theme) { KeyboardPalettes.customPalette(theme).ink }
     ThemeDialog(page, onDismiss) {
         Text("New theme", style = fonts.section, color = page.title)
         Spacer(Modifier.height(16.dp))
@@ -591,11 +607,14 @@ private fun MyThemeEditor(page: ThemePageColors, fonts: ThemeFonts, onDismiss: (
                     .aspectRatio(1f / Spec.ASPECT)
                     .clip(RoundedCornerShape(Spec.CORNER_DP.dp))
                     .semantics { contentDescription = "Preview" }
-                    .themeThumbnail(swatch, null, selected = false, page = page),
+                    .themeThumbnail(swatch, null, selected = false, page = page, keyInk = keyInk),
             )
         }
-        SwatchRow("Background", MyThemeOptions.backgrounds, background, page, fonts) { background = it }
-        SwatchRow("Keys", MyThemeOptions.keys, key, page, fonts) { key = it }
+        SwatchRow("Background", MyThemeOptions.backgrounds, background, page, fonts) {
+            background = it
+            key = MyThemeOptions.fit(MyTheme(it, key, accent)).key
+        }
+        SwatchRow("Keys", MyThemeOptions.keysFor(background), theme.key, page, fonts) { key = it }
         SwatchRow("Accent", MyThemeOptions.accents, accent, page, fonts) { accent = it }
         Spacer(Modifier.height(20.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {

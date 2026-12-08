@@ -108,9 +108,18 @@ class KeyboardTheme(
     /** Resize mode's factor on the key rows' height ([KeyboardResize]). */
     val heightScale: Float = 1f,
 ) {
-    /** Dark surfaces: the system's dark mode, unless the theme keeps one look ([KeyboardThemeStyle.fixedDark]). */
-    val dark = style.fixedDark
-        ?: (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
+    /** A "My themes" slot's saved colours; null for every other theme. */
+    private val myTheme: MyTheme? = if (style.isMine) MyThemeStore(context).get(style) else null
+
+    /**
+     * Dark surfaces: the system's dark mode, unless the theme keeps one look ([KeyboardThemeStyle.fixedDark])
+     * or is one of the user's own, whose background decides ([MyTheme.isDark]).
+     */
+    val dark = MyTheme.isDark(
+        style,
+        myTheme,
+        systemNight = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES,
+    )
     val density = context.resources.displayMetrics.density
     private val fontScale = context.resources.configuration.fontScale
     /** Synced from KeyboardPrefs.vibrate so every keyboard surface respects the user's haptic setting. */
@@ -136,7 +145,8 @@ class KeyboardTheme(
     private fun bundledFace(context: Context, res: Int): Typeface? =
         runCatching { ResourcesCompat.getFont(context, res) }.getOrNull()
 
-    private val palette: KeyboardPalettes.Palette = KeyboardPalettes.buildPalette(context, style, dark)
+    private val palette: KeyboardPalettes.Palette =
+        myTheme?.let(KeyboardPalettes::customPalette) ?: KeyboardPalettes.buildPalette(context, style, dark)
 
     val background = palette.background
     val stripBackground = palette.stripBackground

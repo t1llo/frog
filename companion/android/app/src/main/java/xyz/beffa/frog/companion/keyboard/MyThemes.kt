@@ -14,6 +14,15 @@ data class MyTheme(val background: Int, val key: Int, val accent: Int) {
     fun encode(): String = listOf(background, key, accent).joinToString(",") { "%08X".format(it) }
 
     companion object {
+        /**
+         * Whether [style] draws dark surfaces: a theme with one look keeps it, a "My themes" slot with
+         * colours ([saved]) follows its own background, and the rest follow the system's dark mode.
+         * Everything that reads [KeyboardTheme.dark] (navigation bar buttons, panel tones) then agrees
+         * with the palette.
+         */
+        fun isDark(style: KeyboardThemeStyle, saved: MyTheme?, systemNight: Boolean): Boolean =
+            style.fixedDark ?: saved?.takeIf { style.isMine }?.dark ?: systemNight
+
         /** Reads [encode]'s form; anything else is null (the slot is then empty). */
         fun decode(raw: String?): MyTheme? {
             val parts = raw?.split(',') ?: return null
