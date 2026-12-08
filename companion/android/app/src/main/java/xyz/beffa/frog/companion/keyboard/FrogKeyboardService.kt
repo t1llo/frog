@@ -1276,6 +1276,16 @@ class FrogKeyboardService :
                 if (composing.isNotEmpty()) finishWord(autocorrect = false, separator = "")
                 ic.commitText(tap.text, 1)
             }
+            is ClipChipState.Tap.Restore -> {
+                // Gboard's Undo after deleting: what the deletes took comes back at the cursor.
+                ic.beginBatchEdit()
+                if (composing.isNotEmpty()) {
+                    ic.finishComposingText()
+                    composing.clear()
+                }
+                ic.commitText(tap.text, 1)
+                ic.endBatchEdit()
+            }
         }
         lastCommittedWord = null
         updateAutoShift()

@@ -2,6 +2,7 @@ package xyz.beffa.frog.companion.keyboard
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ClipChipStateTest {
@@ -129,5 +130,138 @@ class ClipChipStateTest {
         val s = ClipChipState()
         s.onLocalCopy("a".repeat(500), historyOn = true, now = t0)
         assertEquals(ClipChipState.PREVIEW_CHARS, s.chip(t0, password = false)?.text?.length)
+    }
+
+    @Test fun maskedClipIsOneDotPerCharacterAndNeverTheText() {
+        val s = ClipChipState()
+        s.onLocalCopy("Call Anna back", historyOn = true, now = t0)
+        val chip = s.chip(t0, password = true)!!
+        // Gboard draws 14 dots for "Call Anna back".
+        assertEquals("•".repeat(14), chip.text)
+        assertEquals(Strip.ChipKind.CLIP, chip.kind)
+        s.onLocalCopy("x".repeat(300), historyOn = true, now = t0)
+        assertEquals(ClipChipState.MAX_MASK, s.chip(t0, password = true)!!.text.length)
+    }
+
+    @Test fun tapPastesThenUndoTakesItBack() {
+        val s = ClipChipState()
+        s.onLocalCopy("Call Anna", historyOn = true, now = t0)
+        assertEquals(ClipChipState.Tap.Paste("Call Anna"), s.tap(t0 + 10))
+        assertEquals(Strip.ChipKind.UNDO, s.chip(t0 + 20, password = false)?.kind)
+        assertEquals(ClipChipState.Tap.Undo("Call Anna"), s.tap(t0 + 30))
+        assertNull(s.chip(t0 + 40, password = false))
+    }
+
+    // Undo after deleting ------------------------------------------------------------------------------
+
+    private val settle = DeleteUndo.SETTLE_MS
+
+    /** Backspace over the word being typed, one character per press, last press clearing the word. */
+    private fun ClipChipState.backspaceWord(word: String, start: Long, gap: Long = 80L): Long {
+        var at = start
+        for (i in word.length - 1 downTo 0) {
+            deleteUndo.record(word.substring(i, i + 1), at, wordGone = i == 0)
+            at += gap
+        }
+        return at - gap
+    }
+
+    @Test fun deletingAWholeWordOffersUndoThatPutsItBack() {
+        val s = ClipChipState()
+        val last = s.backspaceWord("helo", t0)
+        // Gboard shows the toolbar first and the Undo chip once the deleting paused.
+        assertNull(s.chip(last + settle - 1, password = false))
+        assertEquals(1L, s.msUntilChange(last + settle - 1))
+        assertEquals(Strip.Chip("helo", Strip.ChipKind.UNDO), s.chip(last + settle, password = false))
+        assertEquals(ClipChipState.Tap.Restore("helo"), s.tap(last + settle))
+        assertNull(s.chip(last + settle + 1, password = false))
+        assertNull(s.tap(last + settle + 2))
+    }
+
+    @Test fun oneDeleteOffersNothing() {
+        val s = ClipChipState()
+        s.deleteUndo.record("o", t0)
+        assertNull(s.chip(t0 + 10 * settle, password = false))
+        assertNull(s.msUntilChange(t0))
+        // A one-letter word gone entirely is still a single character.
+        val t = ClipChipState()
+        t.deleteUndo.record("a", t0, wordGone = true)
+        assertNull(t.chip(t0 + 10 * settle, password = false))
+    }
+
+    @Test fun partOfAWordOffersNothing() {
+        val s = ClipChipState()
+        s.deleteUndo.record("o", t0)
+        s.deleteUndo.record("l", t0 + 50)
+        assertNull(s.chip(t0 + 50 + settle, password = false))
+        // Reaching the word's start turns it into a whole word.
+        s.deleteUndo.record("e", t0 + 100)
+        s.deleteUndo.record("h", t0 + 150, wordGone = true)
+        assertEquals("helo", s.chip(t0 + 150 + settle, password = false)?.text)
+    }
+
+    @Test fun swipingOverTwoWordsOffersBoth() {
+        val s = ClipChipState()
+        // The press that started the swipe deleted "!" first; the swipe then took two words before it.
+        s.deleteUndo.record("!", t0)
+        s.deleteUndo.swiped("hello world", t0 + 200)
+        assertEquals(Strip.Chip("hello world!", Strip.ChipKind.UNDO), s.chip(t0 + 200 + settle, password = false))
+        assertEquals(ClipChipState.Tap.Restore("hello world!"), s.tap(t0 + 200 + settle))
+    }
+
+    @Test fun aPressPutBackByTheSwipeIsForgotten() {
+        val s = ClipChipState()
+        s.deleteUndo.record("o", t0)
+        s.deleteUndo.record("l", t0 + 10, wordGone = true)
+        s.deleteUndo.unrecordLast("l")
+        assertNull(s.chip(t0 + 10 + settle, password = false))
+        // Only the latest delete can be taken back, and only with its own text.
+        s.deleteUndo.unrecordLast("x")
+        s.deleteUndo.swiped("hel", t0 + 20)
+        assertEquals("helo", s.chip(t0 + 20 + settle, password = false)?.text)
+    }
+
+    @Test fun typingEndsTheRun() {
+        val s = ClipChipState()
+        val last = s.backspaceWord("helo", t0)
+        s.clear()
+        assertNull(s.chip(last + settle, password = false))
+        val t = ClipChipState()
+        val end = t.backspaceWord("helo", t0)
+        t.endDeleteRun()
+        assertNull(t.chip(end + settle, password = false))
+        assertTrue(!t.deleteUndo.active)
+    }
+
+    @Test fun deleteUndoWinsOverTheClipThenTheClipComesBack() {
+        val s = ClipChipState()
+        s.onLocalCopy("link", historyOn = true, now = t0)
+        val last = s.backspaceWord("helo", t0 + 1_000)
+        assertEquals(Strip.ChipKind.UNDO, s.chip(last + settle, password = false)?.kind)
+        assertEquals(ClipChipState.Tap.Restore("helo"), s.tap(last + settle))
+        assertEquals(Strip.Chip("link", Strip.ChipKind.CLIP), s.chip(last + settle + 1, password = false))
+    }
+
+    @Test fun aNewRunStartsAfterTheOldOneEnded() {
+        val s = ClipChipState()
+        s.backspaceWord("one", t0)
+        s.endDeleteRun()
+        val last = s.backspaceWord("two", t0 + 5_000)
+        assertEquals("two", s.chip(last + settle, password = false)?.text)
+    }
+
+    @Test fun wordStarts() {
+        assertTrue(DeleteUndo.crossesWordStart("o w"))
+        assertTrue(DeleteUndo.crossesWordStart(" world"))
+        assertTrue(!DeleteUndo.crossesWordStart("orld"))
+        assertTrue(!DeleteUndo.crossesWordStart("o "))
+        // "there" deleted from "hi there": a space precedes it.
+        assertTrue(DeleteUndo.reachesWordStart("hi there", 5, atFieldStart = false))
+        assertTrue(!DeleteUndo.reachesWordStart("hi there", 4, atFieldStart = false))
+        // At the start of what is known, the field start decides.
+        assertTrue(DeleteUndo.reachesWordStart("hi", 2, atFieldStart = true))
+        assertTrue(!DeleteUndo.reachesWordStart("hi", 2, atFieldStart = false))
+        // A deleted space is no word.
+        assertTrue(!DeleteUndo.reachesWordStart("hi ", 1, atFieldStart = false))
     }
 }
