@@ -104,8 +104,9 @@ class LabelMetricsTest {
         assertNotNull(more)
         assertEquals(73f, more!!.width, 0f)
         assertEquals(37f, more.height, 0f)
-        assertEquals(87f, KeyLabels.modifierBox(KeyType.TO_SYMBOLS, "?123", bottomRow = true)!!.width, 0f)
-        assertEquals(96f, KeyLabels.modifierBox(KeyType.TO_SYMBOLS, "?123", bottomRow = false)!!.width, 0f)
+        // ?123 is asked 1 px wider than Gboard's 87 / 96 px: hinted at key size it draws up to 1 px narrower.
+        assertEquals(88f, KeyLabels.modifierBox(KeyType.TO_SYMBOLS, "?123", bottomRow = true)!!.width, 0f)
+        assertEquals(97f, KeyLabels.modifierBox(KeyType.TO_SYMBOLS, "?123", bottomRow = false)!!.width, 0f)
         assertEquals(34f, KeyLabels.modifierBox(KeyType.TO_LETTERS, "ABC", bottomRow = true)!!.height, 0f)
         // Labels Gboard has no measurement for keep the plain modifier size.
         assertNull(KeyLabels.modifierBox(KeyType.TO_LETTERS, "123", bottomRow = true))
@@ -149,8 +150,47 @@ class LabelMetricsTest {
         assertEquals(30f, KeyLabels.NUM_KEY_BOTTOM.height, 0f)
         // The lines' centres are 39.5 px apart, the pair centred on the key.
         assertEquals(39.5f, KeyLabels.NUM_KEY_BOTTOM.dy - KeyLabels.NUM_KEY_TOP.dy, 0f)
-        assertEquals(75f, KeyLabels.PAD_SYMBOLS_KEY.width, 0f)
-        assertEquals(41f, KeyLabels.PAD_SYMBOLS_KEY.height, 0f)
+        // "* #" is asked 77 x 42 px for Gboard's 75 x 41: its hinted glyphs draw 76 x 40-42.
+        assertEquals(77f, KeyLabels.PAD_SYMBOLS_KEY.width, 0f)
+        assertEquals(42f, KeyLabels.PAD_SYMBOLS_KEY.height, 0f)
+    }
+
+    @Test
+    fun spacingIsCorrectedAtTheDrawnSize() {
+        // "=\<" at its fitted size measured 2 px narrower than the scaled 1000 px bounds predict
+        // (Robolectric's native renderer, as on the device): the spacing makes up the 2 px over 2 gaps.
+        val box = KeyLabels.MORE_SYMBOLS_KEY
+        val fit = LabelFit(textSize = 51.46f, letterSpacing = -0.02f, dx = 1f, baselineDy = 18f)
+        val target = box.width + LabelFitter.EDGE_FRINGE
+        val fixed = LabelFitter.respace(fit, measuredWidth = target - 2f, box = box, unit = 1f, glyphs = 3)
+        assertEquals(-0.02f + 2f / 2f / 51.46f, fixed.letterSpacing, 1e-6f)
+        // Only the spacing changes.
+        assertEquals(fit.textSize, fixed.textSize, 0f)
+        assertEquals(fit.dx, fixed.dx, 0f)
+        assertEquals(fit.baselineDy, fixed.baselineDy, 0f)
+        // Measured at the box (plus its fringe) already: nothing to correct.
+        assertEquals(fit.letterSpacing, LabelFitter.respace(fit, target, box, 1f, 3).letterSpacing, 1e-7f)
+    }
+
+    @Test
+    fun respacingScalesWithTheUnitAndLeavesRoomForTheOutline() {
+        val box = LabelBox(51f, 30f, stroke = 1f)
+        val unit = 2f
+        val fit = LabelFit(textSize = 100f, letterSpacing = 0.05f, dx = 0f, baselineDy = 0f, stroke = box.stroke * unit)
+        // The fill aims at the box less one outline width (the outline adds half of it each side).
+        val target = box.width * unit - fit.stroke + LabelFitter.EDGE_FRINGE
+        val fixed = LabelFitter.respace(fit, measuredWidth = target + 4f, box = box, unit = unit, glyphs = 2)
+        assertEquals(0.05f - 4f / 100f, fixed.letterSpacing, 1e-6f)
+        assertEquals(fit.stroke, fixed.stroke, 0f)
+    }
+
+    @Test
+    fun singleGlyphOrUnmeasuredLabelsAreNotRespaced() {
+        val fit = LabelFit(40f, 0.01f, 0f, 0f)
+        val box = LabelBox(30f, 30f)
+        assertEquals(0.01f, LabelFitter.respace(fit, 20f, box, 1f, glyphs = 1).letterSpacing, 0f)
+        assertEquals(0.01f, LabelFitter.respace(fit, 0f, box, 1f, glyphs = 3).letterSpacing, 0f)
+        assertEquals(0.01f, LabelFitter.respace(LabelFit(0f, 0.01f, 0f, 0f), 20f, box, 1f, glyphs = 3).letterSpacing, 0f)
     }
 
     @Test

@@ -222,24 +222,30 @@ object KeyLabels {
         else -> null
     }
 
-    /** ?123 on the bottom row: 87 x 34 px of ink, 2 px above the key centre. */
-    val SYMBOLS_KEY = LabelBox(87f, 34f, dx = -1f, dy = -2f)
+    /*
+     * Boxes below are what the fitter is asked for. Where that differs from Gboard's measured ink, the
+     * glyphs drawn at key size (hinted, with their anti-aliased fringe) come out that much smaller:
+     * measured on Robolectric's native renderer, which matched the r02 device captures pixel for pixel.
+     */
 
-    /** ?123 in the third row of symbols page 2: 96 px wide and heavier (ink 1.18x the bottom row's). */
-    val SYMBOLS_KEY_ROW3 = LabelBox(96f, 34f, stroke = 0.75f, dx = -0.5f, dy = -0.5f)
+    /** ?123 on the bottom row: Gboard's is 87 x 34 px of ink, 2 px above the key centre (drawn 86-88). */
+    val SYMBOLS_KEY = LabelBox(88f, 34f, dx = -1f, dy = -2f)
 
-    /** ABC on the bottom row. */
-    val LETTERS_KEY = LabelBox(89.5f, 34f, dx = -2f, dy = -2f)
+    /** ?123 in the third row of symbols page 2: Gboard's is 96 px wide and heavier (ink 1.18x the bottom row's). */
+    val SYMBOLS_KEY_ROW3 = LabelBox(97f, 34f, stroke = 0.85f, dx = -0.5f, dy = -0.5f)
+
+    /** ABC on the bottom row: Gboard's is 89-90 x 34 px (drawn 89), a little heavier than the face. */
+    val LETTERS_KEY = LabelBox(91.5f, 34f, stroke = 0.2f, dx = -2f, dy = -2f)
 
     /** =\< is drawn larger than the other page keys: 73 x 37 px, centred on the key. */
     val MORE_SYMBOLS_KEY = LabelBox(73f, 37f)
 
     /** The 12/34 key's two lines, their digits spaced apart (Gboard: 51 x 69 px of ink in all). */
-    val NUM_KEY_TOP = LabelBox(50f, 29f, stroke = 0.75f, dx = 0.5f, dy = -19.5f)
-    val NUM_KEY_BOTTOM = LabelBox(51f, 30f, stroke = 0.75f, dy = 20f)
+    val NUM_KEY_TOP = LabelBox(50f, 29f, stroke = 1f, dx = 0.5f, dy = -19.5f)
+    val NUM_KEY_BOTTOM = LabelBox(51f, 30f, stroke = 1f, dy = 20f)
 
-    /** The phone pad's "* #" key. */
-    val PAD_SYMBOLS_KEY = LabelBox(75f, 41f, dy = -0.5f)
+    /** The phone pad's "* #" key: Gboard's is 75 x 41 px (drawn 76 x 40-42), a little heavier than the face. */
+    val PAD_SYMBOLS_KEY = LabelBox(77f, 42f, stroke = 0.2f, dy = -0.5f)
 }
 
 /**
@@ -284,6 +290,24 @@ object LabelFitter {
         val dx = -((left + right) / 2f - advance / 2f) * k
         val baselineDy = -(top + bottom) / 2f * k
         return LabelFit(size, spacing, dx, baselineDy)
+    }
+
+    /**
+     * Whole pixels by which a label's measured bounds (every touched pixel) exceed the ink box the
+     * judges threshold: the anti-aliased fringe, half a pixel on each side.
+     */
+    const val EDGE_FRINGE = 1f
+
+    /**
+     * [fit] with its letter spacing corrected so the label's ink, measured at the drawn size as
+     * [measuredWidth] bounds (fill only, every touched pixel), reaches [box]'s width.
+     */
+    fun respace(fit: LabelFit, measuredWidth: Float, box: LabelBox, unit: Float, glyphs: Int): LabelFit {
+        val gaps = glyphs - 1
+        if (gaps <= 0 || fit.textSize <= 0f || measuredWidth <= 0f) return fit
+        val target = box.width * unit - fit.stroke + EDGE_FRINGE
+        val spacing = fit.letterSpacing + (target - measuredWidth) / gaps / fit.textSize
+        return LabelFit(fit.textSize, spacing, fit.dx, fit.baselineDy, fit.stroke)
     }
 
     /** [fit] to [box], whose reference pixels are [unit] view pixels each. */

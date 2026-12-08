@@ -280,11 +280,22 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         ratioPaint.letterSpacing = 0f
         ratioPaint.getTextBounds(label, 0, label.length, textBounds)
         val advance = ratioPaint.measureText(label)
-        return LabelFitter.fit(
+        val glyphs = label.codePointCount(0, label.length)
+        val fit = LabelFitter.fit(
             textBounds.left.toFloat(), textBounds.top.toFloat(), textBounds.right.toFloat(), textBounds.bottom.toFloat(),
-            advance, 1000f, label.codePointCount(0, label.length), box, unit,
+            advance, 1000f, glyphs, box, unit,
         )
+        // Glyphs drawn at key size come out narrower than the 1000 px outlines scaled down (hinting
+        // and whole-pixel advances: "=\<" lost 2 px), so the spacing is corrected at the drawn size.
+        fitPaint.typeface = face
+        fitPaint.textSize = fit.textSize
+        fitPaint.letterSpacing = fit.letterSpacing
+        fitPaint.getTextBounds(label, 0, label.length, textBounds)
+        return LabelFitter.respace(fit, textBounds.width().toFloat(), box, unit, glyphs)
     }
+
+    /** Measures fitted labels at their drawn size, with the label paint's flags. */
+    private val fitPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
     /** Draws [label] as [fit] places it on a key centred at ([cx], [cy]); [labelPaint] carries the colour. */
     private fun drawFitted(canvas: Canvas, label: String, fit: LabelFit, cx: Float, cy: Float) {
