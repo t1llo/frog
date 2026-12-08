@@ -1986,20 +1986,22 @@ class FrogKeyboardService :
     /**
      * Floating, Gboard draws no IME back and switcher buttons under the app (they would sit on the app,
      * far from the card). From API 36 the system reports that bar as the IME window's caption bar,
-     * which the window's insets controller hides; before, its button view is hidden instead. Only what
-     * this service hid is shown again.
+     * which the window's insets controller hides; on every level its button view, when found, is hidden
+     * as well. Only what this service hid is shown again.
      */
     @SuppressLint("DiscouragedApi")
     private fun applyImeNavButtons() {
         val w = window?.window ?: return
         val hide = floating.enabled && !isFullscreenMode
         if (Build.VERSION.SDK_INT >= 36) {
-            val c = w.insetsController ?: return
-            val caption = android.view.WindowInsets.Type.captionBar()
-            if (hide) c.hide(caption) else if (imeCaptionHidden) c.show(caption)
-            imeCaptionHidden = hide
-            return
+            w.insetsController?.let { c ->
+                val caption = android.view.WindowInsets.Type.captionBar()
+                if (hide) c.hide(caption) else if (imeCaptionHidden) c.show(caption)
+                imeCaptionHidden = hide
+            }
         }
+        // On every API level too, in case the caption bar's hide leaves the buttons drawn (unverified on
+        // a device): the framework's button view, where there is one, is hidden directly.
         if (hide) {
             if (hiddenImeNav != null) return
             val id = resources.getIdentifier("input_method_nav_buttons", "id", "android")

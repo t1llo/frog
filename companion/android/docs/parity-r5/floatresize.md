@@ -27,8 +27,9 @@ overlay) and R5-06 (the floating card as Gboard's). Reference captures: Gboard 1
 | Move (floating) | The card itself, through `FloatingCard.Host` |
 | Side tabs (floating) | The width, through `FloatingState.widthForDrag` |
 
-- **Reset** goes back to scale 1 and lift 0 (and the default width when floating), applied at once.
+- **Reset** goes back to scale 1 and lift 0, applied at once. Floating, it also puts the card back as a new one: Gboard's width, right-flush at the default lift (`FloatingState.resetPlacement`, through `onResizeFloatingReset`), wherever it had been dragged.
 - **`save(store)`** writes the height and lift to `ToolbarPrefs`, which implements `ResizeState.Store`. The lift is a new pref, `resize_lift_dp`, clamped to 0–120 dp.
+- **The floating card has its own height**, as Gboard keeps a floating size apart from the docked one: `floating_height_scale`, next to the docked `height_scale`. `Store.scale(floating)` picks one; `buildTheme`, `appearanceKey` and `openResize` read the one for the current mode, and `save` writes only that one.
 - **`ResizeLayout`** holds the geometry and hit testing: buttons first (8 px slop), then edge zones 54 px deep.
 - **`ResizeColors`** holds the colours, with Gboard's baseline values as the fallback.
 
@@ -109,7 +110,7 @@ Saved placements are still clamped as before. A card never placed stays right-fl
 Gboard draws no IME back or switcher buttons under the app while floating. `applyImeNavButtons` runs from `applyFloatingWindow` and `onWindowShown`, and uses the first option that applies:
 
 1. **API 36 and above:** the system reports the IME navigation bar as the IME window's caption bar, so the service calls `window.insetsController.hide(WindowInsets.Type.captionBar())`. Docking shows it again, only if Frog hid it.
-2. **API 29–35:** the framework's `input_method_nav_buttons` view (found by id with `getIdentifier`, marked `@SuppressLint("DiscouragedApi")`) is set to GONE. Frog keeps a reference and makes it VISIBLE again only if it hid that view.
+2. **Every API level** (also on 36+, in case the caption-bar hide leaves the buttons drawn): the framework's `input_method_nav_buttons` view (found by id with `getIdentifier`, marked `@SuppressLint("DiscouragedApi")`) is set to GONE. Frog keeps a reference and makes it VISIBLE again only if it hid that view.
 3. **Neither works** (an OEM ROM without that view, or 3-button navigation, where no IME bar is drawn): the system's buttons stay, as before.
 
 None of this was checked on a device: this stream had no adb or emulator.
@@ -158,4 +159,6 @@ Other differences:
   - `ResizePanel.Listener` changed shape
 - **`KeyboardFrame.kt`:** `FloatingListener.onFloatingHide()` is new, so any other implementer must add it. New `resizeOverlay` member, with measure and layout hooks.
 - **`FloatingFrame.kt`:** `FloatingCard` was rewritten. `Host.onCardHide()` has a default.
+- **`KeyboardGeometry.kt`:** `KeyboardMetrics` gained trailing `keyArea` and `landscape` parameters (`landscape` defaults to `widthDp > heightDp`, as before). `FloatingGeometry.metrics` passes the real screen's orientation, because its `heightDp` is scaled by 1/0.7 and would read a near-square landscape tablet as portrait.
+- **`ToolbarPrefs.kt` / `ResizeState.Store`:** new `floatingHeightScale` (pref `floating_height_scale`).
 - **`FloatingState.kt`:** removed `DEFAULT_LIFT_FRACTION` and the `HANDLE_*` constants. `defaultLift` now takes the density. New `KeyAreaSpec` and `FloatingGeometry`.
