@@ -178,10 +178,28 @@ class WordPredictor(
             if (suggestions.size >= MAX_SUGGESTIONS) break
             if (word != typed && word !in suggestions) suggestions.add(word)
         }
+        // An entry in capitals ("WOR") is never the centre word for lower-case typing ("wor" -> "work").
+        if (typed.count { it.isUpperCase() } < 2 && suggestions.isNotEmpty() && isAllCaps(suggestions[0])) {
+            val first = suggestions.indexOfFirst { !isAllCaps(it) }
+            if (first > 0) suggestions.add(0, suggestions.removeAt(first))
+        }
         // Like Gboard, emoji for the word Space commits: the correction ("helo" -> hello's 👋 🤗), or the
         // word typed right ("pizza"); none for a word that is neither ("th").
         val emoji = if (auto != null || valid.asTyped) emojiFor(auto ?: typed) else emptyList()
         return Result(typed, suggestions, auto, valid.asTyped, emoji)
+    }
+
+    /** "NASA", "TV's", "PCs": an entry written in capitals, which only typed capitals ask for. */
+    private fun isAllCaps(word: String): Boolean {
+        var capitals = 0
+        for (i in word.indices) {
+            val ch = word[i]
+            if (ch == '\'' || ch == '’') break
+            if (!ch.isLetter()) continue
+            if (ch.isUpperCase()) capitals++
+            else if (ch != 's' || i != word.length - 1 || capitals < 2) return false
+        }
+        return capitals >= 2
     }
 
     /**
@@ -252,7 +270,9 @@ class WordPredictor(
             return TextRules.matchCase(target, typed, locale)
         }
         if (valid.asTyped) return null
-        valid.caseCorrection?.let { return TextRules.matchCase(it, typed, locale) }
+        // Typed with at most one capital (checked above), so a word in capitals is never the correction: when
+        // one is the best ("usa" -> "USA"), the word stays as typed rather than going to the next ("us").
+        valid.caseCorrection?.let { return if (isAllCaps(it)) null else TextRules.matchCase(it, typed, locale) }
         if (typed.length > MAX_TYPED) return null
         val limit = autoChannelLimit(typed.length)
         val floor = OOV_BASE - OOV_PER_CHAR * typed.length
@@ -265,7 +285,7 @@ class WordPredictor(
             val s = c.lm - c.autoChannel
             if (s >= floor && (best == null || s > best.lm - best.autoChannel)) best = c
         }
-        val word = best?.display ?: return null
+        val word = best?.display?.takeUnless(::isAllCaps) ?: return null
         return TextRules.matchCase(word, typed, locale).takeIf { it != typed }
     }
 

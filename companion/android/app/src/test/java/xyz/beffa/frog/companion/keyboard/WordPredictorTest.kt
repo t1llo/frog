@@ -392,6 +392,23 @@ class WordPredictorTest {
 
     // endregion
 
+    @Test fun aWordInCapitalsIsNeverTheCorrectionOrTheCentreForLowerCaseTyping() {
+        // Gboard: "wor" -> work / world / word.
+        assertEquals(listOf("work", "world", "word"), en.suggest("wor", TypingContext.NONE).suggestions.take(3))
+        for (typed in listOf("wor", "usa", "nasa", "fbi", "uk", "sms")) {
+            val r = en.suggest(typed, TypingContext.NONE)
+            val centre = TextRules.arrangeStrip(typed, r.suggestions, r.autoCorrection, r.emoji).words[1]
+            assertTrue("$typed -> auto ${r.autoCorrection}", r.autoCorrection == null || r.autoCorrection.any { it.isLowerCase() })
+            assertTrue("$typed -> centre $centre", centre.any { it.isLowerCase() })
+        }
+        // "usa": "USA" would be the best correction, so the word stays as typed rather than becoming "us".
+        assertNull(auto("usa"))
+        // Typed capitals ask for it.
+        assertTrue(en.suggest("NAS", TypingContext.NONE).suggestions.contains("NASA"))
+        // "hel" never bolds "he'll".
+        assertNull(auto("hel"))
+    }
+
     @Test fun weakFollowersStayOutOfTheTopThree() {
         // "hello" is followed by a name or "how", never by the dialogs' "assistant".
         assertFalse(en.predict(TextRules.typingContext("hello ")).contains("assistant"))
