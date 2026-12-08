@@ -257,14 +257,17 @@ class FrogKeyboardService :
         super.onDestroy()
     }
 
-    private fun buildTheme(): KeyboardTheme =
-        KeyboardTheme(this, prefs.themeStyle, prefs.heightPreset, prefs.bottomLift, toolbarPrefs.heightScale).apply {
+    private fun buildTheme(): KeyboardTheme {
+        // One-handed, Gboard shrinks the whole keyboard, bar included: it is laid out for a narrower window.
+        val oneHandedWidth = if (oneHandedLayout()) OneHandedGeometry.layoutWidthDp(resources.configuration.screenWidthDp) else null
+        return KeyboardTheme(this, prefs.themeStyle, prefs.heightPreset, prefs.bottomLift, toolbarPrefs.heightScale, oneHandedWidth).apply {
             vibrateEnabled = prefs.vibrate
         }
+    }
 
     private fun appearanceKey(config: Configuration = resources.configuration): String {
         val night = config.uiMode and Configuration.UI_MODE_NIGHT_MASK
-        return "$night|${prefs.themeStyle.id}|${prefs.heightPreset.id}|${prefs.bottomLift.id}|${toolbarPrefs.heightScale}"
+        return "$night|${prefs.themeStyle.id}|${prefs.heightPreset.id}|${prefs.bottomLift.id}|${toolbarPrefs.heightScale}|${oneHandedLayout()}"
     }
 
     override fun onCreateInputView(): View {
@@ -330,7 +333,7 @@ class FrogKeyboardService :
         }
         // One-handed mode narrows the whole column (bar, keys, panels) and adds Gboard's control rail.
         // It never combines with the floating keyboard.
-        val frame = OneHandedFrame(this, theme, column, this).apply {
+        val frame = OneHandedFrame(this, theme, column, body, this).apply {
             side = if (floating.enabled) OneHandedSide.OFF else toolbarPrefs.oneHanded
         }
         oneHandedFrame = frame
@@ -676,6 +679,7 @@ class FrogKeyboardService :
             tryRecomposeWordBeforeCursor()
         }
         if (composing.isEmpty()) updateAutoShift()
+        if (textEditPanel?.visibility == View.VISIBLE) syncTextEdit()
     }
 
     // endregion
@@ -1739,8 +1743,19 @@ class FrogKeyboardService :
         toolbarPrefs.oneHanded = side
         toolbarPrefs.oneHandedLastSide = side
         // One-handed docks a floating keyboard; the rebuild picks up the side.
-        if (floating.enabled && !mode.floating) setFloating(false) else oneHandedFrame?.side = side
+        if (floating.enabled && !mode.floating) {
+            setFloating(false)
+        } else if (appearanceKey() != appliedAppearanceKey) {
+            // On or off: the keyboard is laid out for another width, so it is rebuilt (in one frame).
+            if (strip?.activePanel != Strip.ActivePanel.NONE) closePanel(animate = false)
+            rebuildInputView()
+        } else {
+            oneHandedFrame?.side = side
+        }
     }
+
+    /** One-handed mode is on (it never combines with the floating keyboard). */
+    private fun oneHandedLayout(): Boolean = toolbarPrefs.oneHanded != OneHandedSide.OFF && !floatingPrefs.enabled()
 
     override fun onOneHandedExpand() = setOneHanded(OneHandedSide.OFF)
 
@@ -1831,11 +1846,29 @@ class FrogKeyboardService :
         textEditState.reset()
         p.selecting = false
         p.fixedHeight = k.height
+        syncTextEdit()
         k.visibility = View.INVISIBLE
         showPanelAnimated(p, animate)
         strip?.activePanel = Strip.ActivePanel.TEXT_EDIT
         refreshStrip()
         syncAutofillVisibility()
+    }
+
+    /**
+     * Greys out what the field can't do, as Gboard does: an empty field leaves only Paste (the panel
+     * watches the clipboard itself), Copy needs a selection. Runs only while the panel is shown; the
+     * text-after-cursor read happens only with the cursor at the very start.
+     */
+    private fun syncTextEdit() {
+        val p = textEditPanel ?: return
+        val hasSelection = selStart >= 0 && selEnd != selStart
+        val hasText = hasSelection || selStart > 0 || selEnd > 0 || run {
+            val ic = currentInputConnection ?: return@run false
+            (selStart < 0 && !ic.getTextBeforeCursor(1, 0).isNullOrEmpty()) || !ic.getTextAfterCursor(1, 0).isNullOrEmpty()
+        }
+        textEditState.fieldChanged(hasText)
+        p.selecting = textEditState.selecting
+        p.setField(hasText, hasSelection)
     }
 
     override fun onTextEdit(action: TextEditAction) {

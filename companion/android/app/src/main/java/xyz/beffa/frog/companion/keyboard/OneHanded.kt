@@ -21,13 +21,47 @@ enum class OneHandedSide(val id: String) {
 }
 
 /**
- * Horizontal split of the keyboard window in one-handed mode: the keyboard (bar, keys and panels)
- * on one side, the control rail (expand, switch side, resize) on the other. Pure so it is tested
- * on the JVM.
+ * Gboard's one-handed keyboard, measured at 360 dp (1080 x 2412 px): the whole keyboard, bar
+ * included, shrinks and hugs one side, with a column of three round controls (expand, switch side,
+ * resize) on the other. Pure so it is tested on the JVM.
+ *
+ * Measured with the keyboard on the right: keys 81-82 px wide at a 93.5 px pitch spanning x 138-1061,
+ * rows 105 px tall at a 131 px pitch from y 1751, the bar 143 px tall from y 1608 (the full keyboard:
+ * 121 px rows at 151.3 px from y 1671, a 156 px bar from y 1515). The controls are 90 px circles
+ * centred 66 px from the screen edge.
  */
 object OneHandedGeometry {
-    /** Gboard keeps about four fifths of a phone's width for the keys in one-handed mode. */
-    const val KEYS_FRACTION = 0.82f
+    /**
+     * The keyboard is laid out for a window this much narrower ([KeyboardTheme.widthDpOverride]):
+     * 330 of 360 dp gives Gboard's 143 px bar and key gaps.
+     */
+    const val LAYOUT_WIDTH_FRACTION = 330f / 360f
+
+    /** Its key rows shrink by this much more: 105 px rows at a 131 px pitch instead of 121 / 151.3. */
+    const val ROW_SCALE = 0.944f
+
+    /** Share of the window width the keyboard (bar, keys and panels) takes: 948 of 1080 px. */
+    const val KEYS_FRACTION = 948f / 1080f
+
+    /** Gap between the keyboard and its screen edge (6 px at 1080 px): Gboard's keys stop 18 px short of it. */
+    const val EDGE_FRACTION = 6f / 1080f
+
+    /**
+     * The bar's round buttons and their side anchors shrink by this much more than the layout width
+     * gives: Gboard's are 96 px (102 at full width), the grid centred 64.5 px inside the keyboard.
+     * Exposed as [KeyboardTheme.stripControlScale] for the bar to apply.
+     */
+    const val STRIP_CONTROL_SCALE = 96f / 102f
+
+    /** The controls: 90 px circles centred 66 px from the screen edge at 1080 px. */
+    const val BUTTON_DIAMETER_REF = 90f
+    const val BUTTON_INSET_REF = 66f
+
+    /** Centres of expand, switch side and resize as shares of the key area below the bar (517 px). */
+    private val BUTTON_Y_FRACTIONS = floatArrayOf(69f / 517f, 248f / 517f, 427f / 517f)
+
+    /** [screenWidthDp] narrowed for the one-handed layout. */
+    fun layoutWidthDp(screenWidthDp: Int): Float = screenWidthDp * LAYOUT_WIDTH_FRACTION
 
     data class Spans(val keysLeft: Int, val keysWidth: Int, val railLeft: Int, val railWidth: Int) {
         val keysRight: Int get() = keysLeft + keysWidth
@@ -35,21 +69,81 @@ object OneHandedGeometry {
     }
 
     /**
-     * Splits [totalWidth] px. The rail is never narrower than [minRailPx] (so its buttons stay
-     * tappable) and the keys never narrower than half the width.
+     * Splits [totalWidth] px into the keyboard, the control column and the thin gap at the
+     * keyboard's screen edge. The column is never narrower than [minRailPx] (so its buttons stay
+     * tappable) and the keyboard never narrower than half the width.
      */
-    fun compute(totalWidth: Int, side: OneHandedSide, minRailPx: Int, fraction: Float = KEYS_FRACTION): Spans {
+    fun compute(
+        totalWidth: Int,
+        side: OneHandedSide,
+        minRailPx: Int = 0,
+        fraction: Float = KEYS_FRACTION,
+        edgeFraction: Float = EDGE_FRACTION,
+    ): Spans {
         val total = totalWidth.coerceAtLeast(0)
         if (side == OneHandedSide.OFF || total == 0) return Spans(0, total, total, 0)
+        val edge = (total * edgeFraction.coerceIn(0f, 0.1f)).roundToInt()
         val wantedKeys = (total * fraction.coerceIn(0.5f, 1f)).roundToInt()
-        val rail = (total - wantedKeys).coerceAtLeast(minRailPx.coerceAtLeast(0)).coerceAtMost(total / 2)
-        val keys = total - rail
+        val rail = (total - edge - wantedKeys).coerceAtLeast(minRailPx.coerceAtLeast(0)).coerceAtMost((total - edge) / 2)
+        val keys = total - edge - rail
         return if (side == OneHandedSide.LEFT) {
-            Spans(keysLeft = 0, keysWidth = keys, railLeft = keys, railWidth = rail)
+            Spans(keysLeft = edge, keysWidth = keys, railLeft = edge + keys, railWidth = rail)
         } else {
             Spans(keysLeft = rail, keysWidth = keys, railLeft = 0, railWidth = rail)
         }
     }
+
+    /** Where a touch at [x] in the gap at the keyboard's screen edge belongs: just inside the keyboard; NaN elsewhere. */
+    fun edgeTouchX(x: Float, spans: Spans, side: OneHandedSide): Float = when (side) {
+        OneHandedSide.RIGHT -> if (x >= spans.keysRight) spans.keysRight - 0.5f else Float.NaN
+        OneHandedSide.LEFT -> if (x < spans.keysLeft) spans.keysLeft + 0.5f else Float.NaN
+        OneHandedSide.OFF -> Float.NaN
+    }
+
+    /** [x], or just inside the keyboard when it falls in the gap at the keyboard's screen edge. */
+    fun clampIntoKeyboard(x: Float, spans: Spans, side: OneHandedSide): Float =
+        edgeTouchX(x, spans, side).let { if (it.isNaN()) x else it }
+
+    /**
+     * Top of the key area, given its view's top [viewTop] and top margin [topMargin] inside the
+     * keyboard column: a panel lifting itself over the bar with a negative margin does not move it.
+     */
+    fun keyAreaTop(viewTop: Int, topMargin: Int): Float = (viewTop - topMargin).coerceAtLeast(0).toFloat()
+
+    /** Centre x of the controls inside a rail [railWidth] px wide, [unit] px per reference px. */
+    fun buttonCenterX(railWidth: Int, side: OneHandedSide, unit: Float): Float {
+        // Kept whole inside a narrow column (the frame never makes it narrower than a circle).
+        val inset = (BUTTON_INSET_REF * unit).coerceAtMost(railWidth - BUTTON_DIAMETER_REF * unit / 2f)
+        // The column is on the left when the keyboard is on the right, and the other way round.
+        return if (side == OneHandedSide.LEFT) railWidth - inset else inset
+    }
+
+    /** Centre y of control [i] (0 expand, 1 switch side, 2 resize) for a key area from [keysTop] to [keysBottom]. */
+    fun buttonCenterY(i: Int, keysTop: Float, keysBottom: Float): Float =
+        keysTop + (keysBottom - keysTop) * BUTTON_Y_FRACTIONS[i]
+
+    /** The control a touch at [y] picks: the nearest centre, within half the spacing; -1 for none. */
+    fun buttonAt(y: Float, keysTop: Float, keysBottom: Float): Int {
+        val half = (keysBottom - keysTop) * (BUTTON_Y_FRACTIONS[1] - BUTTON_Y_FRACTIONS[0]) / 2f
+        var best = -1
+        var bestD = half
+        for (i in BUTTON_Y_FRACTIONS.indices) {
+            val d = kotlin.math.abs(y - buttonCenterY(i, keysTop, keysBottom))
+            if (d < bestD) {
+                best = i
+                bestD = d
+            }
+        }
+        return best
+    }
+
+    /**
+     * Reference px (Gboard's 1080 px at 360 dp) to px for the control column, which keeps the
+     * full keyboard's scale: by the screen width, within the keyboard's 320..440 dp range.
+     */
+    fun referenceUnit(density: Float, screenWidthDp: Int): Float =
+        density / 3f * screenWidthDp.toFloat().coerceIn(KeyboardGeometry.MIN_WIDTH_DP, KeyboardGeometry.MAX_WIDTH_DP) /
+            KeyboardGeometry.REF_WIDTH_DP
 }
 
 /** Gboard's Resize mode: dragging the top handle scales the key rows' height, persisted. */
