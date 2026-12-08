@@ -1367,6 +1367,8 @@ class FrogKeyboardService :
         s.suggestions = slots.words
         s.autoIndex = slots.autoIndex
         s.emojiSuggestions = slots.emoji
+        // A delete's Undo that now shows in the chip's slot ends the clip offer; one behind words does not.
+        if (s.mode == StripMode.UNDO) clipChip.onUndoShown()
     }
 
     /** Predictions follow Shift like Gboard's: "The" with Shift on, "THE" with caps lock. */
@@ -2108,6 +2110,11 @@ class FrogKeyboardService :
                 toolbarPrefs.clipboardHistory = !toolbarPrefs.clipboardHistory
                 p.setEditing(false)
                 refreshClipPanel()
+                if (!toolbarPrefs.clipboardHistory) {
+                    // History off: the copy on offer goes too, as a new copy would not be offered.
+                    clipChip.onHistoryOff()
+                    refreshStrip()
+                }
             }
             Strip.ClipHeaderAction.EDIT -> {
                 p.setEditing(!p.editing)

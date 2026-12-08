@@ -63,8 +63,7 @@ class ClipChipState {
         deleteUndo.text(now)?.let {
             // The cursor went elsewhere since the deletes: their Undo is gone (Gboard drops it too).
             if (deleteUndo.stillAt(selStart, selEnd)) {
-                // The Undo takes the chip's slot: like Gboard, the clip on offer does not come back.
-                dropOffer()
+                // The Undo wins the chip; the clip stays on offer unless the Undo is shown ([onUndoShown]).
                 return Strip.Chip(it.take(PREVIEW_CHARS), Strip.ChipKind.UNDO)
             }
             deleteUndo.end()
@@ -117,9 +116,20 @@ class ClipChipState {
         }
     }
 
-    /** The clip on offer is gone (an Undo chip is not an offer and stays). */
-    private fun dropOffer() {
+    /**
+     * The strip showed an Undo chip (of deletes) in the chip's slot: like Gboard, the clip on offer does
+     * not come back. An Undo hidden behind suggestions leaves the offer alone.
+     */
+    fun onUndoShown() {
         if (recent?.undo == false) recent = null
+    }
+
+    /**
+     * Clipboard history was turned off: the phone's clip on offer goes with it, as a copy made now would
+     * not be offered either ([onLocalCopy]). A Mac clip and a paste's Undo stay.
+     */
+    fun onHistoryOff() {
+        if (recent?.let { !it.fromMac && !it.undo } == true) recent = null
     }
 
     /** A clip with [text] was deleted from history. */

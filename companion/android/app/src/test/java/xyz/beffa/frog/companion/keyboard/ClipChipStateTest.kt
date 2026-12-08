@@ -269,10 +269,36 @@ class ClipChipStateTest {
         // Before the Undo shows, the clip is still on offer.
         assertEquals(Strip.ChipKind.CLIP, s.chip(last + settle - 1, password = false)?.kind)
         assertEquals(Strip.ChipKind.UNDO, s.chip(last + settle, password = false)?.kind)
+        // The strip showed it in the chip's slot.
+        s.onUndoShown()
         assertEquals(ClipChipState.Tap.Restore("helo"), s.tap(last + settle))
         // Gboard: once an Undo chip took the slot, the clip is not offered again (also not in a new field).
         s.onNewField()
         assertNull(s.chip(last + settle + 1, password = false))
+    }
+
+    @Test fun anUndoHiddenBehindSuggestionsKeepsTheOffer() {
+        val s = ClipChipState()
+        s.onLocalCopy("Call Anna back", historyOn = true, now = t0)
+        val last = s.backspaceWord("helo", t0 + 1_000)
+        // The Undo is ready, but the strip shows words (deleting back into a resumed word): never shown.
+        assertEquals(Strip.ChipKind.UNDO, s.chip(last + settle, password = false)?.kind)
+        s.onInput()
+        assertEquals(Strip.Chip("Call Anna back", Strip.ChipKind.CLIP), s.chip(last + settle + 1, password = false))
+    }
+
+    @Test fun turningHistoryOffEndsThePhoneOfferButKeepsAMacClip() {
+        val s = ClipChipState()
+        s.onLocalCopy("Call Anna back", historyOn = true, now = t0)
+        s.onHistoryOff()
+        assertNull(s.chip(t0 + 1, password = false))
+        s.onMacClip("from mac", at = t0 + 2)
+        s.onHistoryOff()
+        assertEquals(Strip.ChipKind.MAC, s.chip(t0 + 3, password = false)?.kind)
+        // A paste's Undo stays too: it is about the text just typed, not the history.
+        s.tap(t0 + 4)
+        s.onHistoryOff()
+        assertEquals(Strip.ChipKind.UNDO, s.chip(t0 + 5, password = false)?.kind)
     }
 
     @Test fun aNewRunStartsAfterTheOldOneEnded() {
