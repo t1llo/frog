@@ -220,7 +220,11 @@ object KeyGlyphs {
         close()
     }
 
-    /** The return arrow's head and stroke on a straight shaft, pointing right. */
+    /**
+     * Next / Go / Previous: no Gboard capture yet, so it is the measured return arrow ([enter]) on a
+     * straight shaft: the same 15.5 px head legs, square ends and stroke, the shaft 1 px shorter than
+     * Enter's bar (about 53 x 35 px of ink, as Enter's 57 x 36 less its upright). Fit it to Gboard's own once a Next field is captured.
+     */
     private val next = Path().apply {
         moveTo(-26f, 0f); lineTo(22.5f, 0f)
         moveTo(7f, -15.5f); lineTo(22.5f, 0f); lineTo(7f, 15.5f)
