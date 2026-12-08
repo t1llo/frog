@@ -129,30 +129,91 @@ object KeyboardGeometry {
             val (faceTop, faceBottom) = bands[r]
             val hitTop = if (r == 0) 0f else (bands[r - 1].second + faceTop) / 2f
             val hitBottom = if (r == layout.rows.lastIndex) height.toFloat() else (faceBottom + bands[r + 1].first) / 2f
-            var x = sidePad + layout.indent[r] * unit
+            val inset = sidePad + layout.indent[r] * unit
+            // Docked, every key's cell is a whole number of pixels (cellEdges); one-handed, cells fall where they fall.
+            val edges = if (oneHanded) null else cellEdges(row, inset, widthPx - inset)
+            var x = inset
             row.mapIndexed { i, key ->
-                val w = key.width * unit
+                val left = edges?.get(i) ?: x
+                val right = edges?.get(i + 1) ?: (x + key.width * unit)
                 val face = if (oneHanded) {
-                    PxRect(round(x + halfGap), round(faceTop), round(x + w - halfGap), round(faceBottom))
+                    PxRect(round(left + halfGap), round(faceTop), round(right - halfGap), round(faceBottom))
                 } else {
-                    PxRect(snap(x + halfGap), snap(faceTop), snap(x + w - halfGap), snap(faceBottom))
+                    PxRect(snap(left + halfGap), snap(faceTop), snap(right - halfGap), snap(faceBottom))
                 }
                 // Hit areas reach the screen edges and cover indents, so a touch never falls between keys.
                 val hit = PxRect(
-                    if (i == 0) 0f else x,
+                    if (i == 0) 0f else left,
                     hitTop,
-                    if (i == row.lastIndex) widthPx.toFloat() else x + w,
+                    if (i == row.lastIndex) widthPx.toFloat() else right,
                     hitBottom,
                 )
-                x += w
+                x = right
                 KeyBox(face, hit)
             }
         }
         return KeyGrid(rows, height)
     }
 
+    /**
+     * Whole-pixel cell edges (size + 1) for [row] between [from] and [to] (px): the span is shrunk
+     * to whole pixels (an indented row's spacers round up), then shared out by key width the way
+     * Android's LinearLayout shares weights: each cell takes the floor of its share of what is left,
+     * so the leftover pixels go to the cells on the right. Gboard's faces fall exactly on these at
+     * 1080 px (r04): row 1 is 106, 106, then eight 107 px cells; the indented second row spans 60-1020
+     * with three 106 px cells before six 107s; the bottom row's space bar takes 428 px.
+     */
+    fun cellEdges(row: List<Key>, from: Float, to: Float): FloatArray {
+        val left = kotlin.math.ceil(from - 1e-3f)
+        val span = (floor(to + 1e-3f) - left).coerceAtLeast(0f).toInt()
+        val edges = FloatArray(row.size + 1)
+        edges[0] = left
+        var remaining = span
+        var weights = row.sumOf { it.width.toDouble() }
+        for (i in row.indices) {
+            val w = row[i].width.toDouble()
+            val share = if (i == row.lastIndex || weights <= 0.0) remaining else floor(remaining * w / weights + 1e-6).toInt()
+            remaining -= share
+            weights -= w
+            edges[i + 1] = edges[i] + share
+        }
+        return edges
+    }
+
     /** Gboard snaps key edges down to whole pixels (measured: never rounds up). */
     private fun snap(v: Float): Float = floor(v + 1e-3f)
+}
+
+/**
+ * Gboard's elevation shadow above the keyboard's top edge: black at these alphas (0-255), one per
+ * pixel row from the top of the shadow down to the edge, read off the r04 captures at 1080 px
+ * (light #EEEDF4 and dark #1E1F25 both). Above the strip it is 11 rows easing in; above a
+ * stand-alone number or phone pad (no strip) it is 9 rows, one grey level per row in light. Drawn as
+ * whole rows, so no gradient dithering moves a level.
+ */
+object TopShadow {
+    private val LETTERS = intArrayOf(1, 1, 2, 2, 3, 4, 5, 7, 8, 9, 10)
+    private val PAD = intArrayOf(1, 2, 3, 4, 5, 6, 7, 9, 10)
+
+    /** Rows at 1080 px (one reference pixel each). */
+    const val LETTERS_ROWS = 11
+
+    /**
+     * The alpha of every pixel row above the edge, top first, for a [pad] (strip hidden) or not, at
+     * [scale] view pixels per reference pixel: the measured rows, resampled when [scale] is not 1.
+     */
+    fun alphas(pad: Boolean, scale: Float): IntArray {
+        val profile = if (pad) PAD else LETTERS
+        if (kotlin.math.abs(scale - 1f) < 1e-3f) return profile.copyOf()
+        val n = kotlin.math.max(1, Math.round(profile.size * scale))
+        return IntArray(n) { i ->
+            // The row centre's position in reference rows, interpolated between measured rows.
+            val p = ((i + 0.5f) / scale - 0.5f).coerceIn(0f, profile.lastIndex.toFloat())
+            val lo = floor(p).toInt()
+            val hi = kotlin.math.min(lo + 1, profile.lastIndex)
+            Math.round(profile[lo] + (profile[hi] - profile[lo]) * (p - lo))
+        }
+    }
 }
 
 /**
@@ -195,6 +256,88 @@ object KeyLabels {
      */
     fun inkCentreDx(left: Float, right: Float, advance: Float): Float = advance / 2f - (left + right) / 2f
 
+    /**
+     * How far right (reference px) a letter is drawn after its ink box is centred: Gboard's glyphs
+     * differ from the key font's in shape, so their ink centres sit off the box centre by these
+     * (Gboard's "k" has its arms further right, its "G" its bar). Measured on the r04 rest_text and
+     * shift captures, both themes, against Frog's own rendering; labels are drawn at whole pixels, so
+     * each is the shift that lands the ink centre within half a pixel. "y" splits the difference
+     * between its arms (a pixel left of Gboard's) and its longer tail.
+     */
+    fun letterGlyphDx(label: String): Float = when (label) {
+        "r" -> 1.5f
+        "k" -> 1.5f
+        "c", "e" -> 1f
+        "q", "u", "d", "h" -> 0.75f
+        "b", "n", "p" -> 0.5f
+        "a" -> 0.5f
+        "y" -> -0.5f
+        "f" -> -0.75f
+        "j" -> -1.25f
+        "G" -> 2.5f
+        "C" -> 1.75f
+        "V" -> 1.5f
+        "R" -> 1f
+        "H", "N" -> 0.75f
+        "P", "U" -> -0.75f
+        "T" -> -0.5f
+        else -> 0f
+    }
+
+    /**
+     * [letterGlyphDx] for the symbols pages: whole-pixel moves onto Gboard's ink (r04 symbols and
+     * symbols2 captures). Not for the letters page's number row, which was never measured. 2, 6, 7
+     * and 9 are [VectorDigits], placed by their fit.
+     */
+    fun symbolsGlyphDx(label: String): Float = when (label) {
+        "5", "8", "*", "/", "÷", "\\" -> -1f
+        "#", "'", "!", "•", "§", "]", "®" -> 1f
+        else -> 0f
+    }
+
+    /**
+     * [letterGlyphDx] for the number and phone pads, whose digits sit about a pixel right of Gboard's (the
+     * pads' own ink centres; "5" lands within half a pixel). 2, 6, 7 and 9 are [VectorDigits], placed by their fit.
+     */
+    fun padGlyphDx(label: String): Float = when (label) {
+        "1", "3", "4", "8", "0" -> -1f
+        else -> 0f
+    }
+
+    /**
+     * How far lower (reference px) a symbols-page glyph is drawn than the cap-centred baseline puts
+     * it: whole-pixel moves onto Gboard's ink, measured like [symbolsGlyphDx] (the key font's ¢ sits low).
+     */
+    fun glyphDy(label: String): Float = when (label) {
+        "@", "(", ")", "~", "°", "§", "™" -> 1f
+        "®" -> 2f
+        "\"" -> -1f
+        "¢" -> CENT_DY
+        else -> 0f
+    }
+
+    /**
+     * The shift tables above (and the vector ';') were measured with the bundled Frog Key Sans against
+     * Gboard, which draws with Google Sans Text: on a device that has that face ([fittedFace] false)
+     * the keys draw Gboard's own glyphs, which need no correcting. Letters take [letterGlyphDx] only on
+     * the letters page, symbols [symbolsGlyphDx] only on the two symbols pages ([page] is the layout's
+     * name), the pads [padGlyphDx].
+     */
+    fun glyphShiftDx(label: String, page: String, pad: Boolean, fittedFace: Boolean): Float = when {
+        !fittedFace -> 0f
+        pad -> padGlyphDx(label)
+        page == "symbols" || page == "more" -> symbolsGlyphDx(label)
+        page == "letters" -> letterGlyphDx(label)
+        else -> 0f
+    }
+
+    /** [glyphDy] where it was measured: the symbols pages, drawn with the bundled face. */
+    fun glyphShiftDy(label: String, page: String, fittedFace: Boolean): Float =
+        if (fittedFace && (page == "symbols" || page == "more")) glyphDy(label) else 0f
+
+    /** Whether ';' is drawn as [KeyGlyphs.Glyph.SEMICOLON], only in place of the bundled face's curled one. */
+    fun vectorSemicolon(pad: Boolean, fittedFace: Boolean): Boolean = fittedFace && !pad
+
     /** Gboard's bottom-row @ / < > sit this much left of the key centre (their advance is centred there). */
     const val BOTTOM_SYMBOL_DX = -1.25f
 
@@ -204,8 +347,15 @@ object KeyLabels {
     /** © is drawn at the size and height of the font's raised ® (Gboard: 33 px tall, top at cap height). */
     const val COPYRIGHT_MIN_SCALE = 0.5f
 
-    /** ...and this much larger than ®, which Gboard draws a little smaller than its © (32 vs 33 px). */
-    const val COPYRIGHT_GROW = 1.03f
+    /** ...and this much larger than ® (Gboard draws both 34 px tall at the r04 captures' size). */
+    const val COPYRIGHT_GROW = 1f
+
+    /**
+     * Where © is drawn, below the key's (or preview bubble's) centre: the cap-centred baseline moved by
+     * [rise] (a fraction of [letterSize], the face's measured shift). The bundled face's © sits above
+     * cap height, so the preview uses this too, at its own scale, instead of the plain cap rule.
+     */
+    fun copyrightBaseline(letterCap: Float, letterSize: Float, rise: Float): Float = letterCap / 2f + rise * letterSize
 
     /**
      * How much wider (reference px) the vector glyphs that stand in for font glyphs are outlined:
@@ -217,9 +367,17 @@ object KeyLabels {
         KeyGlyphs.Glyph.PAD_COMMA -> if (dark) 0.35f else 0f
         KeyGlyphs.Glyph.UNDERSCORE -> if (dark) 0.2f else 0f
         KeyGlyphs.Glyph.PAD_DASH -> if (dark) 0.3f else 0f
-        KeyGlyphs.Glyph.CHECK -> if (dark) 0.5f else 0.2f
+        KeyGlyphs.Glyph.CHECK -> if (dark) 0.45f else 0.2f
+        KeyGlyphs.Glyph.SEMICOLON -> if (dark) 0.3f else 0f
         KeyGlyphs.Glyph.PI -> if (dark) 0.3f else 0f
         KeyGlyphs.Glyph.DELTA -> if (dark) 0.2f else 0f
+        KeyGlyphs.Glyph.DIGIT_2 -> if (dark) 0.4f else 0f
+        KeyGlyphs.Glyph.DIGIT_6, KeyGlyphs.Glyph.DIGIT_7, KeyGlyphs.Glyph.DIGIT_9 -> if (dark) 0.35f else 0f
+        // The pads' at their 1.3x: 0.3, 0.2, 0.35 and 0.3 px fitted at 50 px caps.
+        KeyGlyphs.Glyph.PAD_DIGIT_2 -> if (dark) 0.39f else 0f
+        KeyGlyphs.Glyph.PAD_DIGIT_6 -> if (dark) 0.26f else 0f
+        KeyGlyphs.Glyph.PAD_DIGIT_7 -> if (dark) 0.455f else 0f
+        KeyGlyphs.Glyph.PAD_DIGIT_9 -> if (dark) 0.39f else 0f
         else -> 0f
     }
 
@@ -305,8 +463,11 @@ object KeyLabels {
     /** ABC on the bottom row: Gboard's is 88 x 34 px on the #C0C6DC key (drawn 88 x 34), a little heavier than the face. */
     val LETTERS_KEY = LabelBox(89f, 34.5f, stroke = 0.3f, dx = -1f, dy = -1.25f)
 
-    /** =\< is drawn larger than the other page keys: 73 x 37 px, centred on the key. */
-    val MORE_SYMBOLS_KEY = LabelBox(73f, 37f)
+    /**
+     * =\< is drawn larger than the other page keys: 73 x 37 px, a pixel right of and 2 px above the key
+     * centre (Gboard sets its "=" and "<" higher than a centred box puts them; best unaligned IoU).
+     */
+    val MORE_SYMBOLS_KEY = LabelBox(73f, 37f, dx = 1f, dy = -2f)
 
     /** The 12/34 key's two lines, their digits spaced apart (Gboard: 51 x 69 px of ink in all). */
     val NUM_KEY_TOP = LabelBox(50f, 29f, stroke = 1f, dx = 0.5f, dy = -19.5f)

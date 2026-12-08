@@ -532,6 +532,7 @@ class FrogKeyboardService :
         val s = strip
         val padOnly = s != null && StripModeRules.collapses(s.mode, pad = keys?.layout?.standalonePad == true)
         val height = if (padOnly) 0 else ViewGroup.LayoutParams.WRAP_CONTENT
+        keyboardFrame?.padShadow = padOnly
         val lp = box.layoutParams ?: return
         if (lp.height != height) {
             lp.height = height

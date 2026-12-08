@@ -53,9 +53,10 @@ class KeyPaletteTest {
         assertEquals(sys(android.R.color.system_neutral1_100), p.ink)
         assertEquals(sys(android.R.color.system_surface_container_dark), p.background)
         assertEquals(sys(android.R.color.system_surface_container_highest_dark), p.key)
-        // A pressed function key still reads as pressed against the new rest colour.
+        // A pressed function key is M3's outline tone (Gboard's held Delete, r04b video), not a mix.
         assertNotEquals(p.specialKey, p.pressedSpecialKey)
-        assertEquals(KeyboardPalettes.blendArgb(p.specialKey, p.ink, 0.16f), p.pressedSpecialKey)
+        assertEquals(sys(android.R.color.system_neutral2_400), p.pressedSpecialKey)
+        assertEquals(android.R.color.system_neutral2_400, KeyboardPalettes.DARK_PRESSED_FUNCTION)
     }
 
     @Test
@@ -109,7 +110,11 @@ class KeyPaletteTest {
         val dark = KeyboardPalettes.fixedPalette(KeyboardThemeStyle.CLEAN, dark = true)
         assertEquals(listOf("#1E1F25", "#33343A", "#44464F", "#E2E2E9", "#E2E2E9"), listOf(dark.background, dark.key, dark.specialKey, dark.onSpecialKey, dark.ink).map(::hex))
         assertEquals("#44464F", hex(dark.pressedKey))
-        assertEquals("#5D5E67", hex(dark.pressedSpecialKey))
+        // Gboard's held Delete in the dark r04b recording reads #8C8D97-#8F9099 (video-derived).
+        assertEquals("#8F9099", hex(dark.pressedSpecialKey))
+        assertEquals(KeyboardPalettes.CLEAN_DARK_PRESSED_FUNCTION, dark.pressedSpecialKey)
+        // Light keeps its mix: Gboard's light pressed Delete reads #BCC4D9 against Frog's #C0C8DA.
+        assertEquals("#C5CEE8", hex(light.pressedSpecialKey))
         // Without Material You, Dynamic Color draws Clean.
         assertEquals(dark, KeyboardPalettes.fixedPalette(KeyboardThemeStyle.DYNAMIC, dark = true))
     }
@@ -234,5 +239,36 @@ class KeyPaletteTest {
             assertEquals(listOf(KeyRole.FUNCTION, KeyRole.FUNCTION, KeyRole.PAD_DELETE, KeyRole.ENTER), pad.map { it.last() })
             assertEquals(List(4) { KeyRole.KEY }, pad.map { it.first() })
         }
+    }
+
+    /** Black at [a] / 255 over [c], as Skia blends a solid row (rounded). */
+    private fun shade(c: Int, a: Int): Int {
+        fun ch(s: Int) = (((c shr s) and 0xFF) * (255 - a) + 127) / 255
+        return (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+    }
+
+    /**
+     * The shadow above the keyboard, row by row as Gboard's r04 captures show it over Clean's
+     * background (top row first, ending on the row above the edge): above the strip, and above the
+     * stand-alone number and phone pads, whose shorter shadow Frog drew a level too light.
+     */
+    @Test
+    fun topShadowMatchesGboardsRowsOverTheBackground() {
+        val light = KeyboardPalettes.fixedPalette(KeyboardThemeStyle.CLEAN, dark = false).background
+        val dark = KeyboardPalettes.fixedPalette(KeyboardThemeStyle.CLEAN, dark = true).background
+        val gboard = mapOf(
+            false to (listOf(237, 237, 236, 236, 235, 234, 233, 231, 231, 230, 229) to listOf(30, 30, 30, 30, 30, 30, 29, 29, 29, 29, 29)),
+            true to (listOf(237, 236, 235, 234, 233, 232, 231, 230, 229) to listOf(30, 30, 30, 30, 29, 29, 29, 29, 29)),
+        )
+        for ((pad, rows) in gboard) {
+            val alphas = TopShadow.alphas(pad, scale = 1f)
+            assertEquals("pad=$pad", rows.first, alphas.map { shade(light, it) shr 16 })
+            assertEquals("pad=$pad", rows.second, alphas.map { shade(dark, it) shr 16 })
+        }
+        // Other densities keep the profile's length and strength in proportion.
+        val big = TopShadow.alphas(pad = false, scale = 1.5f)
+        assertEquals(17, big.size)
+        assertEquals(10, big.last())
+        assertEquals(1, big.first())
     }
 }

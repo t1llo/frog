@@ -32,6 +32,9 @@ object KeyGlyphs {
         /** The second symbols page's ✓: a thin check like Gboard's, not the heavy fallback-font mark. */
         CHECK,
 
+        /** The symbols page's ";": a round dot over a straight, slanted wedge (the key font's tail curls). */
+        SEMICOLON,
+
         /** The second symbols page's π, which the key font lacks (the fallback face's is narrower than Gboard's). */
         PI,
 
@@ -40,6 +43,15 @@ object KeyGlyphs {
 
         /** Icons of the comma key's shortcut panel. */
         GEAR, ONE_HANDED,
+
+        /**
+         * The symbols page's 2, 6, 7 and 9, built from rings, arcs, bars and curved stems: the key
+         * font's have straight diagonal stems where Gboard's curve ([VectorDigits]).
+         */
+        DIGIT_2, DIGIT_6, DIGIT_7, DIGIT_9,
+
+        /** The same digits on the number and phone pads, fitted there (Gboard's pad digits are 1.3x). */
+        PAD_DIGIT_2, PAD_DIGIT_6, PAD_DIGIT_7, PAD_DIGIT_9,
     }
 
     /** Gboard's outline icon weight: 2 dp. */
@@ -95,11 +107,58 @@ object KeyGlyphs {
     /** Gboard's pad dash: 39 x 6.25 px of ink, its top 5 px below the key centre, 0.75 px left of it. */
     private val padDash = RectF(-20.25f, 5f, 18.75f, 11.25f)
 
-    /** Fitted to Gboard's ✓ coverage (64 x 51 px ink, 1.5 dp stroke). */
+    /**
+     * Fitted to Gboard's ✓ coverage (64 x 51 px ink, 1.5 dp stroke) on the r04 captures, light and
+     * dark: aligned 0.98 IoU, 1.00 ink.
+     */
     private val check = Path().apply {
-        moveTo(-27f, 2.9f)
-        lineTo(-9.9f, 21f)
-        lineTo(30.25f, -22.5f)
+        moveTo(-27.85f, 3f)
+        lineTo(-10.9f, 20.9f)
+        lineTo(29.4f, -22.5f)
+    }
+
+    /**
+     * Gboard's ";" on the symbols page: a 8.7 px dot over a straight wedge, 6.6 px wide at its top
+     * and 4.75 px at its foot, slanting down to the left (from the key centre). Fitted to the r04
+     * captures' coverage: 0.95 IoU, 1.01 ink in light.
+     */
+    private val semicolon = Path().apply {
+        addCircle(2.75f, -8.4f, 4.35f, Path.Direction.CW)
+        moveTo(-0.45f, 15.6f)
+        lineTo(6.2f, 15.6f)
+        lineTo(-1f, 32.4f)
+        lineTo(-5.75f, 32.4f)
+        close()
+    }
+
+    /** A [VectorDigits] shape at [s] times its coordinates, as one path for one stroke. */
+    private fun digitPath(d: VectorDigits.Digit, s: Float) = Path().apply {
+        when (d) {
+            is VectorDigits.Ring -> {
+                addOval(RectF((d.cx - d.rx) * s, (d.cy - d.ry) * s, (d.cx + d.rx) * s, (d.cy + d.ry) * s), Path.Direction.CW)
+                moveTo(d.stemStartX() * s, d.stemStartY() * s)
+            }
+            is VectorDigits.Bar -> {
+                moveTo(d.left * s, d.barY * s)
+                lineTo(d.right * s, d.barY * s)
+                moveTo(d.stemX * s, d.barY * s)
+            }
+            is VectorDigits.Hook -> {
+                val oval = RectF((d.cx - d.rx) * s, (d.cy - d.ry) * s, (d.cx + d.rx) * s, (d.cy + d.ry) * s)
+                arcTo(oval, d.startAngle, d.endAngle - d.startAngle, true)
+            }
+        }
+        quadTo(d.controlX * s, d.controlY * s, d.endX * s, d.endY * s)
+        if (d is VectorDigits.Hook) {
+            moveTo(d.barLeft * s, d.endY * s)
+            lineTo(d.barRight * s, d.endY * s)
+        }
+    }
+
+    /** [Glyph.DIGIT_2] .. [Glyph.PAD_DIGIT_9]'s paths, by glyph ordinal (built once). */
+    private val digitPaths: Array<Path?> = Array(Glyph.entries.size) { i ->
+        val g = Glyph.entries[i]
+        VectorDigits.shapeOf(g)?.let { digitPath(it, VectorDigits.scaleOf(g)) }
     }
 
     /** A bar over a straight left leg and a right leg whose foot flares right: Gboard's π is 44 x 38 px of ink. */
@@ -353,11 +412,21 @@ object KeyGlyphs {
                 paint.strokeJoin = Paint.Join.MITER
                 canvas.drawPath(check, paint)
             }
+            Glyph.SEMICOLON -> {
+                drawFilled(canvas, semicolon, paint, heavier)
+            }
             Glyph.PI -> {
                 drawFilled(canvas, pi, paint, heavier)
             }
             Glyph.DELTA -> {
                 drawFilled(canvas, delta, paint, heavier)
+            }
+            Glyph.DIGIT_2, Glyph.DIGIT_6, Glyph.DIGIT_7, Glyph.DIGIT_9,
+            Glyph.PAD_DIGIT_2, Glyph.PAD_DIGIT_6, Glyph.PAD_DIGIT_7, Glyph.PAD_DIGIT_9 -> {
+                // One stroked path (ring, arc or bar plus stem), so a faded key blends its ink once.
+                paint.strokeCap = Paint.Cap.BUTT
+                paint.strokeWidth = VectorDigits.stroke(glyph) + heavier
+                digitPaths[glyph.ordinal]?.let { canvas.drawPath(it, paint) }
             }
             Glyph.GEAR -> {
                 paint.style = Paint.Style.FILL_AND_STROKE
