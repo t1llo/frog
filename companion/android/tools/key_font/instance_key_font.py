@@ -15,7 +15,8 @@ Latin Extended-A accents, punctuation, currency and the symbol pages):
 
 The locations were fitted to Gboard's key labels measured on 1080 px captures (see README.md next to
 this script): at the same cap height the outline area of q m a e ? 1 2 3 is 0.86x (0.84-0.88) the
-former wght 400 / opsz 12 instance, and the ink widths of m, w and q are within 2% of Gboard's.
+former wght 400 / opsz 12 instance, and the ink widths of m, w and q are within 2% of Gboard's. No
+location puts all eight ratios in 0.84-0.86 with those widths; the README compares the nearest ones.
 
 Requires fontTools (pip install fonttools).
 """
@@ -113,6 +114,8 @@ def build(src, out_dir):
         sub.subset(static)
         set_names(static, style, weight_class)
         path = os.path.join(out_dir, file_name)
+        # Keep the source's head.modified so a rebuild is byte-for-byte identical.
+        static.recalcTimestamp = False
         static.save(path)
         size = os.path.getsize(path)
         print(f'{path}: {size} bytes, {len(static.getBestCmap())} characters')

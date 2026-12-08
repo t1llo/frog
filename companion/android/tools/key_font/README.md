@@ -9,7 +9,9 @@ pip install fonttools
 python3 tools/key_font/instance_key_font.py 'GoogleSansFlex[ROND,opsz,slnt,wdth,wght].ttf'
 ```
 
-The source file's SHA-256 is pinned in the script; `--any-source` accepts another release.
+The source file's SHA-256 is pinned in the script; `--any-source` accepts another release. The
+fonts keep the source's `head.modified`, so a rebuild is byte-for-byte identical to the checked-in
+files.
 
 | File | wght | wdth | opsz | ROND | slnt | Size |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -41,6 +43,20 @@ regular instance now matches it:
 | 2 | 0.841 |
 | 3 | 0.854 |
 | mean | 0.858 |
+
+The round-2 brief asked for every one of these eight ratios to fall in 0.84-0.86. No location of the
+variable font does that while keeping m, w and q within 3% of Gboard's widths: the eight ratios
+always spread at least 0.023 (searched wght 346-400, wdth 80-100, opsz 9-24, ROND 0-100), more than
+the 0.020 window. The two nearest alternatives both fit Gboard worse than the chosen location:
+
+| Location (wght / wdth / opsz) | Ratios | m width | Letter ink vs Gboard | Letters within 5% |
+| --- | --- | --- | --- | --- |
+| 380 / 86 / 15 (chosen) | 0.841-0.875 | +1.8% | 0.989 | 22 / 25 |
+| 363 / 86 / 14.25 (closest to the window with widths < 3%) | 0.837-0.861 | +2.7% | 0.975 | 19 / 25 |
+| 352 / 88 / 13.75 (all inside the window) | 0.840-0.860 | +4.4% | 0.974 | 19 / 25 |
+
+The window was itself derived from Gboard's ink, so the chosen location keeps the measured ink match
+(the brief's own goal: weight within 5%) rather than the proxy.
 
 | Ink width (px) | Gboard | New regular | Difference |
 | --- | --- | --- | --- |
