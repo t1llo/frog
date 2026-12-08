@@ -205,6 +205,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         typeface = theme.keyMediumFace
         textSize = theme.sp(TITLE_TEXT_SP)
         letterSpacing = TITLE_LETTER_SPACING
+        wordSpacing = textSize * TITLE_WORD_SPACING_EM
     }
     private val rect = RectF()
     private var pressedArea: Area? = null
@@ -863,6 +864,12 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
          */
         const val TITLE_TEXT_SP = 61f / 3f
         const val TITLE_LETTER_SPACING = -0.03f
+        /**
+         * Extra room after a title's spaces: Gboard's "Text editing" spans x 157-480 at 3x, the bundled
+         * face's 156-471. "Clipboard" and "editing" (189 px) measure alike; the space was 4 px short and
+         * "Text" 4 px tighter, so 8 px more space puts "editing" on Gboard's x 292-480 within 1 px.
+         */
+        const val TITLE_WORD_SPACING_EM = 8f / 61f
         const val TITLE_BASELINE_DP = 20f / 3f
         /** Share of the suggestion span the centre slot takes (Gboard: 293 of 815 px). */
         const val CENTRE_SHARE = 0.36f
