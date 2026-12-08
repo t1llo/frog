@@ -560,6 +560,11 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             drawBottomSymbol(canvas, label, cx, cy, unit)
             return
         }
+        if (layout.padStyle && label == ",") {
+            // Gboard's pad comma is a slanted wedge, not the font's curled comma.
+            KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.PAD_COMMA, cx, cy, unit, labelPaint.color, iconPaint, KeyLabels.textGlyphWeight(KeyGlyphs.Glyph.PAD_COMMA, theme.dark))
+            return
+        }
         if (label == "✓") {
             // The fallback font's check is a heavy brush mark; Gboard's is a thin stroke.
             KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.CHECK, cx, cy, unit, labelPaint.color, iconPaint, KeyLabels.textGlyphWeight(KeyGlyphs.Glyph.CHECK, theme.dark))

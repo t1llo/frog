@@ -184,6 +184,7 @@ object KeyLabels {
      */
     fun textGlyphWeight(glyph: KeyGlyphs.Glyph, dark: Boolean): Float = when (glyph) {
         KeyGlyphs.Glyph.COMMA -> if (dark) 0.4f else 0.15f
+        KeyGlyphs.Glyph.PAD_COMMA -> if (dark) 0.35f else 0f
         KeyGlyphs.Glyph.CHECK -> if (dark) 0.5f else 0.2f
         KeyGlyphs.Glyph.PI -> if (dark) 0.3f else 0f
         KeyGlyphs.Glyph.DELTA -> if (dark) 0.2f else 0f
