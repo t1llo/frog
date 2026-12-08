@@ -66,25 +66,59 @@ object GlideRules {
      * The strip once a glided [word] is typed, as Gboard shows it, nothing bold: with emoji for the word,
      * its two best [alternatives] then up to two emoji ("would | works | 🌎 🌍"); without, the word
      * centred between them ("help | hello | hey"). [emoji] must already be ones the phone can draw.
+     * The decoder finds two alternatives whenever its lexicon has any
+     * ([GestureDecoder.decodeWithAlternatives]); should it find only one, the word takes the second
+     * word slot rather than leaving it blank ("would | world | 🌎 🌍").
      */
     fun afterGlideSlots(word: String, alternatives: List<String>, emoji: List<String>): TextRules.StripSlots {
-        val others = alternatives.filter { !it.equals(word, ignoreCase = true) && !isAcronymFor(it, word) }.distinct()
+        val others = alternatives.filter { offers(it, word) }.distinct()
         val first = others.getOrElse(0) { "" }
         val second = others.getOrElse(1) { "" }
         val shown = emoji.take(MAX_EMOJI)
-        return if (shown.isNotEmpty()) {
-            TextRules.StripSlots(listOf(first, second, ""), autoIndex = -1, emoji = shown)
-        } else {
-            TextRules.StripSlots(listOf(first, word, second), autoIndex = -1)
+        return when {
+            shown.isNotEmpty() && second.isNotEmpty() -> TextRules.StripSlots(listOf(first, second, ""), autoIndex = -1, emoji = shown)
+            shown.isNotEmpty() -> TextRules.StripSlots(listOf(first, word, ""), autoIndex = -1, emoji = shown)
+            else -> TextRules.StripSlots(listOf(first, word, second), autoIndex = -1)
         }
     }
 
     /**
-     * An all-capitals [alternative] ("HELO") offered for a [word] glided in small letters: junk on the
+     * Whether the strip offers [alternative] for a glided [word]: not the word itself in another case,
+     * and not an all-capitals [alternative] ("HELO") for a word glided in small letters, junk on the
      * strip, as on Gboard, which offers words. With caps lock on everything is in capitals and stays.
      */
+    fun offers(alternative: String, word: String): Boolean =
+        alternative.isNotEmpty() && !alternative.equals(word, ignoreCase = true) && !isAcronymFor(alternative, word)
+
     private fun isAcronymFor(alternative: String, word: String): Boolean =
         alternative.count { it.isUpperCase() } >= 2 && alternative.none { it.isLowerCase() } && word.any { it.isLowerCase() }
+
+    /**
+     * The live word to show for a glide in progress, from the decoder's [candidates] (best first), or
+     * null to keep what is shown. Half a word often fits a rare name best ("Weldon" halfway through
+     * w-o-r-l-d, "Wii" or "WWII" for w-i): a word with capitals and a prior below [RARE_NAME_PRIOR]
+     * is shown only when it beats the best other candidate by [LIVE_NAME_MARGIN], as a mid-stroke
+     * guess should be the common word the stroke is heading for. With nothing else to show, null.
+     * The finished glide decides on its own (a name the whole path fits is typed).
+     */
+    fun liveGuess(candidates: List<GestureDecoder.Candidate>): String? {
+        val best = candidates.firstOrNull() ?: return null
+        if (!isRareName(best)) return best.word
+        val common = candidates.firstOrNull { !isRareName(it) } ?: return null
+        return if (best.score - common.score >= LIVE_NAME_MARGIN) best.word else common.word
+    }
+
+    private fun isRareName(c: GestureDecoder.Candidate): Boolean = c.prior < RARE_NAME_PRIOR && c.word.any { it.isUpperCase() }
+
+    /** Prior (natural log, 0 for the most common word) below which a capitalised word is a rare name: about rank 3000. */
+    const val RARE_NAME_PRIOR = -8f
+
+    /**
+     * How far (in nats, about 400 times likelier) a rare name must beat the best common word to be the
+     * live guess. Half a trace fits poorly, so names it happens to fit come out a few nats ahead
+     * ("Wei" by 5 over "wiki" for w-i) while the common word the stroke heads for is still behind.
+     */
+    const val LIVE_NAME_MARGIN = 6f
 
     /**
      * The decoder's bonus for the words the suggestion engine predicts after the previous word, best

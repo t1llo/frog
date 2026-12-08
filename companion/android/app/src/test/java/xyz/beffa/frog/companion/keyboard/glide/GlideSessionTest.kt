@@ -70,10 +70,49 @@ class GlideSessionTest {
         assertEquals(listOf("would", "works", ""), slots.words)
         assertEquals(listOf("🌎", "🌍"), slots.emoji)
         assertEquals(-1, slots.autoIndex)
-        // With only the word itself the alternatives stay empty and the emoji still show.
+        // With one alternative the word takes the second word slot: never a blank between words and emoji.
+        val one = GlideRules.afterGlideSlots("world", listOf("world", "would"), listOf("🌎", "🌍"))
+        assertEquals(listOf("would", "world", ""), one.words)
+        assertEquals(listOf("🌎", "🌍"), one.emoji)
+        // With only the word itself it still shows, beside its emoji.
         val alone = GlideRules.afterGlideSlots("pizza", listOf("pizza"), listOf("🍕"))
-        assertEquals(listOf("", "", ""), alone.words)
+        assertEquals(listOf("", "pizza", ""), alone.words)
         assertEquals(listOf("🍕"), alone.emoji)
+    }
+
+    @Test fun withTwoAlternativesNoWordSlotIsEverBlank() {
+        // Whatever the decoder lists (the word in any case, acronyms, repeats), two usable alternatives
+        // fill every word slot, with emoji or without.
+        val lists = listOf(
+            listOf("hello", "help", "hey"),
+            listOf("help", "hello", "HELO", "hey"),
+            listOf("hello", "Hello", "help", "help", "hey"),
+            listOf("world", "would", "works", "words"),
+            listOf("would", "world's", "world"),
+        )
+        for (alternatives in lists) {
+            val word = alternatives.first { it.equals("hello", true) || it.equals("world", true) }
+            for (emoji in listOf(emptyList(), listOf("🌎"), listOf("🌎", "🌍", "🌏"))) {
+                val slots = GlideRules.afterGlideSlots(word, alternatives, emoji)
+                val wordSlots = if (slots.emoji.isEmpty()) slots.words else slots.words.take(2)
+                assertTrue("$alternatives $emoji -> ${slots.words}", wordSlots.none { it.isEmpty() })
+                assertTrue(slots.words.count { it.equals(word, ignoreCase = true) } <= 1)
+            }
+        }
+    }
+
+    @Test fun theLiveGuessPassesOverRareNamesHalfAPathFits() {
+        fun c(word: String, score: Float, prior: Float) = GestureDecoder.Candidate(word, score, prior)
+        // Halfway through w-o-r-l-d: "Weldon" (a rare name) fits a little better than "work".
+        assertEquals("work", GlideRules.liveGuess(listOf(c("Weldon", -16.5f, -10.7f), c("work", -17.7f, -5f))))
+        assertEquals("why", GlideRules.liveGuess(listOf(c("Wei", -10.8f, -9.5f), c("WWII", -10.8f, -9.5f), c("why", -12f, -5f))))
+        // A name that clearly fits better is shown, as is a common one (God, London) or a brand.
+        assertEquals("Weldon", GlideRules.liveGuess(listOf(c("Weldon", -6f, -10.7f), c("work", -12f, -5f))))
+        assertEquals("London", GlideRules.liveGuess(listOf(c("London", -6f, -5.2f), c("loud", -6.5f, -6f))))
+        assertEquals("good", GlideRules.liveGuess(listOf(c("good", -3f, -3f), c("God", -4f, -4.7f))))
+        // Nothing but rare names: keep what is shown.
+        assertNull(GlideRules.liveGuess(listOf(c("Wei", -10.8f, -9.5f), c("Wii", -11f, -9.9f))))
+        assertNull(GlideRules.liveGuess(emptyList()))
     }
 
     @Test fun acronymsAndCaseTwinsAreNotOfferedForAWordInSmallLetters() {

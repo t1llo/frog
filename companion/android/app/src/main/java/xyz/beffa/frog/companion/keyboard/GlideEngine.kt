@@ -81,14 +81,19 @@ class GlideEngine {
                 mainDecoder = it
                 mainDecoderFor = current
             }
-        return decoder.decode(stroke.keyboard, stroke.xs, stroke.ys, stroke.size, context)
+        // The word and, for the strip, at least two alternatives (a second, wider look when the first
+        // finds fewer; about a millisecond at most, once per glide).
+        return decoder.decodeWithAlternatives(stroke.keyboard, stroke.xs, stroke.ys, stroke.size, context)
     }
 
-    /** Emoji for a glided [word] ("world" -> 🌎 🌍), from the first language that has some. Main thread. */
+    /**
+     * Emoji for a glided [word], from the first language that has some: only those whose CLDR keywords
+     * hold the word, as Gboard after a glide ("world" -> 🌎 🌍, nothing for "hello"). Main thread.
+     */
     fun emojiFor(word: String): List<String> {
         val current = indexes ?: return emptyList()
         for (source in current.sources) {
-            val emoji = source.emojiFor(word)
+            val emoji = source.emojiFor(word, strict = true)
             if (emoji.isNotEmpty()) return emoji
         }
         return emptyList()
@@ -105,7 +110,8 @@ class GlideEngine {
                     workerDecoder = it
                     workerDecoderFor = current
                 }
-            val result = decoder.decode(stroke.keyboard, stroke.xs, stroke.ys, stroke.size, context, max = 3)
+            // Enough candidates for GlideRules.liveGuess to pass over a rare name.
+            val result = decoder.decode(stroke.keyboard, stroke.xs, stroke.ys, stroke.size, context, max = LIVE_CANDIDATES)
             main.post { if (seq == liveSeq) onResult(result) }
         }, LIVE, SystemClock.uptimeMillis())
     }
@@ -124,6 +130,7 @@ class GlideEngine {
     private companion object {
         const val TAG = "FrogGlide"
         val LIVE = Any()
+        const val LIVE_CANDIDATES = 6
         /** Typed this often before a word the dictionary lacks glides too. */
         const val LEARNED_MIN_COUNT = 3
     }

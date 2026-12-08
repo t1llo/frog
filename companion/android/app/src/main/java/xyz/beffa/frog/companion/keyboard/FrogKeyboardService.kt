@@ -2269,7 +2269,9 @@ class FrogKeyboardService :
         val locale = primaryLanguage.locale
         engine.decodeLive(stroke, glideContext) { candidates ->
             if (keys?.glide?.isGliding != true) return@decodeLive
-            glideLive = candidates.map { GlideRules.applyShift(it.word, stroke.shift, locale) }.distinct()
+            // One centred guess; a rare name half the path happens to fit keeps the last guess instead.
+            val guess = GlideRules.liveGuess(candidates) ?: return@decodeLive
+            glideLive = listOf(GlideRules.applyShift(guess, stroke.shift, locale))
             refreshStrip()
         }
     }

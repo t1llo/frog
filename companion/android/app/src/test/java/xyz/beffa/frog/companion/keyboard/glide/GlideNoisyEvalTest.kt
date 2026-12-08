@@ -1,5 +1,6 @@
 package xyz.beffa.frog.companion.keyboard.glide
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Locale
@@ -85,6 +86,37 @@ class GlideNoisyEvalTest {
         val ratio = median / reference[reference.size / 2]
         println("glide eval decode: median ${"%.3f".format(median)} ms, p95 ${"%.3f".format(p95)} ms, ${"%.3f".format(ratio)} of the reference ($sink)")
         assertTrue("decode median $median ms is ${"%.3f".format(ratio)} of the reference; round 1 was $R1_RATIO", ratio <= R1_RATIO * 1.2)
+    }
+
+    private fun alternativesOf(p: GlideTestKit.EvalPath): List<String> {
+        val got = decoder.decodeWithAlternatives(kb, p.xs, p.ys, p.size).map { it.word }
+        return got.drop(1).filter { GlideRules.offers(it, got.first()) }
+    }
+
+    /**
+     * Gboard after gliding these: "help | hello | hey" and "would | works | 🌎 🌍". Never a blank slot
+     * on the strip, so the decoder must find two words besides the one typed.
+     */
+    @Test fun helloAndWorldComeWithTwoAlternatives() {
+        for (p in paths.filter { it.word == "hello" || it.word == "world" }) {
+            val alternatives = alternativesOf(p)
+            println("alternatives ${p.set} ${p.word}: $alternatives")
+            assertTrue("${p.set} ${p.word}: $alternatives", alternatives.size >= 2)
+            if (p.word == "hello") assertTrue(alternatives.toString(), "help" in alternatives)
+        }
+    }
+
+    /** Looking wider for the strip never changes the word typed, and finds two alternatives for every word. */
+    @Test fun alternativesNeverChangeTheWordAndAlwaysFillTheStrip() {
+        val few = ArrayList<String>()
+        for (p in paths) {
+            val plain = decoder.decode(kb, p.xs, p.ys, p.size).first().word
+            val got = decoder.decodeWithAlternatives(kb, p.xs, p.ys, p.size)
+            assertEquals("${p.set} ${p.word}", plain, got.first().word)
+            assertEquals(got.size, got.map { it.word.lowercase(Locale.ROOT) }.distinct().size)
+            if (alternativesOf(p).size < 2) few.add("${p.word}#${p.seed}→${got.map { it.word }}")
+        }
+        assertTrue("fewer than two alternatives: $few", few.isEmpty())
     }
 
     private companion object {
