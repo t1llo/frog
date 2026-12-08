@@ -182,6 +182,24 @@ class StripGeometryTest {
         assertEquals(0, g.maskDotsThatFit(14, -5f))
     }
 
+    @Test fun scaledMaskedChipDrawsEveryDotDespiteItsRoundedWidth() {
+        // One-handed, 8 dots: the chip's width is 248.47 px, drawn 248 px wide, which leaves 0.47 px
+        // less label room than 8 pitches; the rounding must not cost the last dot.
+        for (n in 1..ClipChipState.MAX_MASK) {
+            val label = oneHanded.maskLabelWidth(n)
+            if (!oneHanded.chipFits(label)) {
+                assertTrue("8 dots fit", n > 8)
+                break
+            }
+            val w = oneHanded.chipWidth(label)!!
+            val left = oneHanded.chipLeft(w)
+            val avail = oneHanded.chipTextLimit(left + Math.round(w), fits = true) - oneHanded.chipTextX(left)
+            assertEquals("$n dots", n, oneHanded.maskDotsThatFit(n, avail))
+        }
+        // Still never one more than the room holds.
+        assertEquals(3, oneHanded.maskDotsThatFit(14, 3.9f * oneHanded.maskDotPitch))
+    }
+
     // Suggestion slots ---------------------------------------------------------------------------------------
 
     @Test fun suggestionSlotsAndDividersMatchGboards() {

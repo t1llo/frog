@@ -335,8 +335,13 @@ class StripGeometry(
     val maskDotPitch: Float get() = dp(MASK_DOT_PITCH_DP) * controlScale
     val maskDotRadius: Float get() = dp(MASK_DOT_DIAMETER_DP) * controlScale / 2f
 
-    /** How many of [count] dots fit in [avail] px of label. */
-    fun maskDotsThatFit(count: Int, avail: Float): Int = min(count, floor(avail / maskDotPitch).toInt()).coerceAtLeast(0)
+    /**
+     * How many of [count] dots fit in [avail] px of label. The chip is drawn [round]ed to whole pixels,
+     * which can take up to half a pixel off the room its unrounded width was sized for, so half a pixel
+     * of slack keeps a scaled chip's last dot (one-handed, 8 dots: 135.06 px of room for 135.53).
+     */
+    fun maskDotsThatFit(count: Int, avail: Float): Int =
+        min(count, floor((avail + 0.5f) / maskDotPitch).toInt()).coerceAtLeast(0)
 
     /** Centre of dot [i] of a label starting at [textX]. */
     fun maskDotCenterX(textX: Float, i: Int): Float = textX + maskDotPitch * (i + 0.5f)
