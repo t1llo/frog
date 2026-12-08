@@ -48,6 +48,35 @@ class FeaturesMenuLayoutTest {
         assertTrue(FeaturesMenuLayout.showTip(seenBefore = false, dragging = true))
     }
 
+    @Test fun tipOpenMarksItSeenAndARebuildKeepsIt() {
+        // First open ever: the tip shows and is stored as seen.
+        var stored = false
+        var thisOpen = false
+        fun open(reopen: Boolean): Boolean {
+            val t = FeaturesMenuLayout.tipOnOpen(stored, reopen, thisOpen)
+            stored = t.shown
+            thisOpen = t.enabled
+            return t.enabled
+        }
+        assertTrue(open(reopen = false))
+        assertTrue(stored)
+        // The keyboard is rebuilt under that same open (resize, theme change): the tip stays.
+        assertTrue(open(reopen = true))
+        assertTrue(open(reopen = true))
+        // The next real open has none, and a rebuild under it does not bring it back.
+        assertFalse(open(reopen = false))
+        assertFalse(open(reopen = true))
+        assertFalse(open(reopen = false))
+    }
+
+    @Test fun tipCountsAsSeenForBarsCustomisedBeforeTheFlag() {
+        assertTrue(FeaturesMenuLayout.tipSeen(stored = null, customized = true))
+        assertFalse(FeaturesMenuLayout.tipSeen(stored = null, customized = false))
+        // Once stored, the flag wins either way.
+        assertTrue(FeaturesMenuLayout.tipSeen(stored = true, customized = false))
+        assertFalse(FeaturesMenuLayout.tipSeen(stored = false, customized = true))
+    }
+
     @Test fun gridHasNoLanguagesTile() {
         // Gboard's grid: Floating, Resize, Emoji, Undo after the two pinned tools; no Languages.
         val tiles = FeaturesMenuLayout.gridTools(ToolbarConfig.DEFAULT)

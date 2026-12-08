@@ -58,14 +58,25 @@ class ToolbarModelTest {
         assertFalse(ToolbarTool.LANGUAGES.pinnable)
         assertFalse(ToolbarTool.LANGUAGES in default.menuTiles)
         assertSame(default, default.drop(ToolbarTool.LANGUAGES, 0))
-        // A bar saved with Languages pinned loses it and is topped up from the default bar.
+        // A bar saved with Languages pinned gets the first free default tool in that very slot, so
+        // the other tools stay where the user put them.
         val saved = ToolbarConfig.decode("languages,emoji,clipboard,settings,theme")
         assertEquals(
-            listOf(ToolbarTool.EMOJI, ToolbarTool.CLIPBOARD, ToolbarTool.SETTINGS, ToolbarTool.THEME, ToolbarTool.ONE_HANDED),
+            listOf(ToolbarTool.ONE_HANDED, ToolbarTool.EMOJI, ToolbarTool.CLIPBOARD, ToolbarTool.SETTINGS, ToolbarTool.THEME),
             saved.pinned,
         )
         assertFalse(ToolbarTool.LANGUAGES in saved.menuTiles)
-        assertEquals("emoji,clipboard,settings,theme,one_handed", saved.encode())
+        assertEquals("one_handed,emoji,clipboard,settings,theme", saved.encode())
+        // In the middle too; a default tool already pinned is skipped for the next free one.
+        assertEquals(
+            listOf(ToolbarTool.ONE_HANDED, ToolbarTool.UNDO, ToolbarTool.TEXT_EDITING, ToolbarTool.CLIPBOARD, ToolbarTool.SETTINGS),
+            ToolbarConfig.decode("one_handed,undo,languages,clipboard,settings").pinned,
+        )
+        // A short bar keeps the slot and is topped up after it.
+        assertEquals(
+            listOf(ToolbarTool.EMOJI, ToolbarTool.ONE_HANDED, ToolbarTool.TEXT_EDITING, ToolbarTool.CLIPBOARD, ToolbarTool.SETTINGS),
+            ToolbarConfig.decode("emoji,languages").pinned,
+        )
         // A bar made only of retired entries falls back to the default bar.
         assertEquals(default, ToolbarConfig.decode("languages,mac"))
     }

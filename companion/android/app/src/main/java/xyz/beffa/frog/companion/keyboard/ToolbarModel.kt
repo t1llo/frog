@@ -9,8 +9,8 @@ package xyz.beffa.frog.companion.keyboard
  * [MAC] is neither: the round button at the right end of the bar (and of the menu's top row) is
  * always the Mac button, so a Mac tile would only repeat it. [LANGUAGES] is neither too: Gboard's
  * menu has no Languages tile, switching lives on the globe key and the space bar's long-press, and
- * the language settings in Frog's Settings. Both stay tools so they can still be dispatched; saved
- * bars that pinned them drop them on [ToolbarConfig.decode].
+ * the language settings in Frog's Settings. Both stay tools so they can still be dispatched; a
+ * saved bar that pinned Languages gets another tool in that slot on [ToolbarConfig.decode].
  */
 enum class ToolbarTool(val id: String, val label: String, val pinnable: Boolean = true, val inMenu: Boolean = true) {
     ONE_HANDED("one_handed", "One-handed"),
@@ -90,24 +90,34 @@ class ToolbarConfig private constructor(val pinned: List<ToolbarTool>) {
         )
 
         /**
-         * Reads a saved bar, dropping unknown, duplicate and non-pinnable ids (an old "mac" or
-         * "languages") and topping it up. Only the bar is saved and the grid is derived from it, so a
-         * tool added later (Floating) appears in the grid of every saved bar.
+         * Reads a saved bar. A pinned Languages tool (retired from the menu) is replaced in its own
+         * slot by the first default, then any, pinnable tool not already pinned, so the user's other
+         * tools keep their places. An old "mac", unknown and duplicate ids are dropped, as bars saved
+         * with "mac" have long been read, and the bar is topped up. Only the bar is saved and the grid is derived from it, so
+         * a tool added later (Floating) appears in the grid of every saved bar.
          */
         fun decode(raw: String?): ToolbarConfig {
             if (raw.isNullOrBlank()) return DEFAULT
-            val saved = raw.split(',')
-                .mapNotNull { ToolbarTool.byId(it.trim()) }
-                .filter { it.pinnable }
-                .distinct()
-                .take(SLOTS)
-            if (saved.isEmpty()) return DEFAULT
-            val filled = saved.toMutableList()
-            for (t in DEFAULT.pinned + ToolbarTool.entries) {
-                if (filled.size >= SLOTS) break
-                if (t.pinnable && t !in filled) filled.add(t)
+            // null marks a retired tool's slot, filled below.
+            val slots = ArrayList<ToolbarTool?>(SLOTS)
+            for (part in raw.split(',')) {
+                if (slots.size >= SLOTS) break
+                val tool = ToolbarTool.byId(part.trim()) ?: continue
+                when {
+                    tool == ToolbarTool.LANGUAGES -> slots.add(null)
+                    tool.pinnable && tool !in slots -> slots.add(tool)
+                }
             }
+            if (slots.none { it != null }) return DEFAULT
+            val spare = (DEFAULT.pinned + ToolbarTool.entries)
+                .filter { it.pinnable && it !in slots }
+                .distinct()
+                .iterator()
+            val filled = slots.mapNotNull { it ?: spare.nextOrNull() }.toMutableList()
+            while (filled.size < SLOTS) filled.add(spare.nextOrNull() ?: break)
             return ToolbarConfig(filled)
         }
+
+        private fun <T> Iterator<T>.nextOrNull(): T? = if (hasNext()) next() else null
     }
 }

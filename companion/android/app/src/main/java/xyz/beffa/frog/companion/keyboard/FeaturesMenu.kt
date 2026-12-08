@@ -645,6 +645,20 @@ object FeaturesMenuLayout {
      */
     fun showTip(seenBefore: Boolean, dragging: Boolean): Boolean = !seenBefore || dragging
 
+    /** What an open of the menu does with the tip: whether it shows, and the stored "seen" flag after. */
+    data class TipOpen(val enabled: Boolean, val shown: Boolean)
+
+    /**
+     * The tip on an open: the first open ever ([shownBefore] false) shows it and marks it seen. A
+     * [reopen] (the keyboard rebuilt under an open menu) keeps what that open showed ([tipThisOpen]),
+     * so a resize or theme change during the first open does not take the tip away.
+     */
+    fun tipOnOpen(shownBefore: Boolean, reopen: Boolean, tipThisOpen: Boolean): TipOpen =
+        if (reopen) TipOpen(enabled = tipThisOpen, shown = true) else TipOpen(enabled = !shownBefore, shown = true)
+
+    /** The stored "tip seen" flag, or for a keyboard from before it existed, whether the bar was customised. */
+    fun tipSeen(stored: Boolean?, customized: Boolean): Boolean = stored ?: customized
+
     /** Left edge of a [bodyWidth] tip centred on [anchorX], kept [margin] inside a [width] wide menu. */
     fun tipLeft(anchorX: Float, bodyWidth: Float, width: Float, margin: Float): Float =
         (anchorX - bodyWidth / 2f).coerceIn(margin, max(margin, width - margin - bodyWidth))

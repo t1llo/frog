@@ -26,7 +26,10 @@ class ToolbarPrefs(context: Context) {
      * open only (and again during drags); a bar customised before the flag existed counts as seen.
      */
     var menuTipShown: Boolean
-        get() = prefs.getBoolean("menu_tip_shown", toolbarCustomized)
+        get() = FeaturesMenuLayout.tipSeen(
+            if (prefs.contains("menu_tip_shown")) prefs.getBoolean("menu_tip_shown", false) else null,
+            toolbarCustomized,
+        )
         set(v) = prefs.edit().putBoolean("menu_tip_shown", v).apply()
 
     var oneHanded: OneHandedSide
