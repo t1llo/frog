@@ -140,6 +140,7 @@ object EmojiData {
             readAsset(context, "kw_$lang.txt")?.let(builder::addKeywords)
         }
         readAsset(context, "aliases.txt")?.let(builder::addAliases)
+        readAsset(context, "related.txt")?.let(builder::addRelated)
         return builder.build()
     }
 }

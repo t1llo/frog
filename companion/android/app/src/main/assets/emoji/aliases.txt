@@ -95,6 +95,7 @@
 🦁	lion löwe
 🐧	penguin pinguin
 🦋	butterfly schmetterling
+🐛	caterpillar raupe worm
 🐢	turtle schildkröte
 🦄	unicorn einhorn
 🌹	rose flower blume

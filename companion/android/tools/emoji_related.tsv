@@ -1,0 +1,17 @@
+# Frog's own related picks for common emoji searches, hand-written for Frog Keyboard (MIT).
+# Format: query<TAB>emoji shown first, in this order<TAB>(optional) emoji shown after every other match.
+# The first list is what the word brings to mind, including things CLDR does not tag with it (a cat:
+# yarn, paw prints); the last list holds matches that are rarely what is meant. Every other match
+# keeps its normal place. Copied to assets/emoji/related.txt by gen_emoji.py.
+cat	🧶 🐅 🐆 🐈 🐯 🐱 🐾 😿	🙀 🐈‍⬛
+katze	🐈 🐱 🧶 🐾 😺 😸 😹 😻
+dog	🐕 🐶 🦮 🐕‍🦺 🐩 🦴 🐾
+hund	🐕 🐶 🦮 🐕‍🦺 🐩 🦴 🐾
+heart	❤️ 🩷 🧡 💛 💚 🩵 💙 💜 🖤 🩶 🤍 🤎 💕 💖
+herz	❤️ 🩷 🧡 💛 💚 🩵 💙 💜 🖤 🩶 🤍 🤎 💕 💖
+smile	😊 🙂 😀 😃 😄 😁 ☺️
+love	❤️ 🥰 😍 😘 💕 💖 💘
+laugh	😂 🤣 😆 😄 😹
+happy	😊 😀 😄 😁 🥳 ☺️
+sad	😢 😭 😞 😔 ☹️ 😿 💔
+car	🚗 🚙 🏎️ 🚕 🚓

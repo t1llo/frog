@@ -12,12 +12,14 @@ Sources (all fetched over HTTPS, pinned to exact versions so the output is repro
 - Unicode CLDR 49 annotations and derived annotations (Unicode License v3) for en, de, fr, es, it,
   pt, nl: the spoken name and search keywords of every emoji in each language.
 - tools/emoji_aliases.tsv: Frog's own hand-written colloquial aliases (lol, herz, ...).
+- tools/emoji_related.tsv: Frog's own hand-written related picks for common searches (cat: yarn, ...).
 
 Outputs:
 - emoji.txt   One line per grid cell, grouped under "@<category>" lines. A line is the cell's emoji,
               optionally followed by its variants (space separated, the base first).
 - kw_<lang>.txt  emoji<TAB>name<TAB>keyword|keyword|... for every emoji without a skin tone.
 - aliases.txt  emoji<TAB>words, from tools/emoji_aliases.tsv.
+- related.txt  query<TAB>emoji first<TAB>emoji last, from tools/emoji_related.tsv.
 - NOTICE.txt  Licences and attribution for the bundled data.
 
 The keyboard filters out, at runtime, every emoji the phone's font cannot draw (Paint.hasGlyph),
@@ -295,6 +297,23 @@ def main():
             e = canonical.get(key(e), e)
             f.write(f"{e}\t{words.strip()}\n")
 
+    # 4b. Frog's own related picks.
+    with open(os.path.join(HERE, "emoji_related.tsv"), encoding="utf-8") as src, \
+            open(os.path.join(OUT, "related.txt"), "w", encoding="utf-8", newline="\n") as f:
+        for line in src:
+            if line.startswith("#") or not line.strip():
+                continue
+            query, *lists = line.rstrip("\n").split("\t")
+            out = []
+            for emojis in lists:
+                fq = []
+                for e in emojis.split():
+                    if key(e) not in canonical:
+                        sys.exit(f"emoji_related.tsv: {e!r} is not an emoji in emoji-test {EMOJI_VERSION}")
+                    fq.append(canonical[key(e)])
+                out.append(" ".join(fq))
+            f.write("\t".join([query.strip()] + out) + "\n")
+
     # 5. Licences.
     with open(os.path.join(OUT, "NOTICE.txt"), "w", encoding="utf-8", newline="\n") as f:
         f.write(
@@ -310,7 +329,7 @@ def main():
             "- AndroidX emoji2-emojipicker category lists (emoji order and variant grouping),\n"
             f"  commit {EMOJI2_COMMIT}, Copyright The Android Open Source Project,\n"
             "  licensed under the Apache License, Version 2.0, reproduced below.\n\n"
-            "- aliases.txt is Frog's own work (MIT, like the rest of Frog).\n\n"
+            "- aliases.txt and related.txt are Frog's own work (MIT, like the rest of Frog).\n\n"
             "No emoji images or fonts are bundled: emoji are drawn by the phone's own emoji font.\n\n"
             "----------------------------------------------------------------------------------------\n\n"
         )
