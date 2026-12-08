@@ -48,6 +48,24 @@ class PreviewTimingTest {
         816L to "ehl", 857L to "ehl", 1303L to "how", 1652L to "aer", 1983L to "ouy", 2312L to "eht",
     )
 
+    /**
+     * Every frame of Gboard's recording from 0.70 to 2.40 s (ms, keys with a bubble), read per frame by
+     * sampling each key's bubble area (rec_typing__gboard__light). The recorder only writes a frame
+     * when the screen changes, so a set holds until the next frame.
+     */
+    private val gboardFrames = listOf(
+        750L to "h", 784L to "ehl", 816L to "ehl", 835L to "ehl", 857L to "ehl", 885L to "el",
+        903L to "lo", 930L to "o", 958L to "o", 982L to "", 1001L to "",
+        1255L to "ho", 1272L to "how", 1303L to "how", 1328L to "how", 1344L to "w", 1380L to "",
+        1580L to "ar", 1610L to "ar", 1634L to "aer", 1652L to "aer", 1682L to "aer", 1700L to "",
+        1884L to "oy", 1911L to "oy", 1949L to "ouy", 1983L to "ouy", 2004L to "ouy", 2036L to "",
+        2066L to "", 2085L to "", 2251L to "t", 2282L to "t", 2299L to "eht", 2312L to "eht",
+        2350L to "eht", 2368L to "", 2397L to "",
+    )
+
+    /** Gboard's bubbles at [at] ms: the set of its last frame at or before then. */
+    private fun gboardAt(at: Long): String = gboardFrames.lastOrNull { it.first <= at }?.second ?: ""
+
     /** Replays [taps] (one finger per tap) and returns, per ms, which keys have a visible bubble. */
     private fun replay(pool: PreviewTiming.Pool, from: Long, to: Long, each: (now: Long, keys: String) -> Unit) {
         val keyAt = IntArray(pool.capacity)
@@ -83,6 +101,35 @@ class PreviewTimingTest {
         }
         for ((at, keys) in stacked) {
             assertEquals("bubbles at $at ms", keys, visible.getValue(at))
+        }
+    }
+
+    @Test fun everyRecordedFrameMatchesGboardsBubblesWithinAFrame() {
+        val pool = PreviewTiming.Pool(4)
+        val visible = HashMap<Long, String>()
+        replay(pool, 700L, 2_500L) { now, keys -> visible[now] = keys }
+        // At each of Gboard's frames, every key's bubble is on in Frog exactly when Gboard's is on a frame
+        // (33 ms) earlier, then or a frame later. Key-ups are not visible in the video, so a bubble may
+        // go a few ms before or after a neighbour's appears; the frame tolerance is per key for that.
+        // replay() also checks that every visible bubble is opaque.
+        val keys = taps.map { it.key.toChar() }.toSet()
+        for ((at, _) in gboardFrames) {
+            val frog = visible.getValue(at)
+            val near = listOf(gboardAt(at - frame), gboardAt(at), gboardAt(at + frame))
+            for (ch in keys) {
+                val shown = ch in frog
+                assertTrue(
+                    "at $at ms Frog ${if (shown) "shows" else "lacks"} '$ch' ('$frog'), Gboard ${near.joinToString("/") { "'$it'" }}",
+                    near.any { (ch in it) == shown },
+                )
+            }
+        }
+        // And Frog stacks like Gboard, within a frame: wherever Gboard shows two or three bubbles at once,
+        // so does Frog then, a frame earlier or a frame later.
+        for ((at, gboard) in gboardFrames) {
+            if (gboard.length < 2) continue
+            val frog = listOf(visible.getValue(at - frame), visible.getValue(at), visible.getValue(at + frame))
+            assertTrue("at $at ms Frog shows ${frog.joinToString("/") { "'$it'" }}, Gboard '$gboard'", frog.any { it.length >= 2 })
         }
     }
 
