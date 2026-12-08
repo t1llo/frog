@@ -9,19 +9,22 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * The glide trail Gboard draws under the finger: a ribbon in the theme's accent colour, [HEAD_WIDTH_DP]
- * wide and nearly opaque at the fingertip, every point of it narrowing and fading as it ages down to a
- * thin, faint line that stays until [LIFETIME_MS] after the finger passed ([TrailPoints.widthAt],
+ * The glide trail Gboard draws under the finger: a translucent ribbon in the accent container tone
+ * (the enter key's colour, system_accent1_200 #B0C6FF on the baseline palette, in light and dark
+ * alike, so the key labels show through it), [HEAD_WIDTH_DP] wide and nearly opaque at the
+ * fingertip. Every point of it narrows and fades as it ages, down to a ribbon still 16 px wide
+ * (never a hairline) that stays until [LIFETIME_MS] after the finger passed ([TrailPoints.widthAt],
  * [TrailPoints.alphaAt]), so a word's whole path stays on screen while it is drawn, long words too.
  * Once the finger lifts the ribbon stops ageing and, as it was at the lift, narrows and fades away
  * together, gently, over [TrailPoints.LIFT_FADE_MS] ([TrailPoints.liftWidth], [TrailPoints.liftAlpha]).
  *
- * Measured on Gboard's recording (rec_glide, 1080 px wide, h-e-l-l-o and w-o-r-l-d): 39 px wide and
- * 97% of the accent at the head, 31 px and 80% at 200 ms, 24 px and 65% at 350 ms, 17 px and 50% at
- * 480 ms, 9 px and 29% at 665 ms. After the lift its ink (pixels differing from the keys) fell to 48%
- * at 200 ms, 17% at 400 ms and 4% at 650 ms, gone by 850 ms, the ribbon keeping its shape while it
- * thinned and lost colour. Where the path crosses itself the newer part covers the older one, it does
- * not darken.
+ * Measured on Gboard's recording (rec_glide, 1080 px wide, h-e-l-l-o and w-o-r-l-d, the same points
+ * of the path followed frame by frame): 36 px wide and 97% of the colour at the head, 34 px at 100 ms,
+ * 30 px and 80% at 200 ms, 26 px at 300 ms, 23 px and 60% at 400 ms, 19 px and 50% at 500 ms, 16 px
+ * at 600 ms; the colour over the keys (185,203,250) in light, #98ADDB in dark. After the lift its ink
+ * (pixels differing from the keys) fell to 48% at 200 ms, 17% at 400 ms and 4% at 650 ms, gone by
+ * 850 ms, the ribbon keeping its shape while it thinned and lost colour. Where the path crosses itself
+ * the newer part covers the older one, it does not darken.
  *
  * Drawn by [KeyOverlay] as one round-capped stroke per smoothed segment into a layer the size of the
  * trail, each replacing what is under it (SRC), so joints and crossings never double up; nothing is
@@ -94,7 +97,7 @@ class GlideTrail(private val theme: KeyboardTheme) {
         }
         val pad = headWidth
         val saved = canvas.saveLayer(left - pad, top - pad, right + pad, bottom + pad, null)
-        paint.color = theme.accent
+        paint.color = theme.enterKey
         if (n == 1) {
             setStyleFor(agedAt - timeAt(0), agedAt - timeAt(0))
             canvas.drawPoint(xAt(0), yAt(0), paint)
@@ -124,9 +127,9 @@ class GlideTrail(private val theme: KeyboardTheme) {
     companion object {
         /** Points held: a fast 1.3 s stroke at one point per 3 dp. */
         const val CAPACITY = 768
-        /** Width at the fingertip in key-area dp (39 px on a 1080 px wide phone, as Gboard's). */
+        /** Width at the fingertip in key-area dp: 39 px on a 1080 px wide phone, drawn, it measures as Gboard's head on the recordings (36 px across at half its colour). */
         const val HEAD_WIDTH_DP = 13f
-        /** Opacity of the accent at the fingertip. */
+        /** Opacity of the colour at the fingertip. */
         const val HEAD_ALPHA = 0.97f
         /** How long after the finger passed a point of the trail is gone (its thin tail lasts that long). */
         const val LIFETIME_MS = 1300L
