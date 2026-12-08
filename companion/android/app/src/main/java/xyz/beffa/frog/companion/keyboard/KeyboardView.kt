@@ -24,6 +24,9 @@ enum class ShiftState { OFF, ON, LOCKED }
 /** What the Enter key shows; the service picks it from the editor's action. */
 enum class EnterLook { NEWLINE, SEARCH, SEND, NEXT, PREVIOUS, DONE, GO }
 
+/** An Enter key filled as an action key (emoji search's search key): its [fill] and its glyph's [ink]. */
+data class ActionKeyColors(val fill: Int, val ink: Int)
+
 /** Sound & haptic category per key, matching Gboard's differentiated feedback. */
 enum class KeyFeedback { STANDARD, DELETE, SPACE, ENTER }
 
@@ -81,6 +84,12 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         }
 
     var enterLook: EnterLook = EnterLook.NEWLINE
+        set(value) {
+            if (field != value) { field = value; invalidate() }
+        }
+
+    /** Enter's colours while it is an action key (emoji search); null for the theme's. */
+    var actionEnter: ActionKeyColors? = null
         set(value) {
             if (field != value) { field = value; invalidate() }
         }
@@ -341,7 +350,9 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         val special = isSpecial(slot)
         val radius = if (isPill(slot)) face.height() / 2f else theme.radius
         val press = pressAmount(slot, now)
+        val action = if (key.type == KeyType.ENTER) actionEnter else null
         val restColor = when {
+            action != null -> action.fill
             key.type == KeyType.ENTER -> theme.enterKey
             special -> theme.specialKey
             else -> theme.key
@@ -356,7 +367,11 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             if (keyPaint.alpha > 0) canvas.drawRoundRect(face, radius, radius, keyPaint)
             keyPaint.alpha = 255
         } else {
-            val pressColor = if (special || key.type == KeyType.ENTER) theme.pressedSpecialKey else theme.pressedKey
+            val pressColor = when {
+                action != null -> ColorUtils.blendARGB(action.fill, action.ink, 0.16f)
+                special || key.type == KeyType.ENTER -> theme.pressedSpecialKey
+                else -> theme.pressedKey
+            }
             keyPaint.color = if (press > 0f) ColorUtils.blendARGB(restColor, pressColor, press) else restColor
             canvas.drawRoundRect(face, radius, radius, keyPaint)
         }
@@ -405,7 +420,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                     canvas.save()
                     canvas.scale(-1f, 1f, cx, cy)
                 }
-                KeyGlyphs.draw(canvas, glyph, cx, cy, unit, theme.onEnterKey, iconPaint)
+                KeyGlyphs.draw(canvas, glyph, cx, cy, unit, action?.ink ?: theme.onEnterKey, iconPaint)
                 if (mirror) canvas.restore()
             }
             KeyType.SPACE -> when {

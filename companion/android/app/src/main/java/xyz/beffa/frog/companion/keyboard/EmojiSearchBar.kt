@@ -7,6 +7,7 @@ import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.os.Build
 import android.text.TextPaint
 import android.text.TextUtils
 import android.view.HapticFeedbackConstants
@@ -17,6 +18,7 @@ import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import kotlin.math.abs
 import kotlin.math.max
@@ -31,6 +33,8 @@ import kotlin.math.round
  *   the query, a blinking caret and the clear button.
  *
  * Positions come from [EmojiSearchLayout]; a tap on the scrim ends the search ([KeyboardFrame.Scrim]).
+ * With less room above the keyboard (landscape, a floating keyboard high up) it drops the header,
+ * the back arrow taking the magnifier's place, and then a row of results ([EmojiSearchLayout.Fit]).
  */
 @SuppressLint("ViewConstructor")
 class EmojiSearchBar(
@@ -47,6 +51,8 @@ class EmojiSearchBar(
 
     private var query: String = ""
     private var results: Array<String> = emptyArray()
+    /** How much of the search the room above the keyboard holds; set while measuring. */
+    private var fit = EmojiSearchLayout.Fit.FULL
 
     /** The best match, which the search key inserts; null when nothing shows. */
     val topResult: String? get() = results.firstOrNull()
@@ -99,8 +105,27 @@ class EmojiSearchBar(
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val h = round(dp(EmojiSearchLayout.HEIGHT_DP)).toInt()
+        val room = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) {
+            Int.MAX_VALUE
+        } else {
+            MeasureSpec.getSize(heightMeasureSpec)
+        }
+        applyFit(EmojiSearchLayout.fit(room, density))
+        val h = round(dp(EmojiSearchLayout.heightDp(fit))).toInt()
         super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
+    }
+
+    /** Moves the results strip for [next] (called while measuring, before the children are measured). */
+    private fun applyFit(next: EmojiSearchLayout.Fit) {
+        if (next == fit) return
+        fit = next
+        (scroller.layoutParams as LayoutParams).apply {
+            height = round(dp(EmojiSearchLayout.resultsDp(next.rows))).toInt()
+            topMargin = round(EmojiSearchLayout.cardTop(density, next)).toInt()
+        }
+        resultsView.forceLayout()
+        scroller.forceLayout()
+        chrome.invalidate()
     }
 
     override fun onScrimTap() = listener.onCloseEmojiSearch()
@@ -151,7 +176,7 @@ class EmojiSearchBar(
         private val slop = ViewConfiguration.get(context).scaledTouchSlop
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val w = round(EmojiSearchLayout.contentWidth(results.size, density)).toInt()
+            val w = round(EmojiSearchLayout.contentWidth(results.size, density, fit.rows)).toInt()
             setMeasuredDimension(max(w, (parent as? View)?.width ?: 0), MeasureSpec.getSize(heightMeasureSpec))
         }
 
@@ -161,9 +186,10 @@ class EmojiSearchBar(
                 return
             }
             val dy = baseline(emojiPaint, 0f)
+            val rows = fit.rows
             for (i in results.indices) {
-                val cx = EmojiSearchLayout.resultCenterX(i, density)
-                val cy = EmojiSearchLayout.resultCenterY(i, density)
+                val cx = EmojiSearchLayout.resultCenterX(i, density, rows)
+                val cy = EmojiSearchLayout.resultCenterY(i, density, rows)
                 if (i == pressed) {
                     canvas.drawRoundRect(
                         cx - pitch / 2f, cy - rowH / 2f, cx + pitch / 2f, cy + rowH / 2f,
@@ -174,7 +200,7 @@ class EmojiSearchBar(
             }
         }
 
-        private fun indexAt(x: Float, y: Float) = EmojiSearchLayout.resultAt(x, y, results.size, density)
+        private fun indexAt(x: Float, y: Float) = EmojiSearchLayout.resultAt(x, y, results.size, density, fit.rows)
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -223,7 +249,6 @@ class EmojiSearchBar(
         private val backCx = dp(EmojiSearchLayout.BACK_CX_DP)
         private val backCy = dp(EmojiSearchLayout.HEADER_DP) / 2f
         private val backR = dp(EmojiSearchLayout.BACK_RADIUS_DP)
-        private val fieldCy = EmojiSearchLayout.fieldCenterY(density)
         private val textX = cardLeft + dp(EmojiSearchLayout.QUERY_X_DP)
         private val clearR = dp(EmojiSearchLayout.CLEAR_RADIUS_DP)
         private var pressed = NONE
@@ -241,6 +266,9 @@ class EmojiSearchBar(
         }
 
         private fun clearCx() = width - cardLeft - dp(EmojiSearchLayout.CLEAR_CX_FROM_RIGHT_DP)
+        private fun fieldCy() = EmojiSearchLayout.fieldCenterY(density, fit)
+        /** The field's first glyph: the magnifier, or the back arrow when the header has no room. */
+        private fun fieldGlyphCx() = cardLeft + dp(EmojiSearchLayout.MAGNIFIER_CX_DP)
 
         fun showCaret() {
             caretOn = true
@@ -263,30 +291,42 @@ class EmojiSearchBar(
 
         override fun onDraw(canvas: Canvas) {
             val w = width.toFloat()
-            // Header: ← and the title.
-            paint.color = if (pressed == BACK) theme.pressedKey else theme.key
-            canvas.drawCircle(backCx, backCy, backR, paint)
-            EmojiGlyphs.drawBack(canvas, backCx, backCy, glyphUnit, theme.ink, iconPaint)
-            canvas.drawText(
-                "Search emoji",
-                dp(EmojiSearchLayout.TITLE_X_DP),
-                dp(EmojiSearchLayout.TITLE_BASELINE_DP),
-                titlePaint,
-            )
+            val fieldCy = fieldCy()
+            if (fit.header) {
+                // Header: ← and the title.
+                paint.color = if (pressed == BACK) theme.pressedKey else theme.key
+                canvas.drawCircle(backCx, backCy, backR, paint)
+                EmojiGlyphs.drawBack(canvas, backCx, backCy, glyphUnit, theme.ink, iconPaint)
+                canvas.drawText(
+                    "Search emoji",
+                    dp(EmojiSearchLayout.TITLE_X_DP),
+                    dp(EmojiSearchLayout.TITLE_BASELINE_DP),
+                    titlePaint,
+                )
+            }
 
             // The card, with the divider between the results and the field.
             val r = dp(EmojiSearchLayout.CARD_RADIUS_DP)
-            card.set(cardLeft, cardTop, EmojiSearchLayout.cardRight(w, density), EmojiSearchLayout.cardBottom(density))
+            card.set(
+                cardLeft, EmojiSearchLayout.cardTop(density, fit),
+                EmojiSearchLayout.cardRight(w, density), EmojiSearchLayout.cardBottom(density, fit),
+            )
             paint.color = theme.key
             canvas.drawRoundRect(card, r, r, paint)
             paint.color = theme.separator
-            val divider = EmojiSearchLayout.dividerTop(density)
+            val divider = EmojiSearchLayout.dividerTop(density, fit)
             canvas.drawRect(card.left, divider, card.right, divider + dp(EmojiSearchLayout.DIVIDER_DP), paint)
 
-            // The field: magnifier, query, caret, clear.
-            EmojiGlyphs.drawMagnifier(
-                canvas, cardLeft + dp(EmojiSearchLayout.MAGNIFIER_CX_DP), fieldCy - glyphUnit, glyphUnit, theme.ink, iconPaint,
-            )
+            // The field: magnifier (or ← without the header), query, caret, clear.
+            if (fit.header) {
+                EmojiGlyphs.drawMagnifier(canvas, fieldGlyphCx(), fieldCy - glyphUnit, glyphUnit, theme.ink, iconPaint)
+            } else {
+                if (pressed == BACK) {
+                    paint.color = pressedTone
+                    canvas.drawCircle(fieldGlyphCx(), fieldCy, dp(18f), paint)
+                }
+                EmojiGlyphs.drawBack(canvas, fieldGlyphCx(), fieldCy, glyphUnit, theme.ink, iconPaint)
+            }
             val clearCx = clearCx()
             val room = (clearCx - clearR - dp(8f) - textX).coerceAtLeast(0f)
             if (shownQuery != query || shownWidth != room) {
@@ -311,11 +351,14 @@ class EmojiSearchBar(
             }
         }
 
-        private fun targetAt(x: Float, y: Float): Int = when {
-            y < dp(EmojiSearchLayout.HEADER_DP) && x < backCx + backR + dp(8f) -> BACK
-            query.isNotEmpty() && y > EmojiSearchLayout.dividerTop(density) && y < EmojiSearchLayout.cardBottom(density) &&
-                x > clearCx() - dp(24f) -> CLEAR
-            else -> NONE
+        private fun targetAt(x: Float, y: Float): Int {
+            val inField = y > EmojiSearchLayout.dividerTop(density, fit) && y < EmojiSearchLayout.cardBottom(density, fit)
+            return when {
+                fit.header && y < dp(EmojiSearchLayout.HEADER_DP) && x < backCx + backR + dp(8f) -> BACK
+                !fit.header && inField && x < fieldGlyphCx() + dp(24f) -> BACK
+                query.isNotEmpty() && inField && x > clearCx() - dp(24f) -> CLEAR
+                else -> NONE
+            }
         }
 
         @SuppressLint("ClickableViewAccessibility")
@@ -340,10 +383,27 @@ class EmojiSearchBar(
         }
     }
 
-    private companion object {
-        const val BLINK_MS = 500L
-        const val NONE = 0
-        const val BACK = 1
-        const val CLEAR = 2
+    companion object {
+        private const val BLINK_MS = 500L
+        private const val NONE = 0
+        private const val BACK = 1
+        private const val CLEAR = 2
+
+        /**
+         * Gboard's search key while searching emoji: the accent's tone 80 filled with its tone 10
+         * glyph in both themes (#B0C6FF / #001945 on the baseline palette). Dynamic Color and System
+         * Auto take them from the wallpaper; the other themes fill it with their own accent.
+         */
+        fun searchKeyColors(context: Context, theme: KeyboardTheme): ActionKeyColors {
+            val system = theme.style == KeyboardThemeStyle.DYNAMIC || theme.style == KeyboardThemeStyle.SYSTEM
+            return if (system && Build.VERSION.SDK_INT >= 31) {
+                ActionKeyColors(
+                    ContextCompat.getColor(context, android.R.color.system_accent1_200),
+                    ContextCompat.getColor(context, android.R.color.system_accent1_900),
+                )
+            } else {
+                ActionKeyColors(theme.accent, theme.onAccent)
+            }
+        }
     }
 }

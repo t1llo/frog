@@ -165,9 +165,11 @@ class KeyboardFrame(
             MeasureSpec.makeMeasureSpec(cardW, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(panel.measuredHeight + headroom, MeasureSpec.EXACTLY),
         )
+        // The search fits the room above the keyboard (see [EmojiSearchLayout.fit]); a floating card's
+        // room is known once it is placed, so onLayout measures it again if it has less.
         searchView?.takeIf { it.visibility != View.GONE }?.measure(
             MeasureSpec.makeMeasureSpec(cardW, MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(h, MeasureSpec.AT_MOST),
+            MeasureSpec.makeMeasureSpec((h - panel.measuredHeight).coerceAtLeast(0), MeasureSpec.AT_MOST),
         )
         for (p in popups) {
             if (p.visibility == View.GONE) continue
@@ -193,16 +195,32 @@ class KeyboardFrame(
                 panel.layout(0, h - cardH, cardW, h)
             }
             overlay.layout(panel.left, panel.top - headroom, panel.right, panel.bottom)
-            searchView?.takeIf { it.visibility != View.GONE }?.let { s ->
-                val sTop = (panel.top - s.measuredHeight).coerceAtLeast(0)
-                s.layout(panel.left, sTop, panel.right, sTop + s.measuredHeight)
-            }
+            searchView?.takeIf { it.visibility != View.GONE }?.let { s -> layoutSearch(s, if (f != null) usableBottom() else h) }
             for (p in popups) if (p.visibility != View.GONE) p.layout(0, 0, w, h)
             // The tip above the card is drawn by this view at the card's position.
             if (above != null) invalidate()
         }
         // The long-press scrim dims the keyboard only, never the app behind the headroom band.
         (overlay as? KeyOverlay)?.scrimTop = (panel.top - overlay.top).toFloat()
+    }
+
+    /**
+     * The search on the keyboard's top edge, never over the keyboard: it is measured again for the
+     * room above it, and a floating card high on the screen with more room below has it there.
+     */
+    private fun layoutSearch(s: View, bottom: Int) {
+        val above = panel.top
+        val below = if (floating != null) bottom - panel.bottom else 0
+        val under = s.measuredHeight > above && below > above
+        val room = (if (under) below else above).coerceAtLeast(0)
+        if (s.measuredHeight > room) {
+            s.measure(
+                MeasureSpec.makeMeasureSpec(panel.width, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(room, MeasureSpec.AT_MOST),
+            )
+        }
+        val top = if (under) panel.bottom else (panel.top - s.measuredHeight).coerceAtLeast(0)
+        s.layout(panel.left, top, panel.right, top + s.measuredHeight)
     }
 
     private fun usableBottom(): Int = (height - bottomInset).coerceAtLeast(0)
