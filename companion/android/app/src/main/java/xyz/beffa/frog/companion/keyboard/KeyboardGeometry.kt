@@ -130,8 +130,10 @@ object KeyboardGeometry {
             val hitTop = if (r == 0) 0f else (bands[r - 1].second + faceTop) / 2f
             val hitBottom = if (r == layout.rows.lastIndex) height.toFloat() else (faceBottom + bands[r + 1].first) / 2f
             val inset = sidePad + layout.indent[r] * unit
-            // Docked, every key's cell is a whole number of pixels (cellEdges); one-handed, cells fall where they fall.
-            val edges = if (oneHanded) null else cellEdges(row, inset, widthPx - inset)
+            // Docked, every key's cell is a whole number of pixels (cellEdges). One-handed and on the floating
+            // card ([KeyboardMetrics.keyArea]) cells fall where they fall: Gboard's floating keys sit on the
+            // floored fractional edges (FloatingGeometryTest), not on whole-pixel cells.
+            val edges = if (oneHanded || m.keyArea != null) null else cellEdges(row, inset, widthPx - inset)
             var x = inset
             row.mapIndexed { i, key ->
                 val left = edges?.get(i) ?: x
@@ -670,7 +672,7 @@ class KeyboardMetrics(
     heightDp: Float,
     heightFactor: Float = 1f,
     /** The floating card's own key area ([FloatingGeometry.metrics]); null for the docked keyboard's. */
-    keyArea: KeyAreaSpec? = null,
+    val keyArea: KeyAreaSpec? = null,
     /** Whether the screen is landscape; the floating card passes its real screen's, its [heightDp] being scaled. */
     val landscape: Boolean = widthDp > heightDp,
 ) {
