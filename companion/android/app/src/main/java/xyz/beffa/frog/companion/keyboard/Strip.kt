@@ -157,6 +157,9 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     /** Mac page header title: the paired Mac's name, or "Mac" ([MacPageModel.title]). */
     var macTitle = "Mac"
         set(value) { if (field != value) { field = value; invalidate() } }
+    /** The keyboard floats: a pinned Floating tool shows its crossed-out glyph, as the menu's tile does. */
+    var floatingOn = false
+        set(value) { if (field != value) { field = value; invalidate() } }
 
     val panelOpen: Boolean get() = activePanel != ActivePanel.NONE
 
@@ -678,7 +681,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
                 paint.color = theme.pressedKey
                 canvas.drawCircle(x, cy, toolR, paint)
             }
-            ToolbarIcons.draw(canvas, ToolbarIcons.forTool(tools[i]), x, cy, iconBox, theme.ink, iconPaint)
+            ToolbarIcons.draw(canvas, ToolbarIcons.forTool(tools[i], floatingOn), x, cy, iconBox, theme.ink, iconPaint)
         }
     }
 
