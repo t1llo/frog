@@ -205,4 +205,18 @@ class FloatingStateTest {
         small.addTouchable(40, 0, 50, 10)
         assertEquals(2, small.count)
     }
+
+    @Test fun floatingLeavesTheAppsNavigationBarShowing() {
+        val bg = 0xFFEEEDF4.toInt()
+        // Docked, the bar continues the keyboard: its colour, icons for its theme.
+        assertEquals(NavBarLook(bg, lightIcons = true), NavBarLook.of(floating = false, keyboardBackground = bg, keyboardDark = false, systemDark = true))
+        assertEquals(NavBarLook(bg, lightIcons = false), NavBarLook.of(floating = false, keyboardBackground = bg, keyboardDark = true, systemDark = false))
+        // Floating, no keyboard band runs under the card: transparent, icons for the system theme.
+        val light = NavBarLook.of(floating = true, keyboardBackground = bg, keyboardDark = true, systemDark = false)
+        assertEquals(0, light.color)
+        assertTrue(light.lightIcons)
+        val dark = NavBarLook.of(floating = true, keyboardBackground = bg, keyboardDark = false, systemDark = true)
+        assertEquals(0, dark.color)
+        assertFalse(dark.lightIcons)
+    }
 }

@@ -360,12 +360,14 @@ class FrogKeyboardService :
 
     private fun applySystemBarsAppearance() {
         val w = window?.window ?: return
+        // Floating, the window spans the screen: its bar must not paint a keyboard band over the app.
+        val bars = NavBarLook.of(keyboardFrame?.isFloating == true, theme.background, theme.dark, systemDark())
         @Suppress("DEPRECATION")
-        w.navigationBarColor = theme.background
+        w.navigationBarColor = bars.color
         if (Build.VERSION.SDK_INT >= 29) {
             w.isNavigationBarContrastEnforced = false
         }
-        WindowInsetsControllerCompat(w, w.decorView).isAppearanceLightNavigationBars = !theme.dark
+        WindowInsetsControllerCompat(w, w.decorView).isAppearanceLightNavigationBars = bars.lightIcons
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -1456,6 +1458,9 @@ class FrogKeyboardService :
     }
 
     private fun landscape() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    private fun systemDark() =
+        (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
     private fun saveFloating() = floatingPrefs.save(floating, landscape())
 

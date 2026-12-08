@@ -175,3 +175,18 @@ class FloatingInsets(private val maxBoxes: Int = 4) {
     fun right(i: Int) = boxes[i * 4 + 2]
     fun bottom(i: Int) = boxes[i * 4 + 3]
 }
+
+/**
+ * How the IME window paints the navigation bar. Docked, the bar continues the keyboard (its
+ * background, icons for its theme). Floating, the window spans the screen and its bar sits over
+ * the app, so it is transparent, as Gboard leaves the app's own bar showing; the icons then follow
+ * the system's dark mode, which the app below most likely follows too.
+ */
+data class NavBarLook(val color: Int, val lightIcons: Boolean) {
+    companion object {
+        const val TRANSPARENT = 0
+
+        fun of(floating: Boolean, keyboardBackground: Int, keyboardDark: Boolean, systemDark: Boolean): NavBarLook =
+            if (floating) NavBarLook(TRANSPARENT, !systemDark) else NavBarLook(keyboardBackground, !keyboardDark)
+    }
+}
