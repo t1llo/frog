@@ -62,12 +62,16 @@ GEOMETRY_KT = os.path.normpath(os.path.join(
     HERE, '..', '..', 'app', 'src', 'main', 'java', 'xyz', 'beffa', 'frog', 'companion', 'keyboard', 'KeyboardGeometry.kt'))
 
 
-def kt_const(name):
-    """A Float constant of KeyboardGeometry.kt ('const val NAME = 23f'); 0 once the app dropped it
-    (PAD_DASH_DY: the pad dash is a vector glyph now)."""
+def kt_const(name, default=None):
+    """A Float constant of KeyboardGeometry.kt ('const val NAME = 23f'). A missing one is an error
+    unless the caller names its [default] (a constant the app dropped on purpose)."""
     import re
     m = re.search(r'const val ' + name + r' = (-?[0-9.]+)f', open(GEOMETRY_KT).read())
-    return float(m.group(1)) if m else 0.0
+    if m:
+        return float(m.group(1))
+    if default is None:
+        raise KeyError(f'const val {name} not found in {GEOMETRY_KT}')
+    return default
 
 
 # Cap heights (reference px at 1080 px) Frog draws each label kind at (computeTextMetrics), and the
@@ -76,8 +80,9 @@ LETTER_CAP = 50.0
 MOD_CAP = 33.0
 PAD_CAP = 65.0
 NOW = {k: kt_const(k) for k in ('HINT_CAP', 'BOTTOM_SYMBOL_SCALE', 'BOTTOM_AT_SCALE', 'CAP_DY', 'CENT_DY',
-                                'PAD_CAPTION_CAP', 'PAD_CAPTION_SPACING', 'PAD_CAPTION_DY', 'PAD_PLUS_HEIGHT',
-                                'PAD_DASH_DY')}
+                                'PAD_CAPTION_CAP', 'PAD_CAPTION_SPACING', 'PAD_CAPTION_DY', 'PAD_PLUS_HEIGHT')}
+# The pad dash is a vector glyph now; the app dropped its offset.
+NOW['PAD_DASH_DY'] = kt_const('PAD_DASH_DY', default=0.0)
 CAPTURED = dict(HINT_CAP=23.0, BOTTOM_SYMBOL_SCALE=0.8, BOTTOM_AT_SCALE=0.8, CAP_DY=0.0, CENT_DY=-1.5,
                 PAD_CAPTION_CAP=28.0, PAD_CAPTION_SPACING=0.0, PAD_CAPTION_DY=0.0, PAD_PLUS_HEIGHT=24.0,
                 PAD_DASH_DY=0.0)
