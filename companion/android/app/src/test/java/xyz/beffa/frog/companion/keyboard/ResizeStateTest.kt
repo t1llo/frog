@@ -9,13 +9,19 @@ class ResizeStateTest {
     private val density = 3f
     private val rows = 600
 
-    private class FakeStore(override var heightScale: Float = 1f, override var resizeLiftDp: Float = 0f) : ResizeState.Store
+    private class FakeStore(
+        override var heightScale: Float = 1f,
+        override var resizeLiftDp: Float = 0f,
+        override var floatingHeightScale: Float = 1f,
+    ) : ResizeState.Store
 
     private class CountingStore : ResizeState.Store {
         var writes = 0
         override var heightScale: Float = 1f
             set(v) { field = v; writes++ }
         override var resizeLiftDp: Float = 0f
+            set(v) { field = v; writes++ }
+        override var floatingHeightScale: Float = 1f
             set(v) { field = v; writes++ }
     }
 
@@ -165,14 +171,25 @@ class ResizeStateTest {
         assertFalse(same.save(counting))
         assertEquals(0, counting.writes)
 
-        // Floating keeps the height only.
-        val fs = FakeStore(heightScale = 1f, resizeLiftDp = 25f)
-        val f = ResizeState(true, 1f, fs.resizeLiftDp, density, FloatingState.DEFAULT_WIDTH)
+        // Floating keeps the height only, and its own: the docked height stays as it was.
+        val fs = FakeStore(heightScale = 0.9f, resizeLiftDp = 25f, floatingHeightScale = 1f)
+        val f = ResizeState(true, fs.scale(floating = true), fs.resizeLiftDp, density, FloatingState.DEFAULT_WIDTH)
         f.begin(ResizeState.Handle.TOP, rows)
         f.drag(0f, 120f)
         assertTrue(f.save(fs))
-        assertEquals(1.2f, fs.heightScale, 1e-4f)
+        assertEquals(1.2f, fs.floatingHeightScale, 1e-4f)
+        assertEquals(1.2f, fs.scale(floating = true), 1e-4f)
+        assertEquals(0.9f, fs.heightScale, 0f)
+        assertEquals(0.9f, fs.scale(floating = false), 0f)
         assertEquals(25f, fs.resizeLiftDp, 0f)
+
+        // And docked Resize leaves the floating height alone.
+        val d = ResizeState(false, fs.scale(floating = false), fs.resizeLiftDp, density)
+        d.begin(ResizeState.Handle.TOP, rows)
+        d.drag(0f, -60f)
+        assertTrue(d.save(fs))
+        assertEquals(0.81f, fs.heightScale, 1e-4f)
+        assertEquals(1.2f, fs.floatingHeightScale, 1e-4f)
     }
 
     @Test fun theOverlayIsLaidOutAsGboards() {

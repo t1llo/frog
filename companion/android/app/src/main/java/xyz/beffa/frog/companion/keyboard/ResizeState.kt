@@ -25,10 +25,17 @@ class ResizeState(
 ) {
     enum class Handle { NONE, TOP, BOTTOM, LEFT, RIGHT, MOVE }
 
-    /** Where Resize mode keeps what it changes. */
+    /**
+     * Where Resize mode keeps what it changes. The floating card keeps a height of its own, as Gboard
+     * does: resizing one never resizes the other.
+     */
     interface Store {
         var heightScale: Float
+        var floatingHeightScale: Float
         var resizeLiftDp: Float
+
+        /** The height Resize starts from and keeps, docked or [floating]. */
+        fun scale(floating: Boolean): Float = if (floating) floatingHeightScale else heightScale
     }
 
     var scale: Float = KeyboardResize.clamp(scale)
@@ -118,9 +125,14 @@ class ResizeState(
         return was
     }
 
-    /** Keeps the height and lift in [store]; true when they differ from when Resize opened. */
+    /**
+     * Keeps the height (the docked or the floating one) and the lift in [store]; true when they differ
+     * from when Resize opened.
+     */
     fun save(store: Store): Boolean {
-        if (store.heightScale != scale) store.heightScale = scale
+        if (store.scale(floating) != scale) {
+            if (floating) store.floatingHeightScale = scale else store.heightScale = scale
+        }
         if (!floating && store.resizeLiftDp != liftDp) store.resizeLiftDp = liftDp
         return changed
     }

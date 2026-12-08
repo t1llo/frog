@@ -273,11 +273,12 @@ class FrogKeyboardService :
     private fun buildTheme(): KeyboardTheme {
         // One-handed, Gboard shrinks the whole keyboard, bar included: it is laid out for a narrower window.
         val oneHandedWidth = if (oneHandedLayout()) OneHandedGeometry.layoutWidthDp(resources.configuration.screenWidthDp) else null
-        // Floating, Gboard's card has a geometry of its own ([FloatingGeometry]).
+        // Floating, Gboard's card has a geometry (and a Resize height) of its own ([FloatingGeometry]).
+        val floats = floatingPrefs.enabled()
         return KeyboardTheme(
-            this, prefs.themeStyle, prefs.heightPreset, prefs.bottomLift, toolbarPrefs.heightScale, oneHandedWidth,
+            this, prefs.themeStyle, prefs.heightPreset, prefs.bottomLift, toolbarPrefs.scale(floats), oneHandedWidth,
             resizeLiftDp = toolbarPrefs.resizeLiftDp,
-            floating = floatingPrefs.enabled(),
+            floating = floats,
         ).apply {
             vibrateEnabled = prefs.vibrate
         }
@@ -288,7 +289,7 @@ class FrogKeyboardService :
         val style = prefs.themeStyle
         // A "My themes" slot can be reused for new colours, so its colours are part of the key too.
         val mine = if (style.isMine) MyThemeStore(this).get(style)?.encode().orEmpty() else ""
-        return "$night|${style.id}$mine|${prefs.heightPreset.id}|${prefs.bottomLift.id}|${toolbarPrefs.heightScale}|${oneHandedLayout()}" +
+        return "$night|${style.id}$mine|${prefs.heightPreset.id}|${prefs.bottomLift.id}|${toolbarPrefs.scale(floatingPrefs.enabled())}|${oneHandedLayout()}" +
             "|${toolbarPrefs.resizeLiftDp}|${floatingPrefs.enabled()}"
     }
 
@@ -2127,7 +2128,7 @@ class FrogKeyboardService :
         k.cancelAll()
         p.start(
             ResizeState(
-                floating.enabled, toolbarPrefs.heightScale, toolbarPrefs.resizeLiftDp, theme.density,
+                floating.enabled, toolbarPrefs.scale(floating.enabled), toolbarPrefs.resizeLiftDp, theme.density,
                 if (floating.enabled) floating.widthFraction else Float.NaN,
             ),
             frame.width,

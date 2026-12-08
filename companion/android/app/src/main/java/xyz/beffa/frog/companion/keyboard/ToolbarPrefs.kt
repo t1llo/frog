@@ -46,6 +46,11 @@ class ToolbarPrefs(context: Context) : ResizeState.Store {
         get() = KeyboardResize.clamp(prefs.getFloat("height_scale", KeyboardResize.DEFAULT_SCALE))
         set(v) = prefs.edit().putFloat("height_scale", KeyboardResize.clamp(v)).apply()
 
+    /** Resize mode's key-row height factor for the floating card, kept apart from the docked one's. */
+    override var floatingHeightScale: Float
+        get() = KeyboardResize.clamp(prefs.getFloat("floating_height_scale", KeyboardResize.DEFAULT_SCALE))
+        set(v) = prefs.edit().putFloat("floating_height_scale", KeyboardResize.clamp(v)).apply()
+
     /** Resize mode's lift (dp) of the docked keyboard above its navigation band, 0..[ResizeState.MAX_LIFT_DP]. */
     override var resizeLiftDp: Float
         get() = ResizeState.clampLift(prefs.getFloat("resize_lift_dp", 0f))
