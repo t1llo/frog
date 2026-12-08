@@ -309,12 +309,13 @@ class ClipChipState {
 }
 
 /**
- * Gboard's Undo after a bulk delete. Consecutive deletes (taps, held repeats, a swipe across the
- * delete key) make one run; any other input ends it ([end]). Only a bulk delete offers Undo: a swipe
- * across Delete, or a held Delete whose repeats reached or crossed a word's start. Taps never do, however
- * much they took (Gboard's rec_typing: four taps removed "helo", then the next words showed, no Undo).
- * Once the key is up ([released]) and the deleting paused for [SETTLE_MS], the strip offers Undo for
- * [SHOW_MS]; it puts the text back at the cursor. A single character is never worth one.
+ * Gboard's Undo after a swipe delete. Consecutive deletes (taps, held repeats, a swipe across the
+ * delete key) make one run; any other input ends it ([end]). Only a swipe across Delete offers Undo
+ * ([swiped]). Taps never do, however much they took (Gboard's rec_typing: four taps removed "helo", then
+ * the next words showed, no Undo), and neither does holding Delete (rec_delete_hold: a 4 s hold took 71
+ * characters across several words, then predictions, no Undo). Once the key is up ([released]) and the
+ * deleting paused for [SETTLE_MS], the strip offers Undo for [SHOW_MS]; it puts the text back at the
+ * cursor. A single character is never worth one.
  *
  * The run also keeps where its deletes left the cursor ([cursor]), counted from the first delete's
  * cursor by the deletes alone. Once the deleting has settled, a selection anywhere else (a tap in the
@@ -323,7 +324,7 @@ class ClipChipState {
  */
 class DeleteUndo {
     private val removed = StringBuilder()
-    /** A held Delete reached or crossed a word's start, or a swipe took words: Undo is offered. */
+    /** A swipe across Delete took part of the run: Undo is offered. */
     private var bulk = false
     private var lastAt = 0L
     private var running = false
@@ -343,10 +344,13 @@ class DeleteUndo {
     /**
      * A press of Delete took [deleted] from just before the cursor at [now]; [held]: one of its repeats,
      * not the touch-down. [wordGone]: it reached a word's start (the word being typed went entirely, a
-     * word was deleted at once, or a space or the field start precedes what it took). [cursorBefore] is
-     * the cursor before this delete; only the run's first delete uses it, later ones move the run's own
-     * [cursor] back, so a stale reading mid-run cannot shift it.
+     * word was deleted at once, or a space or the field start precedes what it took). Taps and held
+     * repeats only add to the run, so a swipe that follows them gives their text back too; by themselves
+     * they offer no Undo, whatever [held] and [wordGone] say. [cursorBefore] is the cursor before this
+     * delete; only the run's first delete uses it, later ones move the run's own [cursor] back, so a
+     * stale reading mid-run cannot shift it.
      */
+    @Suppress("UNUSED_PARAMETER")
     fun record(deleted: CharSequence, now: Long, held: Boolean = false, wordGone: Boolean = false, cursorBefore: Int = -1) {
         if (deleted.isEmpty()) return
         if (!running) {
@@ -366,7 +370,6 @@ class DeleteUndo {
         lastAt = now
         pressed = true
         if (cursor >= 0) cursor = (cursor - deleted.length).coerceAtLeast(0)
-        if (held && (wordGone || crossesWordStart(deleted))) bulk = true
     }
 
     /** A swipe across the delete key removed [deleted] (one or more words) and ended the press. */
@@ -470,16 +473,6 @@ class DeleteUndo {
         /** A single character is never worth an Undo chip. */
         const val MIN_CHARS = 2
         const val MAX_CHARS = 20_000
-
-        /** True when a word's start was deleted: a removed word character follows a removed non-word one. */
-        fun crossesWordStart(removed: CharSequence): Boolean {
-            var sawBreak = false
-            for (i in removed.indices) {
-                val word = TextRules.isWordChar(removed[i])
-                if (!word) sawBreak = true else if (sawBreak) return true
-            }
-            return false
-        }
 
         /**
          * Whether deleting the last [count] chars of [before] (text before the cursor) reached a word's

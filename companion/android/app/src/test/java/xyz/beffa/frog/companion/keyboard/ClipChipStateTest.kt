@@ -273,64 +273,58 @@ class ClipChipStateTest {
         assertEquals(Strip.ChipKind.MAC, s.chip(up + 2 * settle, password = false)?.kind)
     }
 
-    @Test fun aHeldDeleteThatTookAWholeWordOffersUndoThatPutsItBack() {
+    @Test fun aHeldDeleteOffersNoUndo() {
+        // rec_delete_hold: Delete held 4 s took 71 characters over several words; Gboard offered no Undo.
         val s = ClipChipState()
         val up = s.holdWordAway("helo", t0)
-        // Gboard shows the toolbar first and the Undo chip once the deleting paused.
-        assertNull(s.chip(up + settle - 1, password = false))
-        assertEquals(1L, s.msUntilChange(up + settle - 1))
-        assertEquals(Strip.Chip("helo", Strip.ChipKind.UNDO), s.chip(up + settle, password = false))
-        assertEquals(ClipChipState.Tap.Restore("helo"), s.tap(up + settle))
-        assertNull(s.chip(up + settle + 1, password = false))
-        assertNull(s.tap(up + settle + 2))
+        assertNull(s.chip(up + settle, password = false))
+        assertNull(s.msUntilChange(up))
+        assertNull(s.tap(up + settle))
+        // Nor when the repeats switched to whole words at once.
+        val w = ClipChipState()
+        w.deleteUndo.record("o", t0)
+        w.deleteUndo.record("world", t0 + 50, held = true, wordGone = true)
+        w.deleteUndo.record("hello ", t0 + 100, held = true, wordGone = true)
+        assertTrue(!w.deleteUndo.released(t0 + 120))
+        assertNull(w.chip(t0 + 120 + settle, password = false))
     }
 
-    @Test fun aHeldRepeatCrossingAWordStartOffersUndo() {
-        // "hi there|" held: e, r, e, h, then t, whose delete reaches the word's start (a space before it).
+    @Test fun aHeldRunAcrossWordsOffersNoUndo() {
+        // "hi there|" held: e, r, e, h, t (reaching the word's start), the space, then "hi".
         val s = ClipChipState()
         val before = "hi there"
         var at = t0
-        for (n in 0 until 5) {
+        for (n in before.indices) {
             val text = before.substring(0, before.length - n)
             s.deleteUndo.record(
                 text.substring(text.length - 1), at, held = n > 0,
-                wordGone = DeleteUndo.reachesWordStart(text, 1, atFieldStart = false),
+                wordGone = DeleteUndo.reachesWordStart(text, 1, atFieldStart = n == before.length - 1),
             )
             at += 50
         }
-        s.deleteUndo.released(at)
-        assertEquals("there", s.chip(at + settle, password = false)?.text)
+        assertTrue(!s.deleteUndo.released(at))
+        assertNull(s.chip(at + settle, password = false))
+        assertNull(s.chip(at + 10 * settle, password = false))
+        assertNull(s.msUntilChange(at))
+        // The clip on offer shows the whole time instead.
+        val c = ClipChipState()
+        c.onLocalCopy("Call Anna back", historyOn = true, now = t0)
+        val up = c.holdWordAway("there", t0 + 1_000)
+        assertEquals(Strip.ChipKind.CLIP, c.chip(up + settle, password = false)?.kind)
     }
 
-    @Test fun aHeldDeleteWithinAWordOffersNothing() {
+    @Test fun aSwipeOffersUndoOnceTheDeletingPaused() {
         val s = ClipChipState()
-        s.deleteUndo.record("o", t0, held = false)
-        s.deleteUndo.record("l", t0 + 50, held = true)
-        s.deleteUndo.record("l", t0 + 100, held = true)
-        s.deleteUndo.released(t0 + 120)
-        assertNull(s.chip(t0 + 120 + settle, password = false))
-        // Word-delete repeats take whole words at once.
-        val w = ClipChipState()
-        w.deleteUndo.record("world", t0, held = true, wordGone = true)
-        w.deleteUndo.released(t0 + 10)
-        assertEquals("world", w.chip(t0 + 10 + settle, password = false)?.text)
-    }
-
-    @Test fun theUndoWaitsForTheLift() {
-        val s = ClipChipState()
-        s.deleteUndo.record("o", t0)
-        s.deleteUndo.record("l", t0 + 50, held = true)
-        s.deleteUndo.record("e", t0 + 100, held = true)
-        s.deleteUndo.record("h", t0 + 150, held = true, wordGone = true)
-        // Still holding at the field start: nothing yet, and no wake-up while the key is down.
-        assertNull(s.chip(t0 + 150 + 3 * settle, password = false))
-        assertNull(s.msUntilChange(t0 + 150 + 3 * settle))
-        assertTrue(s.deleteUndo.released(t0 + 2_000))
-        assertEquals(settle, s.msUntilChange(t0 + 2_000))
-        assertNull(s.chip(t0 + 2_000 + settle - 1, password = false))
-        assertEquals("helo", s.chip(t0 + 2_000 + settle, password = false)?.text)
-        // A second lift changes nothing.
-        assertTrue(!s.deleteUndo.released(t0 + 3_000))
+        s.deleteUndo.record("o", t0, cursorBefore = 4)
+        s.deleteUndo.unrecordLast("o")
+        s.deleteUndo.swiped("helo", t0 + 200, cursorBefore = 4)
+        // Gboard shows the toolbar first and the Undo chip once the deleting paused.
+        assertNull(s.chip(t0 + 200 + settle - 1, password = false))
+        assertEquals(1L, s.msUntilChange(t0 + 200 + settle - 1))
+        assertEquals(Strip.Chip("helo", Strip.ChipKind.UNDO), s.chip(t0 + 200 + settle, password = false))
+        assertEquals(ClipChipState.Tap.Restore("helo"), s.tap(t0 + 200 + settle))
+        assertNull(s.chip(t0 + 200 + settle + 1, password = false))
+        assertNull(s.tap(t0 + 200 + settle + 2))
     }
 
     @Test fun oneDeleteOffersNothing() {
@@ -363,11 +357,11 @@ class ClipChipStateTest {
 
     @Test fun aPressPutBackByTheSwipeIsForgotten() {
         val s = ClipChipState()
-        s.deleteUndo.record("lo", t0, held = true, wordGone = true)
-        s.deleteUndo.record("e", t0 + 10, held = true, wordGone = true)
+        s.deleteUndo.swiped("lo", t0)
+        s.deleteUndo.record("e", t0 + 10)
         s.deleteUndo.unrecordLast("e")
-        // A swipe called off: the press ends as a lift, with nothing more taken.
-        s.deleteUndo.released(t0 + 20)
+        // A second swipe called off: its press ends as a lift, with nothing more taken.
+        assertTrue(s.deleteUndo.released(t0 + 20))
         assertEquals("lo", s.chip(t0 + 20 + settle, password = false)?.text)
         // Only the latest delete can be taken back, and only with its own text.
         val t = ClipChipState()
@@ -381,20 +375,26 @@ class ClipChipStateTest {
 
     @Test fun typingEndsTheRun() {
         val s = ClipChipState()
-        val up = s.holdWordAway("helo", t0)
+        s.deleteUndo.swiped("helo", t0)
         s.onInput()
-        assertNull(s.chip(up + settle, password = false))
+        assertNull(s.chip(t0 + settle, password = false))
         val t = ClipChipState()
-        val end = t.holdWordAway("helo", t0)
+        t.deleteUndo.swiped("helo", t0)
         t.endDeleteRun()
-        assertNull(t.chip(end + settle, password = false))
+        assertNull(t.chip(t0 + settle, password = false))
         assertTrue(!t.deleteUndo.active)
+    }
+
+    /** A swipe across Delete takes [word] at [at]; the Undo is due [settle] later. */
+    private fun ClipChipState.swipeWordAway(word: String, at: Long): Long {
+        deleteUndo.swiped(word, at)
+        return at
     }
 
     @Test fun anUnusedUndoHidesTheOfferThenGivesItBack() {
         val s = ClipChipState()
         s.onLocalCopy("Call Anna back", historyOn = true, now = t0)
-        val up = s.holdWordAway("helo", t0 + 1_000)
+        val up = s.swipeWordAway("helo", t0 + 1_000)
         // Before the Undo shows, the clip is still on offer; while it shows, the Undo takes the slot.
         assertEquals(Strip.ChipKind.CLIP, s.chip(up + settle - 1, password = false)?.kind)
         assertEquals(Strip.ChipKind.UNDO, s.chip(up + settle, password = false)?.kind)
@@ -410,7 +410,7 @@ class ClipChipStateTest {
     @Test fun anUndoEndedByTypingGivesTheOfferBack() {
         val s = ClipChipState()
         s.onLocalCopy("Call Anna back", historyOn = true, now = t0)
-        val up = s.holdWordAway("helo", t0 + 1_000)
+        val up = s.swipeWordAway("helo", t0 + 1_000)
         assertEquals(Strip.ChipKind.UNDO, s.chip(up + settle, password = false)?.kind)
         s.onInput()
         assertEquals(Strip.Chip("Call Anna back", Strip.ChipKind.CLIP), s.chip(up + settle + 1, password = false))
@@ -419,7 +419,7 @@ class ClipChipStateTest {
     @Test fun usingTheUndoConsumesTheOffer() {
         val s = ClipChipState()
         s.onLocalCopy("link", historyOn = true, now = t0)
-        val up = s.holdWordAway("helo", t0 + 1_000)
+        val up = s.swipeWordAway("helo", t0 + 1_000)
         assertEquals(ClipChipState.Tap.Restore("helo"), s.tap(up + settle))
         // Gboard: once its Undo was used, the clip is not offered again (also not in a new field).
         assertNull(s.chip(up + settle + 1, password = false))
@@ -429,26 +429,24 @@ class ClipChipStateTest {
 
     @Test fun aNewRunStartsAfterTheOldOneEnded() {
         val s = ClipChipState()
-        s.holdWordAway("one", t0)
+        s.swipeWordAway("one", t0)
         s.endDeleteRun()
-        val up = s.holdWordAway("two", t0 + 5_000)
+        val up = s.swipeWordAway("two", t0 + 5_000)
         assertEquals("two", s.chip(up + settle, password = false)?.text)
     }
 
     // The cursor where the deletes left it ---------------------------------------------------------------
 
-    /** "I said helo|" (cursor 11): "helo" taken by a held Delete, which leaves the cursor at 7. Returns the lift. */
+    /**
+     * "I said helo|" (cursor 11): the press takes "o", then turns into a swipe that puts it back and takes
+     * "helo", leaving the cursor at 7. Returns when the swipe ended.
+     */
     private fun ClipChipState.deleteHeloAt11(start: Long): Long {
-        var at = start
-        var cursor = 11
-        for (i in 3 downTo 0) {
-            deleteUndo.record("helo".substring(i, i + 1), at, held = i < 3, wordGone = i == 0, cursorBefore = cursor)
-            cursor--
-            at += 80L
-        }
-        val up = at - 80L
-        deleteUndo.released(up)
-        return up
+        deleteUndo.record("o", start, cursorBefore = 11)
+        deleteUndo.unrecordLast("o")
+        val end = start + 240L
+        deleteUndo.swiped("helo", end, cursorBefore = 11)
+        return end
     }
 
     @Test fun theRunKnowsWhereItLeftTheCursor() {
@@ -488,7 +486,7 @@ class ClipChipStateTest {
     @Test fun lateEchoesOfTheDeletesKeepTheRun() {
         val s = ClipChipState()
         val last = s.deleteHeloAt11(t0)
-        // The editor reports the cursor after the second delete while the deleting goes on.
+        // The editor reports the cursor of an earlier delete late, right after the swipe.
         assertTrue(!s.deleteUndo.onSelection(9, 9, last + 20))
         assertTrue(s.deleteUndo.active)
         assertEquals("helo", s.chip(last + settle, password = false, selStart = 7, selEnd = 7)?.text)
@@ -539,10 +537,6 @@ class ClipChipStateTest {
     }
 
     @Test fun wordStarts() {
-        assertTrue(DeleteUndo.crossesWordStart("o w"))
-        assertTrue(DeleteUndo.crossesWordStart(" world"))
-        assertTrue(!DeleteUndo.crossesWordStart("orld"))
-        assertTrue(!DeleteUndo.crossesWordStart("o "))
         // "there" deleted from "hi there": a space precedes it.
         assertTrue(DeleteUndo.reachesWordStart("hi there", 5, atFieldStart = false))
         assertTrue(!DeleteUndo.reachesWordStart("hi there", 4, atFieldStart = false))
