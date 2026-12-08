@@ -71,11 +71,45 @@ class StripGeometryTest {
     }
 
     @Test fun chipGlyphBox() {
-        // Gboard's board ink spans x 364..409: centred 41.5 px in, about 45 px square.
-        near(386.5f, g.chipIconCenterX(345f), 1f)
+        // The glyph's 54 px box is centred 41.5 px into the chip and on its middle (y 1581).
+        near(386.5f, g.chipIconCenterX(345f), 0.01f)
         assertEquals(54f, g.chipIconBox)
-        // The board outline covers 20 of the glyph's 24 units.
-        near(45f, g.chipIconBox * 20f / 24f, 1f)
+        val chipCenterY = stripTop + (g.chipTop + g.chipBottom) / 2f
+        assertEquals(1581f, chipCenterY)
+        // Every part of Frog's clipboard within 1 px of Gboard's (clip_strip, 3x): its x and y in px.
+        val c = ClipBoardShape
+        val x0 = g.chipIconCenterX(345f) - g.chipIconBox / 2f
+        val y0 = chipCenterY - g.chipIconBox / 2f
+        val s = g.chipIconBox / 54f
+        fun x(px: Float) = x0 + px * s
+        fun y(px: Float) = y0 + px * s
+        val half = c.STROKE / 2f
+        // The board's outline: x 365.75..408.25, y 1561..1606, a 4.5 px line.
+        near(365.75f, x(c.BOARD_LEFT - half), 1f)
+        near(408.25f, x(c.BOARD_RIGHT + half), 1f)
+        near(1561f, y(c.BOARD_TOP - half), 1f)
+        near(1606f, y(c.BOARD_BOTTOM + half), 1f)
+        near(4.5f, c.STROKE * s, 0.5f)
+        near(6f, (c.BOARD_RADIUS + half) * s, 1f)
+        // The clip: a dome x 380..394 up to y 1556 over a bar x 377..397 down to y 1571, a 4.9 px hole.
+        near(380f, x(c.CLIP_X - c.DOME_RADIUS), 1f)
+        near(394f, x(c.CLIP_X + c.DOME_RADIUS), 1f)
+        near(1556f, y(c.DOME_Y - c.DOME_RADIUS), 1f)
+        near(377f, x(c.BAR_LEFT), 1f)
+        near(397f, x(c.BAR_RIGHT), 1f)
+        near(1571f, y(c.BAR_BOTTOM), 1f)
+        near(4.9f, 2f * c.HOLE_RADIUS * s, 0.5f)
+        near(1563.5f, y(c.HOLE_Y), 1f)
+        // The board's top edge stops clear of the hole on both sides, under the bar.
+        assertTrue(c.TOP_GAP_LEFT + half <= c.CLIP_X - c.HOLE_RADIUS && c.TOP_GAP_LEFT - half >= c.BAR_LEFT)
+        assertTrue(c.TOP_GAP_RIGHT - half >= c.CLIP_X + c.HOLE_RADIUS && c.TOP_GAP_RIGHT + half <= c.BAR_RIGHT)
+        // Three 4.25 px lines from x 377, 20, 20 and 14 px long, 8 px apart from y 1576.75.
+        near(377f, x(c.LINE_LEFT), 1f)
+        near(397f, x(c.LINE_RIGHT), 1f)
+        near(391f, x(c.SHORT_LINE_RIGHT), 1f)
+        near(1576.75f, y(c.LINE_TOP), 1f)
+        near(1592.75f, y(c.LINE_TOP + 2 * c.LINE_PITCH), 1f)
+        near(4.25f, c.LINE_HEIGHT * s, 0.5f)
         // One-handed the box scales with the chip (Gboard's 96 / 102 controls).
         assertEquals(54f * OneHandedGeometry.STRIP_CONTROL_SCALE, oneHanded.chipIconBox, 0.01f)
     }
