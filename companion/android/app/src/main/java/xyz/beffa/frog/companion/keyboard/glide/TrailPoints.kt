@@ -1,6 +1,7 @@
 package xyz.beffa.frog.companion.keyboard.glide
 
 import kotlin.math.ceil
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -156,11 +157,24 @@ class TrailPoints(private val capacity: Int = 512) {
         }
 
         /**
-         * After the lift the whole ribbon narrows and fades together: the factor for width and opacity
-         * [sinceLiftMs] after it, 1 down to 0 at [LIFT_FADE_MS].
+         * After the lift the whole ribbon, its taper frozen as it was at the lift, narrows and fades
+         * together, as Gboard's does: the factor for its width [sinceLiftMs] after the lift, exp(-t /
+         * [LIFT_WIDTH_TAU_MS]), quick at first and ever gentler, 0 from [LIFT_FADE_MS].
          */
-        fun liftFade(sinceLiftMs: Long): Float =
-            (1f - sinceLiftMs.coerceAtLeast(0L).toFloat() / LIFT_FADE_MS).coerceIn(0f, 1f)
+        fun liftWidth(sinceLiftMs: Long): Float {
+            val t = sinceLiftMs.coerceAtLeast(0L).toFloat()
+            return if (t >= LIFT_FADE_MS) 0f else exp(-t / LIFT_WIDTH_TAU_MS)
+        }
+
+        /**
+         * The factor for the ribbon's opacity [sinceLiftMs] after the lift: falling evenly to 0 at
+         * [LIFT_ALPHA_MS] (Gboard's head: 78% of its colour at 200 ms, 56% at 400, 32% at 650), and 0
+         * from [LIFT_FADE_MS].
+         */
+        fun liftAlpha(sinceLiftMs: Long): Float {
+            val t = sinceLiftMs.coerceAtLeast(0L).toFloat()
+            return if (t >= LIFT_FADE_MS) 0f else (1f - t / LIFT_ALPHA_MS).coerceAtLeast(0f)
+        }
 
         private fun endFade(ageMs: Long, lifetimeMs: Long): Float =
             ((lifetimeMs - ageMs).toFloat() / END_FADE_MS).coerceIn(0f, 1f)
@@ -177,8 +191,19 @@ class TrailPoints(private val capacity: Int = 512) {
         /** The tail's own fade before the point's lifetime ends. */
         const val END_FADE_MS = 150f
 
-        /** How long the ribbon takes to narrow and fade away after the lift. */
-        const val LIFT_FADE_MS = 300f
+        /**
+         * How long after the lift the ribbon is drawn at all. Gboard's ink, counted on its recording as
+         * the pixels that differ from the keys: 48% of it left 200 ms after the lift, 17% at 400 ms, 4%
+         * at 650 ms, none at 850 ms; [liftWidth] and [liftAlpha] on the frozen ribbon give about the
+         * same (TrailPointsTest).
+         */
+        const val LIFT_FADE_MS = 850f
+
+        /** Time constant of the narrowing after the lift. */
+        const val LIFT_WIDTH_TAU_MS = 250f
+
+        /** When the opacity, falling evenly after the lift, would reach 0. */
+        const val LIFT_ALPHA_MS = 900f
 
         private const val ALPHA_EXPONENT = 1.3
     }

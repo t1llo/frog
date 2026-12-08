@@ -13,14 +13,15 @@ import kotlin.math.min
  * wide and nearly opaque at the fingertip, every point of it narrowing and fading as it ages down to a
  * thin, faint line that stays until [LIFETIME_MS] after the finger passed ([TrailPoints.widthAt],
  * [TrailPoints.alphaAt]), so a word's whole path stays on screen while it is drawn, long words too.
- * Once the finger lifts the whole ribbon narrows and fades away together over
- * [TrailPoints.LIFT_FADE_MS] ([TrailPoints.liftFade]).
+ * Once the finger lifts the ribbon stops ageing and, as it was at the lift, narrows and fades away
+ * together, gently, over [TrailPoints.LIFT_FADE_MS] ([TrailPoints.liftWidth], [TrailPoints.liftAlpha]).
  *
  * Measured on Gboard's recording (rec_glide, 1080 px wide, h-e-l-l-o and w-o-r-l-d): 39 px wide and
  * 97% of the accent at the head, 31 px and 80% at 200 ms, 24 px and 65% at 350 ms, 17 px and 50% at
- * 480 ms, 9 px and 29% at 665 ms. After the lift of 'world' (a ~250 ms stroke) every trace of the
- * ribbon, its newest end included, was gone within about 370 ms. Where the path crosses itself the
- * newer part covers the older one, it does not darken.
+ * 480 ms, 9 px and 29% at 665 ms. After the lift its ink (pixels differing from the keys) fell to 48%
+ * at 200 ms, 17% at 400 ms and 4% at 650 ms, gone by 850 ms, the ribbon keeping its shape while it
+ * thinned and lost colour. Where the path crosses itself the newer part covers the older one, it does
+ * not darken.
  *
  * Drawn by [KeyOverlay] as one round-capped stroke per smoothed segment into a layer the size of the
  * trail, each replacing what is under it (SRC), so joints and crossings never double up; nothing is
@@ -40,8 +41,9 @@ class GlideTrail(private val theme: KeyboardTheme) {
     private var lifted = false
     private var liftedAt = 0L
 
-    /** The lift fade of the frame being drawn (1 while the finger is down). */
-    private var fade = 1f
+    /** The lift's factors for width and opacity in the frame being drawn (1 while the finger is down). */
+    private var widthFade = 1f
+    private var alphaFade = 1f
 
     /** Starts a new trail, dropping what is left of the last one. */
     fun start() {
@@ -69,11 +71,14 @@ class GlideTrail(private val theme: KeyboardTheme) {
 
     /** Draws the trail as of [now]; true while it still needs frames. */
     fun draw(canvas: Canvas, now: Long): Boolean {
-        points.dropOlderThan(now - LIFETIME_MS)
+        // After the lift the ribbon keeps the taper it had then (it stops ageing) and fades as a whole.
+        val agedAt = if (lifted) min(now, liftedAt) else now
+        points.dropOlderThan(agedAt - LIFETIME_MS)
         val n = points.size + if (points.hasHead) 1 else 0
-        fade = if (lifted) TrailPoints.liftFade(now - liftedAt) else 1f
+        widthFade = if (lifted) TrailPoints.liftWidth(now - liftedAt) else 1f
+        alphaFade = if (lifted) TrailPoints.liftAlpha(now - liftedAt) else 1f
         // Nothing left to see (aged out, faded after the lift, or the finger has rested longer than a trail lives).
-        if (n == 0 || fade <= 0f || now - timeAt(n - 1) >= LIFETIME_MS) {
+        if (n == 0 || widthFade <= 0f || alphaFade <= 0f || agedAt - timeAt(n - 1) >= LIFETIME_MS) {
             if (lifted) clear()
             return false
         }
@@ -91,12 +96,12 @@ class GlideTrail(private val theme: KeyboardTheme) {
         val saved = canvas.saveLayer(left - pad, top - pad, right + pad, bottom + pad, null)
         paint.color = theme.accent
         if (n == 1) {
-            setStyleFor(now - timeAt(0), now - timeAt(0))
+            setStyleFor(agedAt - timeAt(0), agedAt - timeAt(0))
             canvas.drawPoint(xAt(0), yAt(0), paint)
         } else {
             // Oldest first: each segment replaces whatever older part of the trail lies under it.
             for (i in 1 until n) {
-                setStyleFor(now - timeAt(i - 1), now - timeAt(i))
+                setStyleFor(agedAt - timeAt(i - 1), agedAt - timeAt(i))
                 if (paint.strokeWidth <= 0f) continue
                 canvas.drawLine(xAt(i - 1), yAt(i - 1), xAt(i), yAt(i), paint)
             }
@@ -108,8 +113,8 @@ class GlideTrail(private val theme: KeyboardTheme) {
     /** Width and opacity of a segment between points [olderAge] and [newerAge] ms old. */
     private fun setStyleFor(olderAge: Long, newerAge: Long) {
         val w = (TrailPoints.widthAt(olderAge, LIFETIME_MS, headWidth) + TrailPoints.widthAt(newerAge, LIFETIME_MS, headWidth)) / 2f
-        paint.strokeWidth = w * fade
-        paint.alpha = (TrailPoints.alphaAt(newerAge, LIFETIME_MS, HEAD_ALPHA) * fade * 255f).toInt().coerceIn(0, 255)
+        paint.strokeWidth = w * widthFade
+        paint.alpha = (TrailPoints.alphaAt(newerAge, LIFETIME_MS, HEAD_ALPHA) * alphaFade * 255f).toInt().coerceIn(0, 255)
     }
 
     private fun xAt(i: Int): Float = if (i < points.size) points.x(i) else points.headX
