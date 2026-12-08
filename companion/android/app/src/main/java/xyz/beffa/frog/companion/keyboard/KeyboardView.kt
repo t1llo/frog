@@ -554,15 +554,13 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         override fun spaceLongPress() = listener.onSpaceLongPress()
         override fun spaceLongPressCancelled() = listener.onSpaceLongPressCancelled()
         override fun trackpad(active: Boolean) {
+            // Gboard keeps every key label at full strength during the cursor drag (only space shows
+            // pressed), so spaceTrackpadActive stays off and drawKey dims nothing.
             if (active) {
                 listener.onCursorDragStart()
             } else {
                 flushCursor()
                 listener.onCursorDragEnd()
-            }
-            if (spaceTrackpadActive != active) {
-                spaceTrackpadActive = active
-                invalidate()
             }
         }
         override fun cursor(steps: Int) {
