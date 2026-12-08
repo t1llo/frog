@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Side-by-side keyboard captures: Gboard vs Frog Keyboard under identical conditions.
 
-usage: keyboard_capture.py OUTDIR [--ime gboard,frog] [--theme light,dark] [--scenes a,b] [--serial emulator-5554]
+usage: capture.py OUTDIR [--ime gboard,frog] [--theme light,dark] [--scenes a,b] [--serial emulator-5554]
 Coordinates are for a 1080x2412 @480dpi (360dp) screen with the keyboard's default height.
 Writes OUTDIR/<scene>__<ime>__<theme>.png and a side-by-side OUTDIR/pairs/<scene>__<theme>.png.
 """
@@ -31,7 +31,7 @@ STRIP_Y = 1579
 # toolbar items per keyboard (x on the strip row)
 TOOLBAR = {
     'gboard': {'menu': 69, 'clipboard': 539, 'settings': 696, 'theme': 853},
-    'frog': {'menu': 58, 'emoji_tb': 251, 'mac': 442, 'theme': 635, 'settings': 827, 'clipboard': 1018},
+    'frog': {'menu': 68, 'onehanded': 225, 'textedit': 382, 'clipboard': 539, 'settings': 695, 'theme': 853, 'mac': 1010},
 }
 
 
@@ -75,6 +75,19 @@ def type_word(d, word):
     d.taps(pts)
 
 
+def reset_learning(d):
+    """Forget learned words in both keyboards so evals start clean (Gboard's clipboard is switched back on)."""
+    d.sh('pm clear com.google.android.inputmethod.latin')
+    d.sh('am force-stop com.tillo.frogcompanion; run-as com.tillo.frogcompanion rm -f shared_prefs/keyboard.xml')
+    for ime in IMES.values():
+        d.sh(f'ime enable {ime}')
+    d.sh(f"ime set {IMES['gboard']}"); time.sleep(2)
+    open_field(d, 'text', 3)
+    d.taps([(TOOLBAR['gboard']['clipboard'], STRIP_Y)]); time.sleep(1.5)
+    d.taps([(780, 2044)]); time.sleep(1)
+    d.sh('input keyevent KEYCODE_BACK')
+
+
 def open_field(d, field='text', settle=2.0):
     d.sh('input keyevent KEYCODE_HOME')
     d.sh(f'am start -W --activity-clear-task -n {PLAY} --es field {field}')
@@ -113,11 +126,62 @@ def seed_clips(d):
     for t in ['Meeting at 5pm in room 4', 'https://example.com/docs', 'Call Anna back']:
         d.sh(f"input text '{t.replace(' ', '%s')}'; input keycombination KEYCODE_CTRL_LEFT KEYCODE_A; input keyevent KEYCODE_COPY; input keyevent KEYCODE_DEL")
         time.sleep(.6)
-def s_clipboard(d, ime, shot): seed_clips(d); d.taps([(TOOLBAR[ime]['clipboard'], STRIP_Y)]); time.sleep(1.2); shot()
+def s_clipboard(d, ime, shot):
+    # open the panel first (a clip chip would cover the toolbar), then copy into it
+    d.taps([(TOOLBAR[ime]['clipboard'], STRIP_Y)]); time.sleep(1.2); seed_clips(d); time.sleep(1.0); shot()
 def s_clip_strip(d, ime, shot): seed_clips(d); time.sleep(.8); shot()
 def s_theme_panel(d, ime, shot): d.taps([(TOOLBAR[ime]['theme'], STRIP_Y)]); time.sleep(1.2); shot()
 
 
+def glide_path(d, word, steps=6, dur_ms=600):
+    pts = [KEYS[c] for c in word]
+    seq = []
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        for k in range(steps):
+            t = k / steps
+            seq.append((int(x0 + (x1 - x0) * t), int(y0 + (y1 - y0) * t)))
+    seq.append(pts[-1])
+    dt = dur_ms / 1000 / max(1, len(seq))
+    cmds = [f'input motionevent DOWN {seq[0][0]} {seq[0][1]}']
+    for x, y in seq[1:]:
+        cmds.append(f'input motionevent MOVE {x} {y}')
+    cmds.append(f'input motionevent UP {seq[-1][0]} {seq[-1][1]}')
+    d.sh('; '.join(cmds))
+
+
+def record(d, path, secs, action):
+    import threading
+    t = threading.Thread(target=lambda: d.sh(f'screenrecord --time-limit {secs} --bit-rate 8000000 /sdcard/kbrec.mp4'))
+    t.start(); time.sleep(.8); action(); t.join()
+    subprocess.run([ADB, '-s', d.serial, 'pull', '/sdcard/kbrec.mp4', path.replace('.png', '.mp4')], capture_output=True)
+
+
+def s_glide(d, ime, shot):
+    glide_path(d, 'hello'); time.sleep(.6); glide_path(d, 'world'); time.sleep(.8); shot()
+def r_typing(d, ime, shot):
+    def act():
+        for w in ['hello ', 'how ', 'are ', 'you ', 'teh ', 'helo']:
+            type_word(d, w); time.sleep(.25)
+        time.sleep(.6)
+        # delete only the uncommitted word (never revert an autocorrection: that teaches the keyboard the typo)
+        d.taps([KEYS['del']] * 4, gap=.12); time.sleep(.4)
+        type_word(d, 'world')
+    record(d, shot_path[0], 9, act); shot()
+def r_accent(d, ime, shot):
+    def act():
+        x, y = KEYS['e']; d.down(x, y); time.sleep(.9)
+        d.sh(f'input motionevent MOVE {x+100} {y-150}'); time.sleep(.5); d.up(x + 100, y - 150); time.sleep(.6)
+        x, y = KEYS['space']; d.down(x, y); time.sleep(.3)
+        for k in range(1, 8): d.sh(f'input motionevent MOVE {x - 40*k} {y}'); time.sleep(.08)
+        d.up(x - 280, y)
+    record(d, shot_path[0], 6, act); shot()
+def r_glide(d, ime, shot):
+    def act():
+        glide_path(d, 'hello', dur_ms=700); time.sleep(.7); glide_path(d, 'world', dur_ms=700); time.sleep(1)
+    record(d, shot_path[0], 5, act); shot()
+
+
+shot_path = ['']
 SCENES = [
     ('rest_text', 'text', s_rest),
     ('rest_message', 'message', s_rest),
@@ -148,6 +212,10 @@ SCENES = [
     ('clip_strip', 'text', s_clip_strip),
     ('clipboard', 'text', s_clipboard),
     ('theme_panel', 'text', s_theme_panel),
+    ('glide_hello_world', 'text', s_glide),
+    ('rec_typing', 'text', r_typing),
+    ('rec_accent_cursor', 'text', r_accent),
+    ('rec_glide', 'text', r_glide),
 ]
 
 
@@ -193,6 +261,7 @@ def main():
             for name, field, fn in scenes:
                 open_field(d, field)
                 path = os.path.join(a.outdir, f'{name}__{ime}__{theme}.png')
+                shot_path[0] = path
                 fn(d, ime, lambda: d.shot(path))
                 d.sh('input keyevent KEYCODE_ESCAPE')
                 print(path, flush=True)
