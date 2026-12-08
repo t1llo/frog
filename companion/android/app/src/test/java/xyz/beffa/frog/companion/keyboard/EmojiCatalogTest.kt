@@ -24,6 +24,16 @@ class EmojiCatalogTest {
         assertTrue(travel < activities)
     }
 
+    @Test fun smileysFollowGooglesPickerOrder() {
+        // The first two grid rows of Gboard's Smileys & Emotions (9 columns), from its captures.
+        val first = group(EmojiCatalog.Group.SMILEYS).cells.take(18).joinToString("") { it.emoji }
+        assertEquals("😀😃😄😁😆😅😂🤣😭" + "😉😗😙😚😘🥰😍🤩🥳", first)
+        assertEquals(
+            listOf("smileys", "people", "animals", "food", "travel", "activities", "objects", "symbols", "flags"),
+            catalog.categories.map { it.group.id },
+        )
+    }
+
     @Test fun coversNewAndZwjEmoji() {
         for (e in listOf("🫩", "🙂‍↕️", "🐦‍🔥", "🍋‍🟩", "⛓️‍💥", "🇨🇭", "🏴󠁧󠁢󠁳󠁣󠁴󠁿", "❤️‍🔥", "🧑‍🧑‍🧒")) {
             assertNotNull(e, catalog.cellOf(e))

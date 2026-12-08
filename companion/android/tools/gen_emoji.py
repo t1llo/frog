@@ -33,7 +33,7 @@ import urllib.request
 
 EMOJI_VERSION = "18.0"
 CLDR_VERSION = "49.0.0"
-EMOJI2_COMMIT = "5475ac3ca62e8ceede793e929c22008266490126"
+EMOJI2_COMMIT = "b008eda1e641fde75b0dbed672062b0a440621b5"
 
 EMOJI_TEST_URL = f"https://www.unicode.org/Public/{EMOJI_VERSION}.0/emoji/emoji-test.txt"
 UNICODE_LICENSE_URL = "https://www.unicode.org/license.txt"
