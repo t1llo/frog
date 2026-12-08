@@ -118,6 +118,33 @@ class OneHandedTest {
         assertEquals(278 to 358, cols(floored.rows[2][1]))
     }
 
+    /** The side margin is the full keyboard's on any width, including where the 320-440 dp clamp bites one width only. */
+    @Test fun sidePadIsTheFullKeyboardsOnEveryWidth() {
+        for (screenDp in listOf(320, 340, 360, 411, 480, 600)) {
+            val full = KeyboardMetrics(density = 3f, widthDp = screenDp.toFloat(), heightDp = 900f)
+            val narrowed = OneHandedGeometry.layoutWidthDp(screenDp)
+            assertEquals("$screenDp dp", full.sidePad, OneHandedGeometry.sidePad(3f, narrowed), 1e-3f)
+            val m = KeyboardMetrics(density = 3f, widthDp = narrowed, heightDp = 900f, heightFactor = OneHandedGeometry.ROW_SCALE)
+            val grid = KeyboardGeometry.layout(Layouts.letters(FieldKind.TEXT, numberRow = false), 948, m, oneHanded = true)
+            val q = grid.rows[0].first().face.left
+            near(full.sidePad + OneHandedGeometry.halfGap(m.halfGap), q, "$screenDp dp first key left", 0.5f)
+        }
+    }
+
+    /** Gboard's one-handed bar (143 px from y 1608) centres its row 61.5 px down: the disc at y 1622-1716. */
+    @Test fun barRowDropsLikeTheButtons() {
+        val m = KeyboardMetrics(density = 3f, widthDp = OneHandedGeometry.layoutWidthDp(360), heightDp = 804f, heightFactor = OneHandedGeometry.ROW_SCALE)
+        val cy = OneHandedGeometry.barRowCenter(m.stripRowCenter, oneHanded = true)
+        near(61.5f, cy, "row centre", 0.25f)
+        // Gboard's disc covers pixel rows 1622-1716, centred on y 1669.5.
+        val r = 17f * 3f * OneHandedGeometry.STRIP_CONTROL_SCALE
+        near(1669.5f, 1608f + cy, "disc centre", 0.25f)
+        near(1622f, 1608f + cy - r, "disc top", 1f)
+        near(1717f, 1608f + cy + r, "disc bottom edge", 1f)
+        val full = KeyboardMetrics(density = 3f, widthDp = 360f, heightDp = 804f)
+        assertEquals(full.stripRowCenter, OneHandedGeometry.barRowCenter(full.stripRowCenter, oneHanded = false), 0f)
+    }
+
     @Test fun controlsSitInTheColumnLikeGboard() {
         val unit = OneHandedGeometry.referenceUnit(density = 3f, screenWidthDp = 360)
         assertEquals(1f, unit, 1e-4f)

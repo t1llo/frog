@@ -83,7 +83,7 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
     private val tmp = RectF()
 
     private val stripH get() = theme.stripHeight
-    private val rowCenterY get() = FeaturesMenuLayout.rowCenterY(theme.stripRowCenter)
+    private val rowCenterY get() = FeaturesMenuLayout.rowCenterY(OneHandedGeometry.barRowCenter(theme.stripRowCenter, theme.widthDpOverride != null))
     // The header row matches the bar's, smaller one-handed ([KeyboardTheme.stripControlScale]).
     private val controlScale get() = theme.stripControlScale
     private val leftAnchorX get() = theme.dp(FeaturesMenuLayout.LEFT_ANCHOR_DP) * controlScale

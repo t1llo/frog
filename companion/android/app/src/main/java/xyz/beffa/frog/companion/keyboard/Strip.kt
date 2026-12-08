@@ -256,6 +256,8 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     private val iconBox get() = theme.dp(22.4f) * theme.stripControlScale
     // The round buttons' radii, smaller one-handed ([KeyboardTheme.stripControlScale]).
     private val buttonR get() = theme.dp(17f) * theme.stripControlScale
+    /** The content row's centre below the strip top, a little lower one-handed ([OneHandedGeometry.barRowCenter]). */
+    private val rowCenter get() = OneHandedGeometry.barRowCenter(theme.stripRowCenter, theme.widthDpOverride != null)
     private val toolR get() = theme.dp(18f) * theme.stripControlScale
 
     // The pointer joining the clipboard's "turn on" card to the switch, rebuilt only when the size changes.
@@ -273,7 +275,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         height = theme.stripHeight,
         density = theme.density,
         widthScale = theme.widthScale,
-        rowCenter = theme.stripRowCenter,
+        rowCenter = rowCenter,
         keySidePad = theme.metrics.sidePad,
         controlScale = theme.stripControlScale,
     )
@@ -295,7 +297,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         val h = theme.dp(34f * s)
         val w = minOf(theme.dp(220f * s), sugRight - sugLeft)
         val cx = (sugLeft + sugRight) / 2f
-        val cy = theme.stripRowCenter
+        val cy = rowCenter
         out.set(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f)
     }
 
@@ -502,7 +504,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         // Gboard's top-edge shadow is drawn above the keyboard by KeyboardFrame, not inside the strip.
         // Gboard's strip content sits above the strip's middle (65.5 of 156 px), leaving more air
         // between the icons and the first key row.
-        val cy = theme.stripRowCenter
+        val cy = rowCenter
         val mode = mode
         if (mode == StripMode.PANEL_HEADER) {
             drawPanelHeader(canvas, cy)
@@ -769,7 +771,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
 
     private fun drawPressed(canvas: Canvas, left: Float, right: Float) {
         paint.color = theme.pressedKey
-        slotRect.set(round(left + theme.dp(3f)), round(theme.dp(5f)), round(right - theme.dp(3f)), round(theme.stripRowCenter * 2f - theme.dp(5f)))
+        slotRect.set(round(left + theme.dp(3f)), round(theme.dp(5f)), round(right - theme.dp(3f)), round(rowCenter * 2f - theme.dp(5f)))
         canvas.drawRoundRect(slotRect, theme.dp(14f), theme.dp(14f), paint)
     }
 

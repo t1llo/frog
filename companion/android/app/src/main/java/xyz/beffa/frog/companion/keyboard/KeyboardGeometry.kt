@@ -121,7 +121,7 @@ object KeyboardGeometry {
         val bands = spec.bands(weights, target)
         val height = floor((target ?: spec.heightFor(weights)) + 0.5f).toInt()
 
-        val sidePad = if (oneHanded) OneHandedGeometry.sidePad(m.sidePad) else m.sidePad
+        val sidePad = if (oneHanded) OneHandedGeometry.sidePad(m.density, m.widthDp) else m.sidePad
         val halfGap = (if (layout.units > 10.5f) m.halfGapDense else m.halfGap).let { if (oneHanded) OneHandedGeometry.halfGap(it) else it }
         val usable = (widthPx - sidePad * 2f).coerceAtLeast(1f)
         val unit = usable / layout.units
@@ -460,7 +460,8 @@ data class RowSpec(val topPad: Float, val face: Float, val gap: Float, val botto
  */
 class KeyboardMetrics(
     val density: Float,
-    widthDp: Float,
+    /** The window width these metrics were made for, before [scale]'s clamp. */
+    val widthDp: Float,
     heightDp: Float,
     heightFactor: Float = 1f,
 ) {
