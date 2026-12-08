@@ -1,9 +1,11 @@
 package xyz.beffa.frog.companion.keyboard
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -110,18 +112,34 @@ class LabelMetricsTest {
         val light = KeyLabels.modifierBox(KeyType.TO_SYMBOLS, "?123", bottomRow = true)!!
         assertEquals(86f, light.width, 0f)
         assertEquals(33f, light.height, 0f)
-        val dark = KeyLabels.modifierBox(KeyType.TO_SYMBOLS, "?123", bottomRow = true, dark = true)!!
+        val dark = KeyLabels.modifierBox(KeyType.TO_SYMBOLS, "?123", bottomRow = true, darkModeKey = true)!!
         assertEquals(90.5f, dark.width, 0f)
         assertEquals(34f, dark.height, 0f)
         assertEquals(97f, KeyLabels.modifierBox(KeyType.TO_SYMBOLS, "?123", bottomRow = false)!!.width, 0f)
-        assertEquals(97f, KeyLabels.modifierBox(KeyType.TO_SYMBOLS, "?123", bottomRow = false, dark = true)!!.width, 0f)
+        assertEquals(97f, KeyLabels.modifierBox(KeyType.TO_SYMBOLS, "?123", bottomRow = false, darkModeKey = true)!!.width, 0f)
         // ABC is 88 x 34 in both themes: asked half a pixel taller, its outline adding to the face.
         val abc = KeyLabels.modifierBox(KeyType.TO_LETTERS, "ABC", bottomRow = true)!!
         assertEquals(34.5f, abc.height, 0f)
-        assertSame(abc, KeyLabels.modifierBox(KeyType.TO_LETTERS, "ABC", bottomRow = true, dark = true))
+        assertSame(abc, KeyLabels.modifierBox(KeyType.TO_LETTERS, "ABC", bottomRow = true, darkModeKey = true))
         // Labels Gboard has no measurement for keep the plain modifier size.
         assertNull(KeyLabels.modifierBox(KeyType.TO_LETTERS, "123", bottomRow = true))
         assertNull(KeyLabels.modifierBox(KeyType.TO_MORE_SYMBOLS, "*#", bottomRow = true))
+    }
+
+    @Test
+    fun onlyGboardsDarkModeKeyTakesTheLargerQuestionLabel() {
+        fun darkModeKey(style: KeyboardThemeStyle, dark: Boolean): Boolean {
+            val p = KeyboardPalettes.fixedPalette(style, dark)
+            return KeyLabels.darkModeKey(dark, p.modeKey, p.specialKey)
+        }
+        // Clean (and Dynamic Color, which reads the same roles from the wallpaper) on dark.
+        assertTrue(darkModeKey(KeyboardThemeStyle.CLEAN, dark = true))
+        assertFalse(darkModeKey(KeyboardThemeStyle.CLEAN, dark = false))
+        // Every other dark theme draws ?123 on its function key, at the measured light size.
+        val others = KeyboardThemeStyle.entries.filter { it != KeyboardThemeStyle.CLEAN && it != KeyboardThemeStyle.DYNAMIC && !it.isMine }
+        for (style in others) for (dark in listOf(false, true)) assertFalse(style.id, darkModeKey(style, dark))
+        val mine = KeyboardPalettes.customPalette(MyTheme(0xFF202124.toInt(), 0xFF3C4043.toInt(), 0xFF8AB4F8.toInt()))
+        assertFalse(KeyLabels.darkModeKey(true, mine.modeKey, mine.specialKey))
     }
 
     @Test

@@ -244,18 +244,26 @@ object KeyLabels {
      * Gboard's ink box for a page-switch label, or null when this label is not one Gboard draws (a
      * "123" or another script's letters keep the plain modifier size). [bottomRow]: the key sits on the
      * bottom row (?123 is drawn tighter and higher there than in the third row of symbols page 2);
-     * [dark]: dark surfaces, where Gboard's bottom-row ?123 is drawn larger.
+     * [darkModeKey]: a dark theme with Gboard's own mode-key colours (see the function of that name),
+     * where Gboard's bottom-row ?123 is drawn larger.
      */
-    fun modifierBox(type: KeyType, label: String, bottomRow: Boolean, dark: Boolean = false): LabelBox? = when {
+    fun modifierBox(type: KeyType, label: String, bottomRow: Boolean, darkModeKey: Boolean = false): LabelBox? = when {
         type == KeyType.TO_SYMBOLS && label == "?123" -> when {
             !bottomRow -> SYMBOLS_KEY_ROW3
-            dark -> SYMBOLS_KEY_DARK
+            darkModeKey -> SYMBOLS_KEY_DARK
             else -> SYMBOLS_KEY
         }
         type == KeyType.TO_LETTERS && label == "ABC" -> LETTERS_KEY
         type == KeyType.TO_MORE_SYMBOLS && label == "=\\<" -> MORE_SYMBOLS_KEY
         else -> null
     }
+
+    /**
+     * Whether ?123 takes [SYMBOLS_KEY_DARK]: a [dark] theme whose ?123 has a mode-key fill of its own
+     * ([modeKey] unlike [specialKey]: Clean and Dynamic Color, Gboard's #151B2C on #C0C6DC). Other dark
+     * themes draw ?123 in light ink on their function key, which keeps the measured light box.
+     */
+    fun darkModeKey(dark: Boolean, modeKey: Int, specialKey: Int): Boolean = dark && modeKey != specialKey
 
     /*
      * Boxes below are what the fitter is asked for. Where that differs from Gboard's measured ink, the
