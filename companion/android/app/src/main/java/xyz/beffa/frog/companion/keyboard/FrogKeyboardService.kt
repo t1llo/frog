@@ -1202,6 +1202,7 @@ class FrogKeyboardService :
     private fun applyLanguages(ordered: List<SuggestionLanguage>) {
         if (composing.isNotEmpty()) {
             currentInputConnection?.finishComposingText()
+            beforeCursor.committed(composing)
             composing.clear()
         }
         val rotated = ordered
@@ -1767,6 +1768,8 @@ class FrogKeyboardService :
             ic.finishComposingText()
             composing.clear()
         }
+        // The editor's own undo changes text and cursor the mirror cannot follow.
+        beforeCursor.clear()
         sendKey(ic, KeyEvent.KEYCODE_Z, KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON)
         lastCommittedWord = null
         correction = null
@@ -2055,6 +2058,7 @@ class FrogKeyboardService :
         stripBoxRef?.visibility = View.VISIBLE
         if (composing.isNotEmpty()) {
             currentInputConnection?.finishComposingText()
+            beforeCursor.committed(composing)
             composing.clear()
         }
         p.fixedHeight = k.height
@@ -2073,6 +2077,7 @@ class FrogKeyboardService :
         stripBoxRef?.visibility = View.VISIBLE
         if (composing.isNotEmpty()) {
             currentInputConnection?.finishComposingText()
+            beforeCursor.committed(composing)
             composing.clear()
         }
         q.fixedHeight = k.height
