@@ -26,12 +26,41 @@ object KeyGlyphs {
         /** The second symbols page's π, which the key font lacks (the fallback face's is narrower than Gboard's). */
         PI,
 
+        /** The second symbols page's ∆, which the key font lacks (the fallback face's is 8 px wider than Gboard's). */
+        DELTA,
+
         /** Icons of the comma key's shortcut panel. */
         GEAR, ONE_HANDED,
     }
 
     /** Gboard's outline icon weight: 2 dp. */
     private const val STROKE = 6f
+
+    /**
+     * Adds a closed polygon through [points] (x, y pairs) whose corners are rounded: each corner is
+     * cut [radii] units back along both of its edges and joined by a quadratic through the corner.
+     */
+    private fun Path.roundedPolygon(points: FloatArray, radii: FloatArray) {
+        val n = points.size / 2
+        for (i in 0 until n) {
+            val cx = points[2 * i]
+            val cy = points[2 * i + 1]
+            val p = (i + n - 1) % n
+            val q = (i + 1) % n
+            val r = radii[i]
+            val (ax, ay) = towards(cx, cy, points[2 * p], points[2 * p + 1], r)
+            val (bx, by) = towards(cx, cy, points[2 * q], points[2 * q + 1], r)
+            if (i == 0) moveTo(ax, ay) else lineTo(ax, ay)
+            quadTo(cx, cy, bx, by)
+        }
+        close()
+    }
+
+    /** The point [d] units from ([x], [y]) towards ([tx], [ty]). */
+    private fun towards(x: Float, y: Float, tx: Float, ty: Float, d: Float): Pair<Float, Float> {
+        val len = kotlin.math.hypot(tx - x, ty - y)
+        return (x + (tx - x) / len * d) to (y + (ty - y) / len * d)
+    }
 
     /** A slanted, slightly tapering stroke: Gboard's comma, 14 px tall, its top 15.4 px below the key centre. */
     private val comma = Path().apply {
@@ -61,6 +90,19 @@ object KeyGlyphs {
         lineTo(13.15f, 19.5f)
         quadTo(7.85f, 18.5f, 7.85f, 12.6f)
         close()
+    }
+
+    /**
+     * A triangle outline with a flat, slightly rounded top and rounded feet (filled, even-odd): Gboard's
+     * ∆ is 39 x 50 px of ink with 5.7 px sides and a 5.3 px base.
+     */
+    private val delta = Path().apply {
+        roundedPolygon(floatArrayOf(-3.25f, -25.05f, 3.25f, -25.05f, 20.3f, 24.3f, -20.3f, 24.3f), floatArrayOf(1f, 1f, 2f, 2f))
+        moveTo(0f, -17f)
+        lineTo(12.44f, 19f)
+        lineTo(-12.44f, 19f)
+        close()
+        fillType = Path.FillType.EVEN_ODD
     }
 
     /** An eight-tooth cog with a round hole (filled, even-odd). */
@@ -95,11 +137,12 @@ object KeyGlyphs {
         close()
     }
 
-    // Filled arrows are drawn with a 4-unit round stroke around the fill, so corners come out soft.
+    // Filled arrows are drawn with a round stroke around the fill, so corners come out soft. Shift on:
+    // 64 x 58 px of ink (4.2 unit stroke).
     private val shiftFilled = Path().apply {
-        moveTo(0f, -28f)
-        lineTo(30f, 4f); lineTo(15f, 4f); lineTo(15f, 28f)
-        lineTo(-15f, 28f); lineTo(-15f, 4f); lineTo(-30f, 4f)
+        moveTo(0f, -26.93f)
+        lineTo(30.26f, 2.72f); lineTo(14.84f, 2.72f); lineTo(14.84f, 27.2f)
+        lineTo(-14.84f, 27.2f); lineTo(-14.84f, 2.72f); lineTo(-30.26f, 2.72f)
         close()
     }
 
@@ -111,17 +154,17 @@ object KeyGlyphs {
     }
     private val capsBar = RectF(-17f, 31f, 17f, 39f)
 
+    /**
+     * Gboard's backspace: a rounded chevron point (its tip reaches further left than the body does to
+     * the right) and a cross, 76 x 62 px of ink with a 6.65 unit stroke.
+     */
     private val delete = Path().apply {
-        moveTo(-38.5f, 0f)
-        lineTo(-18f, -29f)
-        lineTo(30.5f, -29f)
-        quadTo(33.5f, -29f, 33.5f, -26f)
-        lineTo(33.5f, 26f)
-        quadTo(33.5f, 29f, 30.5f, 29f)
-        lineTo(-18f, 29f)
-        close()
-        moveTo(-5.5f, -10f); lineTo(14.5f, 10f)
-        moveTo(14.5f, -10f); lineTo(-5.5f, 10f)
+        roundedPolygon(
+            floatArrayOf(-38.59f, 0f, -17.56f, -27.88f, 32.49f, -27.88f, 32.49f, 27.88f, -17.56f, 27.88f),
+            floatArrayOf(3.41f, 2.57f, 4.99f, 4.99f, 2.57f),
+        )
+        moveTo(-6.34f, -10.55f); lineTo(14.84f, 10.55f)
+        moveTo(14.84f, -10.55f); lineTo(-6.34f, 10.55f)
     }
 
     private val enter = Path().apply {
@@ -132,9 +175,10 @@ object KeyGlyphs {
         moveTo(-12f, -17.5f); lineTo(-29.5f, 0f); lineTo(-12f, 17.5f)
     }
 
+    /** 65 x 65 px of ink with a 6.35 unit stroke. */
     private val search = Path().apply {
-        addCircle(-9.75f, -10f, 20.5f, Path.Direction.CW)
-        moveTo(4.75f, 4.5f); lineTo(27.25f, 27f)
+        addCircle(-9.96f, -10.01f, 20.52f, Path.Direction.CW)
+        moveTo(4.32f, 4.31f); lineTo(28.15f, 27.97f)
     }
 
     private val send = Path().apply {
@@ -151,10 +195,11 @@ object KeyGlyphs {
         moveTo(-26.5f, 0f); lineTo(-9.5f, 17.5f); lineTo(25.5f, -18.5f)
     }
 
+    /** The smile: the lower half of an ellipse, 28 px wide and 10.3 px deep. */
     private val emojiMouth = Path().apply {
-        moveTo(-14.5f, 5.5f)
-        lineTo(14.5f, 5.5f)
-        arcTo(RectF(-14.5f, -5f, 14.5f, 16f), 0f, 180f, false)
+        moveTo(-13.93f, 6.05f)
+        lineTo(13.93f, 6.05f)
+        arcTo(RectF(-13.93f, 6.05f - 10.31f, 13.93f, 6.05f + 10.31f), 0f, 180f, false)
         close()
     }
 
@@ -183,7 +228,7 @@ object KeyGlyphs {
             Glyph.SHIFT -> canvas.drawPath(shiftOutline, paint)
             Glyph.SHIFT_ON -> {
                 paint.style = Paint.Style.FILL_AND_STROKE
-                paint.strokeWidth = 4f
+                paint.strokeWidth = 4.18f
                 canvas.drawPath(shiftFilled, paint)
             }
             Glyph.SHIFT_LOCKED -> {
@@ -193,9 +238,15 @@ object KeyGlyphs {
                 paint.style = Paint.Style.FILL
                 canvas.drawRoundRect(capsBar, 3.5f, 3.5f, paint)
             }
-            Glyph.DELETE -> canvas.drawPath(delete, paint)
+            Glyph.DELETE -> {
+                paint.strokeWidth = 6.65f
+                canvas.drawPath(delete, paint)
+            }
             Glyph.ENTER -> canvas.drawPath(enter, paint)
-            Glyph.SEARCH -> canvas.drawPath(search, paint)
+            Glyph.SEARCH -> {
+                paint.strokeWidth = 6.35f
+                canvas.drawPath(search, paint)
+            }
             Glyph.SEND -> {
                 paint.strokeWidth = 5f
                 canvas.drawPath(send, paint)
@@ -203,11 +254,12 @@ object KeyGlyphs {
             Glyph.NEXT -> canvas.drawPath(next, paint)
             Glyph.DONE -> canvas.drawPath(done, paint)
             Glyph.EMOJI -> {
-                paint.strokeWidth = 6.5f
-                canvas.drawCircle(0f, 0f, 26.75f, paint)
+                // Gboard's: 60 x 60 px of ink, a 6 unit ring, 9 px eyes.
+                paint.strokeWidth = 5.98f
+                canvas.drawCircle(0f, 0f, 26.96f, paint)
                 paint.style = Paint.Style.FILL
-                canvas.drawCircle(-10.5f, -8.5f, 4.5f, paint)
-                canvas.drawCircle(10.5f, -8.5f, 4.5f, paint)
+                canvas.drawCircle(-10.51f, -7.53f, 4.5f, paint)
+                canvas.drawCircle(10.51f, -7.53f, 4.5f, paint)
                 canvas.drawPath(emojiMouth, paint)
             }
             Glyph.GLOBE -> {
@@ -231,6 +283,10 @@ object KeyGlyphs {
             Glyph.PI -> {
                 paint.style = Paint.Style.FILL
                 canvas.drawPath(pi, paint)
+            }
+            Glyph.DELTA -> {
+                paint.style = Paint.Style.FILL
+                canvas.drawPath(delta, paint)
             }
             Glyph.GEAR -> {
                 paint.style = Paint.Style.FILL_AND_STROKE
