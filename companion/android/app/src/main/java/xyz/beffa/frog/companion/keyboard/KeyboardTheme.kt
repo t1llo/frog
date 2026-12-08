@@ -33,10 +33,32 @@ enum class KeyboardThemeStyle(val id: String, val label: String, val fixedDark: 
     CRIMSON("crimson", "Crimson", fixedDark = true),
     FOREST("forest", "Forest", fixedDark = true),
     OCEAN("ocean", "Ocean", fixedDark = true),
-    VIOLET("violet", "Violet", fixedDark = true);
+    VIOLET("violet", "Violet", fixedDark = true),
+
+    // The first six colours of Gboard's Colors section, as Frog's own solid presets.
+    SLATE("slate", "Slate", fixedDark = false),
+    SLATE_DARK("slate_dark", "Slate Dark", fixedDark = true),
+    CLOUD("cloud", "Cloud", fixedDark = false),
+    STEEL("steel", "Steel", fixedDark = true),
+    RED("red", "Red", fixedDark = true),
+    GREEN("green", "Green", fixedDark = true),
+
+    // "My themes": the user's own colours ([MyThemeStore]); dark or light follows their background.
+    MY1("my1", "My theme 1"),
+    MY2("my2", "My theme 2"),
+    MY3("my3", "My theme 3"),
+    MY4("my4", "My theme 4"),
+    MY5("my5", "My theme 5"),
+    MY6("my6", "My theme 6");
+
+    /** One of the "My themes" slots. */
+    val isMine: Boolean get() = this in MY_SLOTS
 
     companion object {
         fun byId(id: String?): KeyboardThemeStyle = entries.firstOrNull { it.id == id } ?: DYNAMIC
+
+        /** The "My themes" slots, in slot order. */
+        val MY_SLOTS: List<KeyboardThemeStyle> by lazy { listOf(MY1, MY2, MY3, MY4, MY5, MY6) }
     }
 }
 
@@ -190,8 +212,15 @@ internal object KeyboardPalettes {
         if (style == KeyboardThemeStyle.DYNAMIC && Build.VERSION.SDK_INT >= 31) {
             return dynamicPalette(context, dark)
         }
+        if (style.isMine) {
+            MyThemeStore(context).get(style)?.let { return customPalette(it) }
+        }
         return fixedPalette(style, dark)
     }
+
+    /** A "My themes" keyboard: the solid presets' recipe, with ink for its own background. */
+    fun customPalette(theme: MyTheme): Palette =
+        solidPalette(theme.background.toLong() and 0xFFFFFFFFL, theme.key.toLong() and 0xFFFFFFFFL, theme.accent.toLong() and 0xFFFFFFFFL, theme.dark)
 
     /**
      * [style]'s palette without wallpaper colours: Dynamic Color falls back to Clean, Material You's
@@ -213,6 +242,16 @@ internal object KeyboardPalettes {
             KeyboardThemeStyle.FOREST -> solidPalette(0xFF2E6B43, 0xFF3F8257, 0xFFCDEFD5, d)
             KeyboardThemeStyle.OCEAN -> solidPalette(0xFF1C4F8A, 0xFF2F66A6, 0xFFCFE3FF, d)
             KeyboardThemeStyle.VIOLET -> solidPalette(0xFF4E3A86, 0xFF64509E, 0xFFE4D9FF, d)
+            // Gboard's first Colors cards, sampled from its Theme page: background, space bar, enter.
+            KeyboardThemeStyle.SLATE -> solidPalette(0xFFECEFF1, 0xFFC9CED1, 0xFF4DB6AC, d)
+            KeyboardThemeStyle.SLATE_DARK -> solidPalette(0xFF263238, 0xFF3B464C, 0xFF80CBC4, d)
+            KeyboardThemeStyle.CLOUD -> solidPalette(0xFFF8F9FA, 0xFFE1E2E2, 0xFF1A73E8, d)
+            KeyboardThemeStyle.STEEL -> solidPalette(0xFF363B40, 0xFF4A4F54, 0xFF8AB4F8, d)
+            KeyboardThemeStyle.RED -> solidPalette(0xFFC62828, 0xFFD23E3E, 0xFFFFCDD2, d)
+            KeyboardThemeStyle.GREEN -> solidPalette(0xFF43A047, 0xFF56A95A, 0xFFC8E6C9, d)
+            // A "My themes" slot without colours in reach (no Context, or an empty slot).
+            KeyboardThemeStyle.MY1, KeyboardThemeStyle.MY2, KeyboardThemeStyle.MY3,
+            KeyboardThemeStyle.MY4, KeyboardThemeStyle.MY5, KeyboardThemeStyle.MY6 -> cleanPalette(d)
         }
     }
 
@@ -225,7 +264,8 @@ internal object KeyboardPalettes {
         val k = key.toInt()
         val a = accent.toInt()
         val ink = if (dark) 0xFFF1F3F4.toInt() else 0xFF1B1C1F.toInt()
-        val onAccent = if (luminance(a) > 0.4f) 0xFF1B1C1F.toInt() else 0xFFFFFFFF.toInt()
+        // White on mid blues such as #1A73E8 (0.41), dark ink on light accents.
+        val onAccent = if (luminance(a) > 0.45f) 0xFF1B1C1F.toInt() else 0xFFFFFFFF.toInt()
         val special = mix(k, a, 0.18f)
         return Palette(
             background = bg,
