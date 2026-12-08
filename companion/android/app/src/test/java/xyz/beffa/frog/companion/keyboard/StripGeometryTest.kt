@@ -129,4 +129,19 @@ class StripGeometryTest {
         near(69f, g.leftAnchorX, 1f)
         near(1010.5f, g.rightAnchorX, 1f)
     }
+
+    @Test fun menuDiscMatchesGboards() {
+        // Gboard's ⊞ disc: 102 px at x 18-119, y 1530-1631 (centre 69, 1581), in every bar state.
+        assertEquals(51f, g.menuDiscRadius, 0.01f)
+        // Centred on the bar's left anchor, within a pixel of Gboard's.
+        near(69f, g.menuDiscCenterX, 1f)
+        near(1581f, stripTop + g.rowCenter, 1f)
+        assertEquals(g.leftAnchorX, g.menuDiscCenterX, 0f)
+        // One-handed it follows the bar's control scale: Gboard's 95-96 px disc centred 64.5 px in.
+        val s = OneHandedGeometry.STRIP_CONTROL_SCALE
+        val oh = StripGeometry(948f, 143f, 3f, 330f / 411f, 60f, 6f, controlScale = s)
+        near(48f, oh.menuDiscRadius, 0.5f)
+        assertEquals(51f * s, oh.menuDiscRadius, 0.01f)
+        near(64.5f, oh.menuDiscCenterX, 0.5f)
+    }
 }

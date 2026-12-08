@@ -19,7 +19,7 @@ import kotlin.math.round
 
 /**
  * 1:1 Gboard-style top bar. What it shows comes from [StripModeRules] ([mode]):
- * - Toolbar: Gboard's ⊞ apps grid (18.7 dp glyph centred 22.8 dp from the edge), the pinned [tools] on
+ * - Toolbar: Gboard's ⊞ button (a 34 dp accent disc centred 22.8 dp from the edge), the pinned [tools] on
  *   Gboard's 7-slot pitch, and a 34 dp round tonal button where Gboard has its mic. In Frog it is the
  *   Mac button, green while a Mac is connected; it stays in place while typing.
  * - Suggestions: Gboard's 3 slots (48.3dp..width-52.5dp, the centre one 36% wide; the typed word left,
@@ -618,13 +618,19 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         canvas.drawPath(pointer, paint)
     }
 
+    /**
+     * Gboard's ⊞ features button: in every bar state an accent disc (the Enter key's colour) with the
+     * outlined grid in the on-accent colour; pressed, the disc darkens toward the ink.
+     */
     private fun drawLeftMenuButton(canvas: Canvas, cy: Float) {
-        val cx = leftAnchorX
-        if (pressedArea == Area.MENU) {
-            paint.color = theme.pressedKey
-            canvas.drawCircle(cx, cy, toolR, paint)
+        val cx = geometry.menuDiscCenterX
+        paint.color = if (pressedArea == Area.MENU) {
+            ColorUtils.blendARGB(theme.enterKey, theme.ink, StripGeometry.MENU_DISC_PRESSED_TINT)
+        } else {
+            theme.enterKey
         }
-        ToolbarIcons.draw(canvas, ToolbarIcons.Kind.GRID, cx, cy, iconBox, theme.ink, iconPaint)
+        canvas.drawCircle(cx, cy, geometry.menuDiscRadius, paint)
+        ToolbarIcons.draw(canvas, ToolbarIcons.Kind.GRID, cx, cy, iconBox, theme.onEnterKey, iconPaint)
     }
 
     private fun drawMacButton(canvas: Canvas, cy: Float) {
