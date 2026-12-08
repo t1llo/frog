@@ -1,9 +1,11 @@
 Copyright 2015 The Google Sans Flex Authors (https://github.com/googlefonts/googlesans-flex)
 
-Frog Keyboard bundles two static instances of the Google Sans Flex variable font, made with
-fontTools (companion/android/tools/key_font/instance_key_font.py) and subset to the characters
-the keyboard draws: google_sans_flex_regular.ttf (wght 380, wdth 86, opsz 15) and
-google_sans_flex_medium.ttf (wght 485, wdth 100, opsz 15). They are Modified Versions under the
+Frog Keyboard bundles four fonts made from the Google Sans Flex variable font with fontTools
+(companion/android/tools/key_font/instance_key_font.py), each subset to the characters the
+keyboard draws: the static instances google_sans_flex_regular.ttf (wght 380, wdth 86, opsz 15)
+and google_sans_flex_medium.ttf (wght 485, wdth 100, opsz 15), and "Frog Key Sans"
+(key_label_regular.ttf, key_label_medium.ttf), the same instances with some glyphs taken from
+other locations of the variable font, scaled or raised. They are Modified Versions under the
 licence below and keep its terms; no Reserved Font Name is declared.
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
