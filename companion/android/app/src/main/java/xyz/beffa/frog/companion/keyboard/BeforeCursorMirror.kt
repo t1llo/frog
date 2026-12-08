@@ -97,6 +97,21 @@ class BeforeCursorMirror {
         expect(end)
     }
 
+    /**
+     * The keyboard replaced [old], right before the cursor, with [new] ("the " back to "teh " on an undone
+     * correction, ". " back to two spaces). The cursor may end where it was, so the editor's report alone
+     * would not show the change: without this the mirror would keep the old text. Dropped when the mirror
+     * does not end in [old] (it no longer matches the editor) or a word is being composed.
+     */
+    fun replaced(old: CharSequence, new: CharSequence) {
+        val t = text ?: return
+        if (composingLength != 0 || !t.endsWith(old)) {
+            clear()
+            return
+        }
+        committed(new, deletedBefore = old.length)
+    }
+
     /** The last [length] chars before the cursor became the word being composed (setComposingRegion). */
     fun recomposed(length: Int) {
         val t = text ?: return

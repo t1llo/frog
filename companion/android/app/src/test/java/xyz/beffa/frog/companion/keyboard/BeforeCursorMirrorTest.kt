@@ -93,4 +93,77 @@ class BeforeCursorMirrorTest {
         m.remember(null, 64, 3)
         assertNull(m.at(3, 3))
     }
+
+    /**
+     * Undoing "teh" -> "the " puts back "teh " of the same length, so the editor's report alone looks like
+     * nothing changed. The mirror follows the swap: the Delete after it and the word recomposed from it
+     * see "teh", not "the" (which a recompose would have written over the undone word).
+     */
+    @Test fun followsAnUndoneCorrectionThroughDeleteAndRecompose() {
+        val m = BeforeCursorMirror()
+        m.remember("I said ", requested = 64, cursor = 7)
+        for (n in 1..3) m.composing(n)
+        m.committed("the ")
+        m.replaced("the ", "teh ")
+        assertTrue(m.onSelection(11, 11))
+        val before = m.at(11, 11)!!
+        assertEquals("I said teh ", before.toString())
+        m.deleted(before, 1, cursor = 11, complete = true)
+        assertTrue(m.onSelection(10, 10))
+        val word = TextRules.wordBefore(m.at(10, 10)!!)
+        assertEquals("teh", word)
+        m.recomposed(word.length)
+        assertEquals("I said ", m.known().toString())
+    }
+
+    @Test fun followsTheDoubleSpaceRevert() {
+        val m = BeforeCursorMirror()
+        m.remember("ok", requested = 64, cursor = 2)
+        m.committed(" ")
+        m.committed(". ", deletedBefore = 1)
+        m.replaced(". ", "  ")
+        assertEquals("ok  ", m.at(4, 4).toString())
+        assertTrue(m.onSelection(4, 4))
+    }
+
+    @Test fun aReplacementOfTextItDoesNotHoldDropsIt() {
+        val m = BeforeCursorMirror()
+        m.remember("I said the ", requested = 64, cursor = 11)
+        m.replaced("then ", "than ")
+        assertNull(m.known())
+        // Nor while a word is being composed after it.
+        m.remember("I said ", requested = 64, cursor = 7)
+        m.composing(2)
+        m.replaced(" ", "")
+        assertNull(m.known())
+    }
+
+    @Test fun followsDeletesInsideTheComposingWord() {
+        val m = BeforeCursorMirror()
+        m.remember("so ", requested = 64, cursor = 3)
+        for (n in 1..4) m.composing(n)
+        assertTrue(m.onSelection(7, 7))
+        // Delete taps shorten the word; their reports stay the keyboard's own.
+        m.composing(3)
+        assertTrue(m.onSelection(6, 6))
+        m.composing(0)
+        assertTrue(m.onSelection(3, 3))
+        assertEquals("so ", m.at(3, 3).toString())
+    }
+
+    @Test fun followsAGlidedWordAndItsSpace() {
+        val m = BeforeCursorMirror()
+        m.remember("see", requested = 64, cursor = 3)
+        // A glide after "see": the space, then the glided word composing, then finished before the next word.
+        m.committed(" ")
+        m.composing(3)
+        assertTrue(m.onSelection(7, 7))
+        m.committed("you")
+        m.committed(" ")
+        assertEquals("see you ", m.at(8, 8).toString())
+        // A glided word committed outright (no suggestions) goes whole on the first Delete.
+        m.committed("there")
+        m.replaced("there", "")
+        assertEquals("see you ", m.at(8, 8).toString())
+    }
 }
