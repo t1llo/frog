@@ -846,6 +846,23 @@ class KeyTouchMachineTest {
         assertFalse(events.contains("switch:LANGUAGE"))
     }
 
+    @Test fun everyLongPressGivesExactlyOneHaptic() {
+        board.rows = place(lettersWithGlobe)
+        machine.config.spaceLongPressEnabled = true
+        fun longPress(key: String, at: Long): List<String> {
+            events.clear()
+            down(0, key, at)
+            runTimersUntil(at + 1_000)
+            lift(0, at + 1_100)
+            return events.filter { it.startsWith("haptic:") }
+        }
+        assertEquals(listOf("haptic:LONG_PRESS"), longPress("e", 0))
+        assertEquals(listOf("haptic:LONG_PRESS"), longPress("SPACE", 5_000))
+        assertEquals(listOf("haptic:LONG_PRESS"), longPress("LANGUAGE", 10_000))
+        // The down feedback is separate (key sound / press haptic), once per key.
+        assertEquals(1, events.count { it.startsWith("feedback:") })
+    }
+
     @Test fun globeTapSwitchesLanguageOnRelease() {
         board.rows = place(lettersWithGlobe)
         down(0, "LANGUAGE", 0)

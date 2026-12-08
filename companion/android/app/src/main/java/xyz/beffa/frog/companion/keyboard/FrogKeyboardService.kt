@@ -1015,11 +1015,10 @@ class FrogKeyboardService :
 
     /**
      * Long-press on space or the globe: Gboard's language switcher card, only with 2+ languages (with
-     * one, Gboard's held space does nothing).
+     * one, Gboard's held space does nothing). The touch machine already gave the one long-press haptic.
      */
     override fun onSpaceLongPress() {
         if (emojiSearchActive || suggestionLanguages.size < 2) return
-        if (prefs.vibrate) keys?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         languagePopup?.show(suggestionLanguages, primaryLanguage)
     }
 
