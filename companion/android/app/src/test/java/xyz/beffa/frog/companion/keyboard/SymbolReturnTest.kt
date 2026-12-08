@@ -13,7 +13,7 @@ import org.junit.Test
 class SymbolReturnTest {
     private var page = "letters"
     private var chordHeld = false
-    private val rule = SymbolReturn(chordHeld = { chordHeld })
+    private val rule = SymbolReturn(chordHeld = { chordHeld }, showingSymbols = { page == "symbols" || page == "more" })
 
     private fun returnToLetters() {
         rule.onLeaveSymbols()
@@ -179,5 +179,37 @@ class SymbolReturnTest {
         text("?")
         separator()
         assertEquals("letters", page)
+    }
+
+    @Test fun lettersPutUpElsewhereDropTheSymbolsState() {
+        // Emoji search (or any other path) shows the letters without calling onLeaveSymbols.
+        switch(KeyType.TO_SYMBOLS)
+        text("1")
+        page = "letters"
+        assertFalse(rule.inSymbols)
+        assertFalse(rule.shouldReturnOnSeparator())
+        assertFalse(rule.onTyped("'"))
+        // The next ?123 starts over at "symbol begin": Space stays on the symbols.
+        switch(KeyType.TO_SYMBOLS)
+        separator()
+        assertEquals("symbols", page)
+    }
+
+    @Test fun lettersPutUpElsewhereFromSymbolBegin() {
+        switch(KeyType.TO_SYMBOLS)
+        page = "letters"
+        text("a")
+        separator()
+        assertEquals("letters", page)
+        assertFalse(rule.inSymbols)
+    }
+
+    @Test fun withoutAPageCheckTheStateIsKept() {
+        // The default (no page check) keeps the pure LatinIME state.
+        val bare = SymbolReturn()
+        bare.onEnterSymbols()
+        assertFalse(bare.onTyped("1"))
+        assertTrue(bare.shouldReturnOnSeparator())
+        assertTrue(bare.inSymbols)
     }
 }
