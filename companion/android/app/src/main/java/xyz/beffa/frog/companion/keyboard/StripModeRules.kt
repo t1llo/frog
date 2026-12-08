@@ -242,8 +242,8 @@ enum class StripHit { NONE, MENU, MAC, CHIP, DIGIT, TOOLS, SUGGESTIONS }
 /**
  * The strip's measured layout in px, plain Kotlin so it is unit-tested. Numbers are Gboard's on a
  * 1080 px, 360 dp screen (3 px per dp): side anchors 22.8 / 23.2 dp in, the chip 32 dp tall and at
- * most 129.7 dp wide with its glyph centred 13.8 dp in and its text starting 28 dp in, digits of the
- * password number row over the top-row key centres.
+ * most 129.7 dp wide with its glyph centred 13.8 dp in and its text starting 28 dp in, the three
+ * suggestion slots and their dividers, digits of the password number row over the top-row key centres.
  */
 class StripGeometry(
     val width: Float,
@@ -256,8 +256,8 @@ class StripGeometry(
     /** Key area side padding ([KeyboardMetrics.sidePad]): the number row follows the key columns. */
     private val keySidePad: Float,
     /**
-     * Scale of the round side buttons and their anchors' inset ([KeyboardTheme.stripControlScale]):
-     * one-handed, Gboard's 96 px circles instead of 102.
+     * Scale of the round side buttons and their anchors' inset, and of the chip
+     * ([KeyboardTheme.stripControlScale]): one-handed, Gboard's 96 px circles instead of 102.
      */
     private val controlScale: Float = 1f,
 ) {
@@ -274,39 +274,104 @@ class StripGeometry(
     val menuDiscCenterX: Float get() = leftAnchorX
 
     // Chip ------------------------------------------------------------------------------------------
+    // Gboard scales the whole chip (height, radius, glyph, text and its paddings) like its round side
+    // buttons ([controlScale]): one-handed a 89 x 342 px chip, floating a 75 x 261 px one, its text
+    // 30 and 25 px tall instead of 32.
 
-    val chipHeight: Float get() = dp(CHIP_HEIGHT_DP)
+    val chipHeight: Float get() = dp(CHIP_HEIGHT_DP) * controlScale
     val chipTop: Float get() = round(rowCenter - chipHeight / 2f)
     val chipBottom: Float get() = chipTop + round(chipHeight)
-    val chipRadius: Float get() = dp(8f)
-    /** Square the chip glyph is drawn in (its board fills about 46 x 51 px of it at 3x). */
-    val chipIconBox: Float get() = dp(CHIP_ICON_BOX_DP)
+    val chipRadius: Float get() = dp(8f) * controlScale
+    /** Square the chip glyph is drawn in ([ChipGlyphs]: its board is 43 x 45 px of a 54 px box at 3x). */
+    val chipIconBox: Float get() = dp(CHIP_ICON_BOX_DP) * controlScale
 
-    /** Widest chip this strip allows: Gboard's 129.7 dp, kept clear of the side buttons. */
-    private val chipMaxWidth: Float get() = min(dp(CHIP_MAX_DP), width - 2f * (sideHit + dp(4f)))
+    /** The label's text size for [textSize], the unscaled [CHIP_TEXT_SP] in px. */
+    fun chipTextSize(textSize: Float): Float = textSize * controlScale
+
+    private val chipTextStart: Float get() = dp(CHIP_TEXT_DP) * controlScale
+    private val chipTextEnd: Float get() = dp(CHIP_END_DP) * controlScale
+
+    /**
+     * Widest chip this strip allows. Gboard's spans the same 3.64 key columns in every mode: 389 px
+     * over 106.8 px columns docked, 342 over 93.6 one-handed and 261 over 71.4 floating. At most its
+     * 129.7 dp (a wider phone keeps that), and clear of the side buttons.
+     */
+    private val chipMaxWidth: Float
+        get() = min(dp(CHIP_MAX_DP) * min(1f, keyColumn / dp(CHIP_REF_COLUMN_DP)), width - 2f * (sideHit + dp(4f)))
 
     /** True when text [textWidth] px wide fits the chip without an ellipsis. */
-    fun chipFits(textWidth: Float): Boolean = dp(CHIP_TEXT_DP) + textWidth + dp(CHIP_END_DP) <= chipMaxWidth
+    fun chipFits(textWidth: Float): Boolean = chipTextStart + textWidth + chipTextEnd <= chipMaxWidth
 
     /** Chip width for a label [textWidth] px wide (null when the strip is too narrow for any chip). */
     fun chipWidth(textWidth: Float): Float? {
         val max = chipMaxWidth
-        if (max < dp(64f)) return null
-        return (dp(CHIP_TEXT_DP) + textWidth + dp(CHIP_END_DP)).coerceIn(dp(64f), max)
+        val least = dp(CHIP_MIN_DP) * controlScale
+        if (max < least) return null
+        return (chipTextStart + textWidth + chipTextEnd).coerceIn(least, max)
     }
 
     /** Gboard centres the chip on its left pixel column: 345..733 for its 389 px chip. */
     fun chipLeft(chipWidth: Float): Float = floor((width - chipWidth) / 2f)
-    fun chipIconCenterX(chipLeft: Float): Float = chipLeft + dp(CHIP_ICON_DP)
-    fun chipTextX(chipLeft: Float): Float = chipLeft + dp(CHIP_TEXT_DP)
+    fun chipIconCenterX(chipLeft: Float): Float = chipLeft + dp(CHIP_ICON_DP) * controlScale
+    fun chipTextX(chipLeft: Float): Float = chipLeft + chipTextStart
 
     /**
      * Right edge the label may reach. A long clip's label (with its ellipsis) may run to 32 px before
-     * the edge: 273 px of the widest chip, midway between "Call Anna b…" (261 px at 14.9 sp with its
-     * letter spacing) and "Call Anna ba…" (285 px), so a sub-pixel difference on a device cannot move
-     * the cut. "Call Anna back" is cut to Gboard's "Call Anna b…", whose ink ends 50 px before the edge.
+     * the edge: 273 px of the widest chip, between "Call Anna b…" (about 265 px at 14.9 sp with its
+     * letter spacing) and "Call Anna ba…" (about 289 px), so a sub-pixel difference on a device cannot
+     * move the cut. "Call Anna back" is cut to Gboard's "Call Anna b…", whose ink ends 50 px before the
+     * edge; one-handed to "Call Anna …" and floating to "Call Ann…", as Gboard's.
      */
-    fun chipTextLimit(chipRight: Float, fits: Boolean): Float = chipRight - dp(if (fits) CHIP_END_DP else CHIP_ELLIPSIS_END_DP)
+    fun chipTextLimit(chipRight: Float, fits: Boolean): Float =
+        chipRight - dp(if (fits) CHIP_END_DP else CHIP_ELLIPSIS_END_DP) * controlScale
+
+    // Masked chip: Gboard draws a password field's or a sensitive clip's label as one round dot per
+    // character, 10.3 px across on an 18 px pitch, each centred in its 18 px (rest_password: 14 dots for
+    // "Call Anna back", a 372 px chip).
+
+    /** Width of a masked label of [count] dots. */
+    fun maskLabelWidth(count: Int): Float = count * maskDotPitch
+
+    val maskDotPitch: Float get() = dp(MASK_DOT_PITCH_DP) * controlScale
+    val maskDotRadius: Float get() = dp(MASK_DOT_DIAMETER_DP) * controlScale / 2f
+
+    /** How many of [count] dots fit in [avail] px of label. */
+    fun maskDotsThatFit(count: Int, avail: Float): Int = min(count, floor(avail / maskDotPitch).toInt()).coerceAtLeast(0)
+
+    /** Centre of dot [i] of a label starting at [textX]. */
+    fun maskDotCenterX(textX: Float, i: Int): Float = textX + maskDotPitch * (i + 0.5f)
+
+    /** The dots' centre line, a little below the chip's middle like a bullet's. */
+    fun maskDotCenterY(chipCenterY: Float): Float = chipCenterY + dp(MASK_DOT_DY_DP) * controlScale
+
+    // Suggestions ------------------------------------------------------------------------------------
+
+    /** Left edge of the suggestion slots (Gboard: 129.5 px of 1080). */
+    val suggestionLeft: Float get() = dp(SUGGESTION_LEFT_DP * widthScale)
+
+    /** Right edge of the suggestion slots (Gboard: 943.4 px of 1080). */
+    val suggestionRight: Float get() = width - dp(SUGGESTION_RIGHT_DP * widthScale)
+
+    /**
+     * Left edge of suggestion slot [i] (0..2); [i] = 3 gives the right edge of the last slot. The side
+     * slots are equally wide and the centre one takes [CENTRE_SHARE] (Gboard: 260 | 293 | 260 px).
+     */
+    fun slotEdge(i: Int): Float {
+        val side = (suggestionRight - suggestionLeft) * (1f - CENTRE_SHARE) / 2f
+        return when (i) {
+            0 -> suggestionLeft
+            1 -> suggestionLeft + side
+            2 -> suggestionRight - side
+            else -> suggestionRight
+        }
+    }
+
+    /**
+     * The divider before slot [i] (1 or 2), as Gboard draws it: 1 dp wide, starting at the slot's left
+     * edge (x 390..392 and 683..685 at 1080 px), not centred on it.
+     */
+    fun dividerLeft(i: Int): Float = round(slotEdge(i))
+    fun dividerRight(i: Int): Float = round(slotEdge(i) + dp(DIVIDER_DP * widthScale))
 
     // Password number row ------------------------------------------------------------------------------
 
@@ -364,13 +429,33 @@ class StripGeometry(
         /** Room after a label that fits ("Undo": 225 px chip). */
         const val CHIP_END_DP = 12f
         const val CHIP_ELLIPSIS_END_DP = 32f / 3f
+        /** Narrowest chip ("Undo" and short clips are wider). */
+        const val CHIP_MIN_DP = 64f
+        /** The key column the widest chip is measured against: a 360 dp phone's, (360 - 2 x 2) / 10 dp. */
+        const val CHIP_REF_COLUMN_DP = 35.6f
+
+        /** Masked label dots (rest_password): 18 px apart, 10.3 px across, centred 1.4 px below the chip's middle. */
+        const val MASK_DOT_PITCH_DP = 6f
+        const val MASK_DOT_DIAMETER_DP = 10.33f / 3f
+        const val MASK_DOT_DY_DP = 1.38f / 3f
 
         /**
-         * Gboard's chip text, regular weight: "Call" 69 x 34 px and "Call Anna b…" 253 px of ink at 3x,
-         * which the key face draws at 14.9 sp with 0.0125 em between letters.
+         * Gboard's chip text: "Call" 69 x 34 px and "Call Anna b…" 253 px and 2014 of ink at 3x, which
+         * Frog Strip Sans (res/font/strip_chip.ttf) draws at 14.9 sp with 0.0125 em between letters.
          */
         const val CHIP_TEXT_SP = 14.9f
         const val CHIP_LETTER_SPACING = 0.0125f
+
+        /**
+         * The suggestion slots at 411 dp ([KeyboardTheme.widthScale]): Gboard's divider left pixels are
+         * x 390 and 683 and its outer words centre on 259.8 and 813.2 at 1080 px, so the slots run from
+         * 129.5 to 943.4 px with the centre one 36% of that.
+         */
+        const val SUGGESTION_LEFT_DP = 49.3f
+        const val SUGGESTION_RIGHT_DP = 52f
+        const val CENTRE_SHARE = 0.36f
+        /** Gboard's 3 px divider at 1080 px. */
+        const val DIVIDER_DP = 1.1f
 
         /**
          * Suggestion words, scaled by [KeyboardTheme.widthScale]: "helo" 98 x 43 px and "th" 44 x 42 px in

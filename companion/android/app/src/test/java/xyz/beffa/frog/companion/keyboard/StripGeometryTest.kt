@@ -76,6 +76,96 @@ class StripGeometryTest {
         assertEquals(54f, g.chipIconBox)
         // The board outline covers 20 of the glyph's 24 units.
         near(45f, g.chipIconBox * 20f / 24f, 1f)
+        // One-handed the box scales with the chip (Gboard's 96 / 102 controls).
+        assertEquals(54f * OneHandedGeometry.STRIP_CONTROL_SCALE, oneHanded.chipIconBox, 0.01f)
+    }
+
+    // The chip one-handed and floating -----------------------------------------------------------------------
+
+    /** One-handed: a 948 px keyboard, the full keyboard's 6 px key side pad (93.6 px key columns). */
+    private val oneHanded = StripGeometry(948f, 143f, 3f, 330f / 411f, 61.5f, 6f, controlScale = OneHandedGeometry.STRIP_CONTROL_SCALE)
+
+    /** Floating: a 743 px keyboard with 14.3 px key side pads (71.4 px key columns), controls at 80 / 102. */
+    private val floating = StripGeometry(743f, 120f, 3f, 250f / 411f, 51f, 14.3f, controlScale = 80f / 102f)
+
+    // Advances of the labels in Frog Strip Sans Chip with the chip's letter spacing: "Call Anna b…" at the
+    // docked 44.7 px; "Call Anna …" at the one-handed size; "Call Ann…" and "Call Anna…" floating.
+    private val callAnnaB = 261.1f
+    private val callAnnaSpace = 220.5f
+    private val callAnn = 156.5f
+    private val callAnnaDot = 175.5f
+
+    @Test fun oneHandedChipScalesWithTheControls() {
+        // Gboard one-handed: a 342 x 89 px chip whose label reads "Call Anna …".
+        val w = oneHanded.chipWidth(1000f)!!
+        near(343f, Math.round(w).toFloat(), 2f)
+        near(89f, oneHanded.chipBottom - oneHanded.chipTop, 1f)
+        near(24f * OneHandedGeometry.STRIP_CONTROL_SCALE, oneHanded.chipRadius, 0.01f)
+        val left = oneHanded.chipLeft(w)
+        val text = oneHanded.chipTextSize(44.7f) / 44.7f
+        val avail = oneHanded.chipTextLimit(left + Math.round(w), fits = false) - oneHanded.chipTextX(left)
+        assertTrue("room $avail", avail >= callAnnaSpace + 3f && avail < callAnnaB * text - 3f)
+    }
+
+    @Test fun floatingChipScalesWithTheControls() {
+        // Gboard floating: a 261 x 75 px chip whose label reads "Call Ann…".
+        val w = floating.chipWidth(1000f)!!
+        near(261f, Math.round(w).toFloat(), 3f)
+        near(75f, floating.chipBottom - floating.chipTop, 1f)
+        val left = floating.chipLeft(w)
+        val avail = floating.chipTextLimit(left + Math.round(w), fits = false) - floating.chipTextX(left)
+        assertTrue("room $avail", avail >= callAnn + 3f && avail < callAnnaDot - 3f)
+    }
+
+    @Test fun dockedChipIsUnchanged() {
+        val w = g.chipWidth(1000f)!!
+        assertEquals(389, Math.round(w))
+        assertEquals(345f, g.chipLeft(w))
+        assertEquals(44.7f, g.chipTextSize(44.7f), 0f)
+    }
+
+    // The masked chip ----------------------------------------------------------------------------------------
+
+    @Test fun maskedChipIsGboardsDots() {
+        // rest_password: 14 dots for "Call Anna back", 10.3 px across on an 18 px pitch, a 372 px chip at x 354.
+        val label = g.maskLabelWidth(14)
+        val w = g.chipWidth(label)!!
+        near(372f, w, 2f)
+        assertTrue(g.chipFits(label))
+        val left = g.chipLeft(w)
+        assertEquals(354f, left)
+        near(18f, g.maskDotPitch, 0.3f)
+        near(10.33f, 2f * g.maskDotRadius, 0.2f)
+        val textX = g.chipTextX(left)
+        // Dot centres 447, 465 … 681, a little below the chip's middle.
+        near(447f, g.maskDotCenterX(textX, 0), 0.5f)
+        near(681f, g.maskDotCenterX(textX, 13), 0.5f)
+        near(1582.4f, g.maskDotCenterY(1581f), 0.3f)
+        // All of them fit before the chip's end padding; a narrow chip draws as many as fit.
+        val limit = g.chipTextLimit(left + Math.round(w), fits = true)
+        assertEquals(14, g.maskDotsThatFit(14, limit - textX))
+        assertEquals(3, g.maskDotsThatFit(14, 60f))
+        assertEquals(0, g.maskDotsThatFit(14, -5f))
+    }
+
+    // Suggestion slots ---------------------------------------------------------------------------------------
+
+    @Test fun suggestionSlotsAndDividersMatchGboards() {
+        // typing_partial / typo_helo: slots 129.5..943.4 px, 260 | 293 | 260 wide; dividers from the
+        // slot's left edge, left pixels 390 and 683, 1 dp wide.
+        near(129.5f, g.slotEdge(0), 0.5f)
+        near(943.4f, g.slotEdge(3), 0.5f)
+        near(260f, g.slotEdge(1) - g.slotEdge(0), 1f)
+        near(293f, g.slotEdge(2) - g.slotEdge(1), 1f)
+        near(260f, g.slotEdge(3) - g.slotEdge(2), 1f)
+        assertEquals(390f, g.dividerLeft(1))
+        assertEquals(683f, g.dividerLeft(2))
+        assertEquals(393f, g.dividerRight(1))
+        assertEquals(686f, g.dividerRight(2))
+        // The slots' centres, where the words are centred: Gboard's word centres within a pixel.
+        near(259.8f, (g.slotEdge(0) + g.slotEdge(1)) / 2f, 1f)
+        near(536.5f, (g.slotEdge(1) + g.slotEdge(2)) / 2f, 1f)
+        near(813.2f, (g.slotEdge(2) + g.slotEdge(3)) / 2f, 1f)
     }
 
     @Test fun chipTextMatchesGboardsCapHeight() {
