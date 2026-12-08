@@ -2452,7 +2452,7 @@ class FrogKeyboardService :
         glideLive.firstOrNull()?.let { return GlideRules.liveSlots(it) }
         val word = glideSession.word ?: return null
         if (suggestionsOff || composing.isNotEmpty()) return null
-        val emoji = glideEngine?.emojiFor(word).orEmpty().filter(::canDrawEmoji)
+        val emoji = glideEngine?.emojiFor(word, EmojiData.catalogOrNull()).orEmpty().filter(::canDrawEmoji)
         return GlideRules.afterGlideSlots(word, glideSession.alternatives, emoji)
     }
 

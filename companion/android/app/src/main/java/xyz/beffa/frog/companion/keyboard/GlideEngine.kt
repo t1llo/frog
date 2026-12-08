@@ -9,6 +9,7 @@ import xyz.beffa.frog.companion.keyboard.glide.CoreWords
 import xyz.beffa.frog.companion.keyboard.glide.GestureDecoder
 import xyz.beffa.frog.companion.keyboard.glide.GlideIndex
 import xyz.beffa.frog.companion.keyboard.glide.GlideLexicon
+import xyz.beffa.frog.companion.keyboard.glide.GlideRules
 import xyz.beffa.frog.companion.keyboard.glide.LearnedLexicon
 
 /**
@@ -87,14 +88,15 @@ class GlideEngine {
     }
 
     /**
-     * Emoji for a glided [word], from the first language that has some: only those whose CLDR keywords
-     * hold the word, as Gboard after a glide ("world" -> 🌎 🌍, nothing for "hello"). Main thread.
+     * Emoji for a glided [word], from the first language that has some (its strict lookup), of those
+     * only the ones that depict something ([GlideRules.afterGlideEmoji] with the panel's [catalog]), as
+     * Gboard after a glide: globes for "world", nothing for "hello". Main thread.
      */
-    fun emojiFor(word: String): List<String> {
+    fun emojiFor(word: String, catalog: EmojiCatalog?): List<String> {
         val current = indexes ?: return emptyList()
         for (source in current.sources) {
             val emoji = source.emojiFor(word, strict = true)
-            if (emoji.isNotEmpty()) return emoji
+            if (emoji.isNotEmpty()) return GlideRules.afterGlideEmoji(emoji, catalog)
         }
         return emptyList()
     }

@@ -1,5 +1,6 @@
 package xyz.beffa.frog.companion.keyboard.glide
 
+import xyz.beffa.frog.companion.keyboard.EmojiCatalog
 import xyz.beffa.frog.companion.keyboard.ShiftState
 import xyz.beffa.frog.companion.keyboard.TextRules
 import java.util.Locale
@@ -66,20 +67,40 @@ object GlideRules {
      * The strip once a glided [word] is typed, as Gboard shows it, nothing bold: with emoji for the word,
      * its two best [alternatives] then up to two emoji ("would | works | 🌎 🌍"); without, the word
      * centred between them ("help | hello | hey"). [emoji] must already be ones the phone can draw.
-     * The decoder finds two alternatives whenever its lexicon has any
-     * ([GestureDecoder.decodeWithAlternatives]); should it find only one, the word takes the second
-     * word slot rather than leaving it blank ("would | world | 🌎 🌍").
+     *
+     * A word slot is never left blank beside a filled one. The decoder finds two alternatives whenever
+     * its lexicon has any ([GestureDecoder.decodeWithAlternatives]); with only one, the word takes the
+     * second word slot beside its emoji ("would | world | 🌎 🌍"); with too few to fill the strip, the
+     * word shows alone and centred, the strip's shape while the glide was drawn ([liveSlots]).
      */
     fun afterGlideSlots(word: String, alternatives: List<String>, emoji: List<String>): TextRules.StripSlots {
         val others = alternatives.filter { offers(it, word) }.distinct()
-        val first = others.getOrElse(0) { "" }
-        val second = others.getOrElse(1) { "" }
         val shown = emoji.take(MAX_EMOJI)
         return when {
-            shown.isNotEmpty() && second.isNotEmpty() -> TextRules.StripSlots(listOf(first, second, ""), autoIndex = -1, emoji = shown)
-            shown.isNotEmpty() -> TextRules.StripSlots(listOf(first, word, ""), autoIndex = -1, emoji = shown)
-            else -> TextRules.StripSlots(listOf(first, word, second), autoIndex = -1)
+            shown.isNotEmpty() && others.size >= 2 -> TextRules.StripSlots(listOf(others[0], others[1], ""), autoIndex = -1, emoji = shown)
+            shown.isNotEmpty() && others.size == 1 -> TextRules.StripSlots(listOf(others[0], word, ""), autoIndex = -1, emoji = shown)
+            others.size >= 2 -> TextRules.StripSlots(listOf(others[0], word, others[1]), autoIndex = -1)
+            else -> TextRules.StripSlots(listOf("", word, ""), autoIndex = -1)
         }
+    }
+
+    /**
+     * The emoji the strip offers after a glide, from [emoji] (the word's, best first): only those that
+     * depict something, things, animals, food, places, activities, symbols and flags, not the faces,
+     * hands and hearts ([EmojiCatalog.Group.SMILEYS], which holds them all) that react to a word. So
+     * "world" gets its globes and "hello" (👋 🤗) keeps the word slot, as on Gboard after a glide
+     * ("help | hello | hey" but "would | works | 🌎 🌍"). Nothing while [catalog] is still loading.
+     */
+    fun afterGlideEmoji(emoji: List<String>, catalog: EmojiCatalog?): List<String> {
+        if (emoji.isEmpty() || catalog == null) return emptyList()
+        return emoji.filter { e -> groupOf(catalog, e).let { it != null && it != EmojiCatalog.Group.SMILEYS } }
+    }
+
+    /** The panel group of [emoji] (a scan of a couple of thousand cells, for a couple of emoji per glide). */
+    private fun groupOf(catalog: EmojiCatalog, emoji: String): EmojiCatalog.Group? {
+        val cell = catalog.cellOf(emoji) ?: return null
+        for (category in catalog.categories) for (c in category.cells) if (c === cell) return category.group
+        return null
     }
 
     /**

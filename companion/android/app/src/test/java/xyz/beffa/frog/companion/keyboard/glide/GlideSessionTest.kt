@@ -74,10 +74,29 @@ class GlideSessionTest {
         val one = GlideRules.afterGlideSlots("world", listOf("world", "would"), listOf("🌎", "🌍"))
         assertEquals(listOf("would", "world", ""), one.words)
         assertEquals(listOf("🌎", "🌍"), one.emoji)
-        // With only the word itself it still shows, beside its emoji.
+        // With only the word itself it shows alone and centred, as while gliding: no blank word slot.
         val alone = GlideRules.afterGlideSlots("pizza", listOf("pizza"), listOf("🍕"))
         assertEquals(listOf("", "pizza", ""), alone.words)
-        assertEquals(listOf("🍕"), alone.emoji)
+        assertTrue(alone.emoji.isEmpty())
+    }
+
+    @Test fun noWordSlotIsEverBlankBesideAFilledOne() {
+        val pool = listOf("would", "works", "words")
+        for (n in 0..pool.size) for (e in 0..3) {
+            val alternatives = listOf("world") + pool.take(n)
+            val emoji = listOf("🌎", "🌍", "🌏").take(e)
+            val slots = GlideRules.afterGlideSlots("world", alternatives, emoji)
+            val label = "$n alternatives, $e emoji -> ${slots.words} ${slots.emoji}"
+            assertEquals(label, 3, slots.words.size)
+            val alone = slots.words == listOf("", "world", "") && slots.emoji.isEmpty()
+            val wordSlots = if (slots.emoji.isEmpty()) slots.words else slots.words.take(2)
+            assertTrue(label, alone || wordSlots.none { it.isEmpty() })
+            if (slots.emoji.isNotEmpty()) assertEquals(label, "", slots.words[2])
+            assertTrue(label, slots.words.count { it == "world" } <= 1)
+            // Whatever can fill the strip does: two alternatives always show, one shows beside emoji.
+            if (n >= 2) assertTrue(label, slots.words.containsAll(pool.take(2)))
+            if (n == 1 && e > 0) assertEquals(label, listOf("would", "world", ""), slots.words)
+        }
     }
 
     @Test fun withTwoAlternativesNoWordSlotIsEverBlank() {

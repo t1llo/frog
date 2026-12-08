@@ -18,8 +18,10 @@ fun interface GlideLexicon {
     fun emojiFor(word: String): List<String> = emptyList()
 
     /**
-     * [emojiFor], only the emoji whose CLDR keywords hold [word] when [strict] ("world" -> 🌎 🌍, but
-     * nothing for "hello", as Gboard after a glide). A lexicon that can't tell gives [emojiFor].
+     * [emojiFor], when [strict] only the emoji the word's CLDR name and keyword data give it, not a
+     * dictionary's own chat additions. A lexicon that can't tell gives [emojiFor]. (CLDR alone still
+     * gives "hello" 👋 🫂: the strip after a glide also keeps only emoji that depict something,
+     * [GlideRules.afterGlideEmoji].)
      */
     fun emojiFor(word: String, strict: Boolean): List<String> = emojiFor(word)
 
