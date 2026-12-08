@@ -56,6 +56,8 @@ class EmojiSearchBar(
     private var results: Array<String> = emptyArray()
     /** How much of the search the room above the keyboard holds; set while measuring. */
     private var fit = EmojiSearchLayout.Fit.FULL
+    /** Result columns the strip shows at once ([EmojiSearch.gridOrder] reads its rows a page at a time). */
+    private var pageColumns = EmojiSearch.GRID_PAGE_COLUMNS
 
     /** The best match, which the search key inserts; null when nothing shows. */
     val topResult: String? get() = ranked.firstOrNull()
@@ -114,6 +116,16 @@ class EmojiSearchBar(
             MeasureSpec.getSize(heightMeasureSpec)
         }
         applyFit(EmojiSearchLayout.fit(room, density))
+        if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+            val strip = MeasureSpec.getSize(widthMeasureSpec) - 2 * round(cardLeft).toInt()
+            val columns = EmojiSearchLayout.visibleColumns(strip, density)
+            if (columns != pageColumns) {
+                pageColumns = columns
+                results = gridOrder()
+                resultsView.forceLayout()
+                resultsView.invalidate()
+            }
+        }
         val h = round(dp(EmojiSearchLayout.heightDp(fit))).toInt()
         super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
     }
@@ -126,12 +138,14 @@ class EmojiSearchBar(
             height = round(dp(EmojiSearchLayout.resultsDp(next.rows))).toInt()
             topMargin = round(EmojiSearchLayout.cardTop(density, next)).toInt()
         }
-        results = EmojiSearch.gridOrder(ranked, fit.rows).toTypedArray()
+        results = gridOrder()
         resultsView.forceLayout()
         resultsView.invalidate()
         scroller.forceLayout()
         chrome.invalidate()
     }
+
+    private fun gridOrder(): Array<String> = EmojiSearch.gridOrder(ranked, fit.rows, pageColumns).toTypedArray()
 
     override fun onScrimTap() = listener.onCloseEmojiSearch()
 
@@ -142,7 +156,7 @@ class EmojiSearchBar(
         query = newQuery
         if (!sameResults) {
             ranked = emojis.toList()
-            results = EmojiSearch.gridOrder(ranked, fit.rows).toTypedArray()
+            results = gridOrder()
             resultsView.requestLayout()
             scroller.scrollTo(0, 0)
         }

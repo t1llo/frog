@@ -103,6 +103,21 @@ class EmojiSearchTest {
         assertEquals("🧶", all.first())
     }
 
+    @Test fun catFillsTheStripLikeGboardWithEveryLanguageOn() {
+        // Other keyboard languages' word starts ("Catar" 🇶🇦, "cattedrale" ⛪) come after English ones.
+        for (idx in listOf(all, index("en", "es"), index("en", "pt"), index("en", "it"))) {
+            val rows = visible(idx.search("cat"))
+            assertEquals(listOf("🧶", "🐅", "🐆", "🐈", "🐯", "🐱", "🐾", "😿"), rows[0])
+            assertEquals(listOf("😸", "😹", "😺", "😻", "😼", "😽", "😾", "🐛"), rows[1])
+        }
+        val es = index("en", "es").search("cat")
+        assertTrue(es.indexOf("🇶🇦") > es.indexOf("🐛"))
+        // A word start in the first language still beats it in a later one.
+        val spanishFirst = index("es", "en").search("cat")
+        assertTrue("🇶🇦" in spanishFirst)
+        assertTrue(spanishFirst.indexOf("🇶🇦") < spanishFirst.indexOf("🐛"))
+    }
+
     @Test fun commonQueriesHaveASensibleTopResult() {
         assertEquals("❤️", en.search("heart").first())
         assertEquals("🐕", en.search("dog").first())
@@ -129,6 +144,18 @@ class EmojiSearchTest {
         assertEquals(listOf(0, 3, 1, 4, 2), EmojiSearch.gridOrder(listOf(0, 1, 2, 3, 4), rows = 2))
         // One row: nothing to reorder.
         assertEquals(ranked, EmojiSearch.gridOrder(ranked, rows = 1))
+        // A wider strip shows 10 columns: its top row reads 0..9.
+        val wide = EmojiSearch.gridOrder(ranked, rows = 2, pageColumns = 10)
+        assertEquals((0 until 10).toList(), wide.filterIndexed { i, _ -> i % 2 == 0 })
+    }
+
+    @Test fun pageColumnsFollowTheStripWidth() {
+        // 360 dp at density 3: the strip between the 8 dp card margins shows 7.5 columns.
+        assertEquals(8, EmojiSearchLayout.visibleColumns(1080 - 2 * 24, 3f))
+        assertEquals(EmojiSearch.GRID_PAGE_COLUMNS, EmojiSearchLayout.visibleColumns(1080 - 2 * 24, 3f))
+        // 600 dp: 13 columns, the last one partly.
+        assertEquals(13, EmojiSearchLayout.visibleColumns((600 - 16) * 3, 3f))
+        assertEquals(1, EmojiSearchLayout.visibleColumns(0, 3f))
     }
 
     @Test fun foldIgnoresCaseAccentsAndLigatures() {

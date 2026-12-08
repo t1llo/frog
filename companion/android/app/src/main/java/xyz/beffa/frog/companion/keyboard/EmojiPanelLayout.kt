@@ -317,6 +317,10 @@ object EmojiSearchLayout {
     /** Width of the scrolling strip for [count] results. */
     fun contentWidth(count: Int, density: Float, rows: Int = RESULT_ROWS) = columns(count, rows) * RESULT_PITCH_DP * density
 
+    /** Result columns a strip [stripWidth] px wide shows, a partly shown one included (8 at 360 dp). */
+    fun visibleColumns(stripWidth: Int, density: Float): Int =
+        max(1, kotlin.math.ceil(stripWidth / (RESULT_PITCH_DP * density) - 0.01f).toInt())
+
     /** The result under ([x], [y]) in the strip's coordinates, or -1. */
     fun resultAt(x: Float, y: Float, count: Int, density: Float, rows: Int = RESULT_ROWS): Int {
         if (x < 0f || y < 0f || y >= resultsDp(rows) * density) return -1

@@ -12,7 +12,9 @@ import java.util.Locale
  * picks for the whole query in their written order (cat: 🧶 🐅 🐆 ...), an emoji named exactly the
  * query, emoji matching every query word whole, then emoji matching only word starts, then the picks
  * written as "last". Within a tier names beat keywords, the emoji used most comes first, and then
- * Unicode code-point order, which keeps families together (the cat faces 😸 to 😾).
+ * Unicode code-point order, which keeps families together (the cat faces 😸 to 😾). A word start in
+ * another keyboard language than the first counts for less than one in the first ("cat" finds 🐛
+ * caterpillar before 🇶🇦 "Catar" when Spanish is a second language); whole words count the same.
  * Accents and case are ignored ("coeur" finds ❤️ through "cœur").
  *
  * Built once off the main thread; [search] is a few binary searches, fast enough per keystroke.
@@ -60,7 +62,9 @@ class EmojiSearch private constructor(
                 val kind = wordKind[lo]
                 val s = when (kind) {
                     KIND_NAME -> if (exact) NAME_WORD else NAME_START
-                    else -> if (exact) KEYWORD_WORD else KEYWORD_START
+                    KIND_KEYWORD -> if (exact) KEYWORD_WORD else KEYWORD_START
+                    KIND_OTHER_NAME -> if (exact) NAME_WORD else OTHER_NAME_START
+                    else -> if (exact) KEYWORD_WORD else OTHER_KEYWORD_START
                 }
                 if (s > arr[ti]) arr[ti] = s
                 lo++
@@ -135,6 +139,7 @@ class EmojiSearch private constructor(
         private val exactKeyword = HashMap<String, MutableSet<Int>>()
         private val relatedFirst = HashMap<String, IntArray>()
         private val relatedLast = HashMap<String, IntArray>()
+        private var keywordFiles = 0
 
         private fun id(emoji: String): Int? {
             ids[emoji]?.let { return it }
@@ -146,8 +151,14 @@ class EmojiSearch private constructor(
             return id
         }
 
-        /** Adds one kw_<lang>.txt file: emoji TAB name TAB keyword|keyword... */
+        /**
+         * Adds one kw_<lang>.txt file: emoji TAB name TAB keyword|keyword... The first file added is
+         * the first keyboard language, whose word starts rank above the other languages' ones.
+         */
         fun addKeywords(text: String): Builder {
+            val first = keywordFiles++ == 0
+            val nameKind = if (first) KIND_NAME else KIND_OTHER_NAME
+            val keywordKind = if (first) KIND_KEYWORD else KIND_OTHER_KEYWORD
             for (line in text.lineSequence()) {
                 if (line.isEmpty() || line.isCommentLine()) continue
                 val parts = line.split('\t')
@@ -157,14 +168,14 @@ class EmojiSearch private constructor(
                 if (name.isNotEmpty()) {
                     if (names[e].isEmpty()) names[e] = name
                     exactName.getOrPut(name) { HashSet() }.add(e)
-                    for (w in tokenize(name)) entries.add(Triple(w, e, KIND_NAME))
+                    for (w in tokenize(name)) entries.add(Triple(w, e, nameKind))
                 }
                 if (parts.size > 2 && parts[2].isNotEmpty()) {
                     for (kw in parts[2].split('|')) {
                         val k = fold(kw)
                         if (k.isEmpty()) continue
                         exactKeyword.getOrPut(k) { HashSet() }.add(e)
-                        for (w in tokenize(k)) entries.add(Triple(w, e, KIND_KEYWORD))
+                        for (w in tokenize(k)) entries.add(Triple(w, e, keywordKind))
                     }
                 }
             }
@@ -205,12 +216,18 @@ class EmojiSearch private constructor(
         }
 
         fun build(): EmojiSearch {
-            // One entry per (word, emoji), keeping the stronger kind (name beats keyword).
+            // Per (word, emoji) only the kinds no other one beats both whole and as a word start: a
+            // first-language name beats everything, any other kind beats another language's keyword.
             entries.sortWith(compareBy<Triple<String, Int, Byte>> { it.first }.thenBy { it.second }.thenBy { it.third })
             val sorted = ArrayList<Triple<String, Int, Byte>>(entries.size)
+            var groupKind: Byte = -1
             for (t in entries) {
                 val prev = sorted.lastOrNull()
-                if (prev != null && prev.first == t.first && prev.second == t.second) continue
+                if (prev != null && prev.first == t.first && prev.second == t.second) {
+                    if (groupKind == KIND_NAME || t.third == KIND_OTHER_KEYWORD || t.third == prev.third) continue
+                } else {
+                    groupKind = t.third
+                }
                 sorted.add(t)
             }
             val orderArr = IntArray(emojis.size) { order(emojis[it]) ?: Int.MAX_VALUE }
@@ -237,12 +254,17 @@ class EmojiSearch private constructor(
     companion object {
         private const val KIND_NAME: Byte = 0
         private const val KIND_KEYWORD: Byte = 1
+        // The same, in a keyboard language after the first.
+        private const val KIND_OTHER_NAME: Byte = 2
+        private const val KIND_OTHER_KEYWORD: Byte = 3
 
         // How well one query word matches one word of an emoji's name or keywords.
         private const val NAME_WORD = 3f
         private const val KEYWORD_WORD = 2.5f
         private const val NAME_START = 2f
         private const val KEYWORD_START = 1.5f
+        private const val OTHER_NAME_START = 1.2f
+        private const val OTHER_KEYWORD_START = 1f
 
         private val marks = Regex("\\p{Mn}+")
 
@@ -256,7 +278,10 @@ class EmojiSearch private constructor(
             return t
         }
 
-        /** Result columns per page of [gridOrder]: the 7.5 columns the search strip shows, rounded up. */
+        /**
+         * Result columns per page of [gridOrder] until the strip is measured: the 7.5 columns it
+         * shows at 360 dp, rounded up. The bar passes its own ([EmojiSearchLayout.visibleColumns]).
+         */
         const val GRID_PAGE_COLUMNS = 8
 
         /**
