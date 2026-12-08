@@ -158,6 +158,15 @@ class ClipRetentionTest {
         assertEquals(1, paired.count { it.icon == ClipPanelModel.TipIcon.MAC })
     }
 
+    @Test fun firstTipsUseGboardsKindsOfIcon() {
+        // Gboard: what is kept, under its on/off switch's icon; then pasting, under a clipboard.
+        val tips = ClipPanelModel.tips(paired = true)
+        assertEquals(ClipPanelModel.TipIcon.TOGGLE, tips[0].icon)
+        assertTrue(tips[0].text.contains("copy"))
+        assertEquals(ClipPanelModel.TipIcon.CLIP, tips[1].icon)
+        assertTrue(tips[1].text.contains("paste"))
+    }
+
     @Test fun staggeredGridPutsEachCardInTheShorterColumn() {
         // Gboard's tips at 3x: a card is 238 px plus 64 px per extra line, 24 px apart. Its capture has
         // the 4-line tip left, then right, right, left.

@@ -103,12 +103,17 @@ object ClipPanelModel {
     fun cardHeightDp(lines: Int, firstBaselineDp: Float): Float =
         firstBaselineDp + (lines.coerceAtLeast(1) - 1) * LINE_PITCH_DP + CARD_BOTTOM_DP
 
-    enum class TipIcon { CLIP, PIN, EDIT, MAC }
+    enum class TipIcon { TOGGLE, CLIP, PIN, EDIT, MAC }
     data class Tip(val icon: TipIcon, val text: String)
 
-    /** Frog's own tips; the last one is about the Mac and says how to get its copies when not paired. */
+    /**
+     * Frog's own tips, in Gboard's order of subjects: what is kept (with the on/off switch's icon),
+     * pasting (with the clipboard's), then pinning, selecting, and last the Mac, which says how to
+     * get its copies when not paired.
+     */
     fun tips(paired: Boolean): List<Tip> = listOf(
-        Tip(TipIcon.CLIP, "Anything you copy is kept here for an hour. Tap a clip to paste it."),
+        Tip(TipIcon.TOGGLE, "Anything you copy is kept here for an hour. The switch above turns this off."),
+        Tip(TipIcon.CLIP, "Tap a clip to paste it where you are typing."),
         Tip(TipIcon.PIN, "Touch and hold a clip to pin it, so it stays."),
         Tip(TipIcon.EDIT, "Use the pencil to select several clips at once."),
         Tip(
@@ -631,6 +636,7 @@ class ClipPanel(
             val tint = tipGlyph
             val box = theme.dp(14f)
             when (icon) {
+                ClipPanelModel.TipIcon.TOGGLE -> ChipGlyphs.draw(canvas, ChipGlyphs.Kind.TOGGLE_ON, cx, cy, box, tint, fill)
                 ClipPanelModel.TipIcon.CLIP -> ChipGlyphs.draw(canvas, ChipGlyphs.Kind.CLIP, cx, cy, box, tint, fill)
                 ClipPanelModel.TipIcon.PIN -> ToolbarIcons.draw(canvas, ToolbarIcons.Kind.PIN, cx, cy, box, tint, fill)
                 ClipPanelModel.TipIcon.EDIT -> ToolbarIcons.draw(canvas, ToolbarIcons.Kind.PENCIL, cx, cy, box, tint, fill)
