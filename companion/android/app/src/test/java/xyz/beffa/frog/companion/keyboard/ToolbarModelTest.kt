@@ -25,18 +25,39 @@ class ToolbarModelTest {
     }
 
     @Test fun gridFollowsGboardsOrder() {
-        // Gboard: One-handed, Text editing, (Share, Translate,) Floating, Resize, (Scan text,) Emoji, Undo...
+        // Gboard: One-handed, Text editing, (Translate,) Floating, Resize, Emoji; no Undo tile.
         assertEquals(
             listOf(
                 ToolbarTool.ONE_HANDED, ToolbarTool.TEXT_EDITING, ToolbarTool.FLOATING, ToolbarTool.RESIZE,
-                ToolbarTool.EMOJI, ToolbarTool.UNDO,
+                ToolbarTool.EMOJI,
             ),
-            ToolbarTool.entries.filter { it.inMenu }.take(6),
+            ToolbarTool.entries.filter { it.inMenu }.take(5),
         )
         // One-handed and Text editing are pinned by default, so the grid starts with Floating.
+        assertEquals(listOf(ToolbarTool.FLOATING, ToolbarTool.RESIZE, ToolbarTool.EMOJI), default.menuTiles)
+    }
+
+    @Test fun undoLeavesTheGridButAPinnedUndoStays() {
+        assertFalse(ToolbarTool.UNDO.inMenu)
+        assertFalse(ToolbarTool.UNDO in default.menuTiles)
+        // Not in the grid, so it cannot be dragged onto the bar.
+        assertSame(default, default.drop(ToolbarTool.UNDO, 0))
+        // A bar saved with Undo pinned keeps it in its slot, and it still never shows in the grid.
+        val saved = ToolbarConfig.decode("undo,emoji,clipboard,settings,theme")
+        assertEquals(ToolbarTool.UNDO, saved.pinned[0])
+        assertFalse(ToolbarTool.UNDO in saved.menuTiles)
+        assertEquals("undo,emoji,clipboard,settings,theme", saved.encode())
+        // It can still move along the bar...
+        assertEquals(ToolbarTool.UNDO, saved.drop(ToolbarTool.UNDO, 2).pinned[2])
+        // ...but a grid tile dropped on it retires it for good.
+        val replaced = saved.drop(ToolbarTool.RESIZE, 0)
+        assertEquals(ToolbarTool.RESIZE, replaced.pinned[0])
+        assertFalse(ToolbarTool.UNDO in replaced.pinned)
+        assertFalse(ToolbarTool.UNDO in replaced.menuTiles)
+        // Topping up a short bar takes grid tools only.
         assertEquals(
-            listOf(ToolbarTool.FLOATING, ToolbarTool.RESIZE, ToolbarTool.EMOJI, ToolbarTool.UNDO),
-            default.menuTiles,
+            listOf(ToolbarTool.ONE_HANDED, ToolbarTool.TEXT_EDITING, ToolbarTool.FLOATING, ToolbarTool.RESIZE, ToolbarTool.CLIPBOARD),
+            ToolbarConfig.decode("one_handed,text_editing,floating,resize").pinned,
         )
     }
 
@@ -108,10 +129,10 @@ class ToolbarModelTest {
     }
 
     @Test fun droppingAGridTileReplacesTheSlot() {
-        val next = default.drop(ToolbarTool.UNDO, 0)
-        assertEquals(ToolbarTool.UNDO, next.pinned[0])
+        val next = default.drop(ToolbarTool.RESIZE, 0)
+        assertEquals(ToolbarTool.RESIZE, next.pinned[0])
         assertTrue(default.pinned[0] in next.menuTiles)
-        assertFalse(ToolbarTool.UNDO in next.menuTiles)
+        assertFalse(ToolbarTool.RESIZE in next.menuTiles)
         assertEquals(ToolbarConfig.SLOTS, next.pinned.size)
     }
 
@@ -124,13 +145,13 @@ class ToolbarModelTest {
 
     @Test fun invalidDropsChangeNothing() {
         assertSame(default, default.drop(ToolbarTool.MAC, 1))
-        assertSame(default, default.drop(ToolbarTool.UNDO, -1))
-        assertSame(default, default.drop(ToolbarTool.UNDO, ToolbarConfig.SLOTS))
+        assertSame(default, default.drop(ToolbarTool.RESIZE, -1))
+        assertSame(default, default.drop(ToolbarTool.RESIZE, ToolbarConfig.SLOTS))
         assertSame(default, default.drop(default.pinned[2], 2))
     }
 
     @Test fun encodeDecodeRoundTrips() {
-        val custom = default.drop(ToolbarTool.EMOJI, 1).drop(ToolbarTool.UNDO, 3)
+        val custom = default.drop(ToolbarTool.EMOJI, 1).drop(ToolbarTool.RESIZE, 3)
         assertEquals(custom, ToolbarConfig.decode(custom.encode()))
     }
 
