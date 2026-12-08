@@ -872,22 +872,22 @@ private class KeyText {
 
 /**
  * Key previews and long-press panels drawn above the keyboard and strip. Previews pop in, linger
- * 70 ms after release and shrink away ([PreviewTiming]); while a long-press panel is open the whole
- * keyboard is dimmed behind it, as Gboard does.
+ * 70 ms after release and shrink away, and the next key going down removes every released one at
+ * once ([PreviewTiming.Pool]), so fast typing shows one bubble, never a trail of fading ghosts.
+ * While a long-press panel is open the whole keyboard is dimmed behind it, as Gboard does; the panel
+ * itself is Gboard's: the key colour, no shadow, rounded ends and a round accent selection
+ * ([MoreKeysStyle]).
  */
 @SuppressLint("ViewConstructor")
 class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(context) {
     /** How a key preview draws its glyph: text size, baseline below the bubble centre, more-keys dots. */
     class PreviewStyle(val textSize: Float, val baseline: Float, val dots: Boolean)
 
+    /** What a bubble shows; its timing lives in [pool] at the same index. */
     private class PreviewEntry {
         val rect = RectF()
         var label = ""
         var style: PreviewStyle? = null
-        var pointer = -1
-        var shownAt = 0L
-        var releaseAt = 0L
-        var active = false
     }
 
     /**
@@ -899,20 +899,28 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
             if (field != value) { field = value; invalidate() }
         }
 
-    /** A small pool: a released preview keeps fading while the next key's preview shows; nothing is allocated per key. */
+    /** A small pool, one bubble per finger at most; nothing is allocated per key. */
+    private val pool = PreviewTiming.Pool(MAX_PREVIEWS)
     private val previews = Array(MAX_PREVIEWS) { PreviewEntry() }
     private var choicesPanel: MoreKeysPanel? = null
     private var choicesDx = 0f
     private var choicesDy = 0f
     private var choices: List<String> = emptyList()
+    /** Per choice: the comma panel's shortcut it stands for, or null for text (resolved once per panel). */
+    private var choiceKinds: Array<ShortcutKind?> = emptyArray()
     private var selected = 0
+
+    /** Panel glyph size and cap height, measured once per panel from the key face. */
+    private var choiceTextSize = 0f
+    private var choiceCap = 0f
 
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val fm = Paint.FontMetrics()
+    private val bounds = Rect()
     private val panelRect = RectF()
     private val cellRect = RectF()
-    private val highlightRect = RectF()
     /** The glide trail, drawn under previews and popups. */
     val glideTrail = GlideTrail(theme)
 
@@ -933,7 +941,8 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
 
     /**
      * Shows Gboard's key preview: a 54 dp circle in the key colour, centred 53.3 dp above the key and
-     * free to rise above the keyboard's top edge, shifted sideways only to stay on screen.
+     * free to rise above the keyboard's top edge, shifted sideways only to stay on screen. Bubbles of
+     * keys already let go disappear now.
      */
     fun showPreview(pointerId: Int, key: RectF, label: String, style: PreviewStyle? = null) {
         val now = SystemClock.uptimeMillis()
@@ -941,41 +950,15 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
         val d = m.glyph(PREVIEW_DIAMETER_DP)
         val cx = key.centerX().coerceIn(d / 2f, max(d / 2f, width - d / 2f))
         val cy = key.centerY() - m.glyph(PREVIEW_RISE_DP)
-        val e = entryFor(pointerId, now)
+        val e = previews[pool.show(pointerId, now)]
         e.rect.set(cx - d / 2f, cy - d / 2f, cx + d / 2f, cy + d / 2f)
-        // A bubble still fading at the same spot (the same key typed again) gives way to the new one.
-        for (other in previews) {
-            if (other !== e && other.active && other.releaseAt != 0L && other.rect == e.rect) other.active = false
-        }
         e.label = label
         e.style = style
-        e.pointer = pointerId
-        e.shownAt = now
-        e.releaseAt = 0L
-        e.active = true
         invalidate()
     }
 
     fun hidePreview(pointerId: Int, linger: Boolean = true) {
-        val e = heldEntry(pointerId) ?: return
-        if (linger) e.releaseAt = SystemClock.uptimeMillis() else e.active = false
-        invalidate()
-    }
-
-    private fun heldEntry(pointerId: Int): PreviewEntry? {
-        for (e in previews) if (e.active && e.releaseAt == 0L && e.pointer == pointerId) return e
-        return null
-    }
-
-    /** The finger's own bubble (it moves when the finger slides), else a free one, else the one fading out longest. */
-    private fun entryFor(pointerId: Int, now: Long): PreviewEntry {
-        heldEntry(pointerId)?.let { return it }
-        var pick: PreviewEntry? = null
-        for (e in previews) {
-            if (!e.active || PreviewTiming.isGone(now, e.releaseAt)) return e
-            if (e.releaseAt != 0L && (pick == null || e.releaseAt < pick.releaseAt)) pick = e
-        }
-        return pick ?: previews[0]
+        if (pool.release(pointerId, SystemClock.uptimeMillis(), linger) >= 0) invalidate()
     }
 
     /** Shows [panel] (laid out in keyboard coordinates, offset by [dx], [dy] into this view) with the default selected. */
@@ -984,8 +967,20 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
         choicesDx = dx
         choicesDy = dy
         choices = items
+        choiceKinds = Array(items.size) { Choice.shortcutOf(items[it]) }
         selected = panel.selected
+        measureChoiceText()
         invalidate()
+    }
+
+    /** Gboard's panel letters: 47 px caps at 1080 px, a little under the key's own 50. */
+    private fun measureChoiceText() {
+        text.typeface = theme.keyFace
+        text.textSize = 1000f
+        text.getTextBounds("H", 0, 1, bounds)
+        val ratio = (bounds.height() / 1000f).let { if (it in 0.3f..0.95f) it else 0.711f }
+        choiceCap = theme.metrics.glyph(MoreKeysStyle.GLYPH_CAP_DP)
+        choiceTextSize = choiceCap / ratio
     }
 
     /** [i] is -1 when nothing is selected. */
@@ -1000,12 +995,13 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
         if (choicesPanel != null) {
             choicesPanel = null
             choices = emptyList()
+            choiceKinds = emptyArray()
             invalidate()
         }
     }
 
     fun clearAll() {
-        for (e in previews) e.active = false
+        pool.clear()
         glideTrail.clear()
         hideChoices()
         invalidate()
@@ -1014,79 +1010,91 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
     override fun onDraw(canvas: Canvas) {
         val now = SystemClock.uptimeMillis()
         var needsNextFrame = glideTrail.draw(canvas, now)
-        for (e in previews) {
-            if (!e.active) continue
-            if (PreviewTiming.isGone(now, e.releaseAt)) {
-                e.active = false
-                continue
-            }
-            if (PreviewTiming.isAnimating(now, e.shownAt, e.releaseAt)) needsNextFrame = true
-            val alpha = (PreviewTiming.alpha(now, e.releaseAt) * 255f).toInt().coerceIn(0, 255)
-            val scale = PreviewTiming.scale(now, e.shownAt, e.releaseAt)
-            val r = e.rect
-            val m = theme.metrics
-            val saved = canvas.save()
-            canvas.scale(scale, scale, r.centerX(), r.bottom)
-            bg.color = theme.key
-            bg.alpha = alpha
-            bg.setShadowLayer(m.glyph(6f), 0f, m.glyph(4f), ((PREVIEW_SHADOW_ALPHA * alpha) / 255) shl 24)
-            canvas.drawCircle(r.centerX(), r.centerY(), r.width() / 2f, bg)
-            bg.clearShadowLayer()
-            text.color = theme.ink
-            text.alpha = alpha
-            text.typeface = theme.keyFace
-            val style = e.style
-            if (style != null) {
-                text.textSize = style.textSize
-                canvas.drawText(e.label, r.centerX(), r.centerY() + style.baseline, text)
-                if (style.dots) {
-                    // Three dots under the glyph: this key has long-press choices.
-                    bg.color = theme.ink
-                    bg.alpha = alpha
-                    val dotR = m.glyph(1f)
-                    val step = m.glyph(PREVIEW_DOT_STEP_DP)
-                    val dy = r.centerY() + m.glyph(PREVIEW_DOT_DY_DP)
-                    for (k in -1..1) canvas.drawCircle(r.centerX() + k * step, dy, dotR, bg)
-                }
-            } else {
-                text.textSize = m.glyph(if (e.label.length > 1) 20f else 28f)
-                text.getFontMetrics(fm)
-                canvas.drawText(e.label, r.centerX(), r.centerY() - (fm.ascent + fm.descent) / 2f, text)
-            }
-            canvas.restoreToCount(saved)
+        for (i in previews.indices) {
+            if (!pool.isVisible(i, now)) continue
+            if (pool.isAnimating(i, now)) needsNextFrame = true
+            drawPreview(canvas, previews[i], (pool.alpha(i, now) * 255f).toInt().coerceIn(0, 255), pool.scale(i, now))
         }
         bg.alpha = 255
         text.alpha = 255
 
         val panel = choicesPanel
-        if (panel != null) {
-            bg.color = scrim
-            canvas.drawRect(0f, scrimTop, width.toFloat(), height.toFloat(), bg)
-            val dx = choicesDx
-            val dy = choicesDy
-            panelRect.set(panel.left + dx, panel.top + dy, panel.right + dx, panel.bottom + dy)
-            bg.color = theme.popup
-            bg.setShadowLayer(theme.dp(8f), 0f, theme.dp(3f), 0x44000000)
-            canvas.drawRoundRect(panelRect, theme.dp(14f), theme.dp(14f), bg)
-            bg.clearShadowLayer()
-            val count = min(choices.size, panel.count)
-            for (i in 0 until count) {
-                val s = choices[i]
-                cellRect.set(panel.cellLeft(i) + dx, panel.cellTop(i) + dy, panel.cellRight(i) + dx, panel.cellBottom(i) + dy)
-                if (i == selected) {
-                    bg.color = theme.accent
-                    highlightRect.set(cellRect)
-                    highlightRect.inset(theme.dp(2f), theme.dp(2f))
-                    canvas.drawRoundRect(highlightRect, theme.dp(10f), theme.dp(10f), bg)
+        if (panel != null) drawChoices(canvas, panel)
+        if (needsNextFrame) postInvalidateOnAnimation()
+    }
+
+    private fun drawPreview(canvas: Canvas, e: PreviewEntry, alpha: Int, scale: Float) {
+        val r = e.rect
+        val m = theme.metrics
+        val saved = canvas.save()
+        canvas.scale(scale, scale, r.centerX(), r.bottom)
+        bg.color = theme.key
+        bg.alpha = alpha
+        bg.setShadowLayer(m.glyph(6f), 0f, m.glyph(4f), ((PREVIEW_SHADOW_ALPHA * alpha) / 255) shl 24)
+        canvas.drawCircle(r.centerX(), r.centerY(), r.width() / 2f, bg)
+        bg.clearShadowLayer()
+        text.color = theme.ink
+        text.alpha = alpha
+        text.typeface = theme.keyFace
+        val style = e.style
+        if (style != null) {
+            text.textSize = style.textSize
+            canvas.drawText(e.label, r.centerX(), r.centerY() + style.baseline, text)
+            if (style.dots) {
+                // Three dots under the glyph: this key has long-press choices.
+                bg.color = theme.ink
+                bg.alpha = alpha
+                val dotR = m.glyph(1f)
+                val step = m.glyph(PREVIEW_DOT_STEP_DP)
+                val dy = r.centerY() + m.glyph(PREVIEW_DOT_DY_DP)
+                for (k in -1..1) canvas.drawCircle(r.centerX() + k * step, dy, dotR, bg)
+            }
+        } else {
+            text.textSize = m.glyph(if (e.label.length > 1) 20f else 28f)
+            text.getFontMetrics(fm)
+            canvas.drawText(e.label, r.centerX(), r.centerY() - (fm.ascent + fm.descent) / 2f, text)
+        }
+        canvas.restoreToCount(saved)
+    }
+
+    private fun drawChoices(canvas: Canvas, panel: MoreKeysPanel) {
+        bg.color = scrim
+        canvas.drawRect(0f, scrimTop, width.toFloat(), height.toFloat(), bg)
+        val dx = choicesDx
+        val dy = choicesDy
+        panelRect.set(panel.left + dx, panel.top + dy, panel.right + dx, panel.bottom + dy)
+        bg.color = theme.key
+        val radius = MoreKeysStyle.panelRadius(panelRect.height(), theme.metrics)
+        canvas.drawRoundRect(panelRect, radius, radius, bg)
+        text.typeface = theme.keyFace
+        val unit = theme.metrics.glyph(1f / 3f)
+        val count = min(min(choices.size, choiceKinds.size), panel.count)
+        for (i in 0 until count) {
+            cellRect.set(panel.cellLeft(i) + dx, panel.cellTop(i) + dy, panel.cellRight(i) + dx, panel.cellBottom(i) + dy)
+            val cx = cellRect.centerX()
+            val cy = cellRect.centerY()
+            val isSelected = i == selected
+            if (isSelected) {
+                bg.color = theme.accent
+                canvas.drawCircle(cx, cy, MoreKeysStyle.highlightDiameter(cellRect.width(), cellRect.height()) / 2f, bg)
+            }
+            val color = if (isSelected) theme.onAccent else theme.ink
+            val kind = choiceKinds[i]
+            if (kind != null) {
+                val glyph = when (kind) {
+                    ShortcutKind.EMOJI -> KeyGlyphs.Glyph.EMOJI
+                    ShortcutKind.ONE_HANDED -> KeyGlyphs.Glyph.ONE_HANDED
+                    ShortcutKind.SETTINGS -> KeyGlyphs.Glyph.GEAR
                 }
-                text.color = if (i == selected) theme.onAccent else theme.onSpecialKey
-                text.typeface = theme.keyFace
-                text.textSize = theme.sp(if (s.length > 2) 15f else 22f)
-                text.getFontMetrics(fm)
-                canvas.drawText(s, cellRect.centerX(), cellRect.centerY() - (fm.ascent + fm.descent) / 2f, text)
+                KeyGlyphs.draw(canvas, glyph, cx, cy, unit, color, iconPaint)
+            } else {
+                val s = choices[i]
+                val scale = if (s.length > 2) MoreKeysStyle.TEXT_CHOICE_SCALE else 1f
+                text.color = color
+                text.textSize = choiceTextSize * scale
+                canvas.drawText(s, cx, cy + choiceCap * scale / 2f, text)
             }
         }
-        if (needsNextFrame) postInvalidateOnAnimation()
     }
 
     private companion object {
