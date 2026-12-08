@@ -147,14 +147,51 @@ object KeyLabels {
     /** Bottom-row symbols other than , and . (@ / < >) are drawn at this fraction of the letter size. */
     const val BOTTOM_SYMBOL_SCALE = 0.8f
 
+    /** The email field's bottom-row @ is drawn larger than the other bottom-row symbols (Gboard: 46 x 47 px). */
+    const val BOTTOM_AT_SCALE = 0.815f
+
+    /** Size of [label] on the bottom row, as a fraction of the letter size. */
+    fun bottomSymbolScale(label: String): Float = if (label == "@") BOTTOM_AT_SCALE else BOTTOM_SYMBOL_SCALE
+
+    /** Corner hint digits' cap height (Gboard's "1" is 23 px tall, its round digits no taller). */
+    const val HINT_CAP = 22.5f
+
+    /**
+     * Capitals, digits and symbols sit this much above a cap-centred baseline (Gboard's capitals are
+     * centred 0.5-1 px above the face centre); lower-case letters keep their x-height rule.
+     */
+    const val CAP_DY = -1f
+
+    /**
+     * How far right of an anchor a glyph is drawn (centre-aligned) so its ink, [left]..[right] from its
+     * origin, is centred there: Gboard centres every key glyph's ink, not its advance ([advance]).
+     */
+    fun inkCentreDx(left: Float, right: Float, advance: Float): Float = advance / 2f - (left + right) / 2f
+
     /** Gboard's bottom-row < and > sit this much lower than a cap-centred glyph would. */
     const val ANGLE_BRACKET_DY = 2.5f
 
     /** © is drawn at the size and height of the font's raised ® (Gboard: 33 px tall, top at cap height). */
     const val COPYRIGHT_MIN_SCALE = 0.5f
 
-    /** The key font's ¢ sits lower than Gboard's (its bar starts 3 px under Gboard's): raised this much. */
-    const val CENT_DY = -1.5f
+    /** ...and this much larger than ®, which Gboard draws a little smaller than its © (32 vs 33 px). */
+    const val COPYRIGHT_GROW = 1.03f
+
+    /**
+     * How much wider (reference px) the vector glyphs that stand in for font glyphs are outlined:
+     * Gboard draws ",", "✓", "π" and "∆" as text, which renders heavier light on dark than a path
+     * does (at one weight, Frog's dark ✓ had 0.88x the ink of Gboard's, its light one 0.95x).
+     */
+    fun textGlyphWeight(glyph: KeyGlyphs.Glyph, dark: Boolean): Float = when (glyph) {
+        KeyGlyphs.Glyph.COMMA -> if (dark) 0.4f else 0.15f
+        KeyGlyphs.Glyph.CHECK -> if (dark) 0.5f else 0.2f
+        KeyGlyphs.Glyph.PI -> if (dark) 0.3f else 0f
+        KeyGlyphs.Glyph.DELTA -> if (dark) 0.2f else 0f
+        else -> 0f
+    }
+
+    /** The key font's ¢ sits lower than Gboard's: raised this much more than [CAP_DY]. */
+    const val CENT_DY = -0.5f
 
     /** Phone pad: the digit's ink centre left of the face centre ("1" too, though it has no letters). */
     const val PAD_DIGIT_DX = -22.5f
@@ -168,9 +205,19 @@ object KeyLabels {
     /** Phone pad letter groups' cap height (a little under the 29 px "Pause"/"Wait" captions). */
     const val PAD_CAPTION_CAP = 28f
 
-    /** The "+" beside the phone pad's 0: 24 px tall, its centre 4.5 px below the face centre. */
-    const val PAD_PLUS_HEIGHT = 24f
+    /** Phone pad letter groups are tracked out (em) and sit 1 px above a cap-centred baseline. */
+    const val PAD_CAPTION_SPACING = 0.03f
+    const val PAD_CAPTION_DY = -1f
+
+    /**
+     * The "+" beside the phone pad's 0, in the digit's colour: 25 x 25 px of ink (its outline's
+     * height), its centre 4.5 px below the face centre.
+     */
+    const val PAD_PLUS_HEIGHT = 25.5f
     const val PAD_PLUS_DY = 4.5f
+
+    /** The pads' dash ("–") sits this much lower than the font draws it. */
+    const val PAD_DASH_DY = 4f
 
     /** Where a phone-pad digit's ink is centred, for a face centred at [faceCenterX]. */
     fun padDigitX(faceCenterX: Float, digit: String, unit: Float): Float =
@@ -178,6 +225,116 @@ object KeyLabels {
 
     /** Where a phone-pad letter group is centred, for a face centred at [faceCenterX]. */
     fun padCaptionX(faceCenterX: Float, unit: Float): Float = faceCenterX + PAD_CAPTION_DX * unit
+
+    /**
+     * Gboard's ink box for a page-switch label, or null when this label is not one Gboard draws (a
+     * "123" or another script's letters keep the plain modifier size). [bottomRow]: the key sits on the
+     * bottom row (?123 is drawn tighter and higher there than in the third row of symbols page 2).
+     */
+    fun modifierBox(type: KeyType, label: String, bottomRow: Boolean): LabelBox? = when {
+        type == KeyType.TO_SYMBOLS && label == "?123" -> if (bottomRow) SYMBOLS_KEY else SYMBOLS_KEY_ROW3
+        type == KeyType.TO_LETTERS && label == "ABC" -> LETTERS_KEY
+        type == KeyType.TO_MORE_SYMBOLS && label == "=\\<" -> MORE_SYMBOLS_KEY
+        else -> null
+    }
+
+    /*
+     * Boxes below are what the fitter is asked for. Where that differs from Gboard's measured ink, the
+     * glyphs drawn at key size (hinted, with their anti-aliased fringe) come out that much smaller:
+     * measured on Robolectric's native renderer, which matched the r02 device captures pixel for pixel.
+     */
+
+    /** ?123 on the bottom row: Gboard's is 87 x 34 px of ink, 2 px above the key centre (drawn 86-88). */
+    val SYMBOLS_KEY = LabelBox(88f, 34f, dx = -1f, dy = -2f)
+
+    /** ?123 in the third row of symbols page 2: Gboard's is 96 px wide and heavier (ink 1.18x the bottom row's). */
+    val SYMBOLS_KEY_ROW3 = LabelBox(97f, 34f, stroke = 0.85f, dx = -0.5f, dy = -0.5f)
+
+    /** ABC on the bottom row: Gboard's is 89-90 x 34 px (drawn 89), a little heavier than the face. */
+    val LETTERS_KEY = LabelBox(91.5f, 34f, stroke = 0.2f, dx = -2f, dy = -2f)
+
+    /** =\< is drawn larger than the other page keys: 73 x 37 px, centred on the key. */
+    val MORE_SYMBOLS_KEY = LabelBox(73f, 37f)
+
+    /** The 12/34 key's two lines, their digits spaced apart (Gboard: 51 x 69 px of ink in all). */
+    val NUM_KEY_TOP = LabelBox(50f, 29f, stroke = 1f, dx = 0.5f, dy = -19.5f)
+    val NUM_KEY_BOTTOM = LabelBox(51f, 30f, stroke = 1f, dy = 20f)
+
+    /** The phone pad's "* #" key: Gboard's is 75 x 41 px (drawn 76 x 40-42), a little heavier than the face. */
+    val PAD_SYMBOLS_KEY = LabelBox(77f, 42f, stroke = 0.2f, dy = -0.5f)
+}
+
+/**
+ * A label's ink box to reach, in reference pixels: [width] x [height] with its centre [dx], [dy] from
+ * the key centre; [stroke] outlines the glyphs (reference pixels wide) for labels Gboard draws
+ * heavier than the face.
+ */
+class LabelBox(val width: Float, val height: Float, val stroke: Float = 0f, val dx: Float = 0f, val dy: Float = 0f)
+
+/**
+ * How to draw a label so its ink fills a [LabelBox]: [textSize] gives the height, [letterSpacing] (em)
+ * then the width, [stroke] (px, 0 = fill only) the weight, and the label is drawn at (key centre x +
+ * [dx], key centre y + [baselineDy]) so its ink, not its advance, lands in place.
+ */
+class LabelFit(val textSize: Float, val letterSpacing: Float, val dx: Float, val baselineDy: Float, val stroke: Float = 0f)
+
+/**
+ * Fits labels to measured ink boxes (pure maths; the view measures the bounds with Paint).
+ *
+ * Android's letter spacing adds `letterSpacing * textSize` to every glyph's advance, half before and
+ * half after it, so the ink grows by one spacing per gap and its centre keeps its offset from the
+ * centre of the advance. An outline w wide grows the ink by w, half on each side.
+ */
+object LabelFitter {
+    /**
+     * [left]..[bottom]: the label's ink bounds relative to its origin (baseline, y down) and [advance]
+     * its width, measured at [refSize] with no letter spacing; [glyphs] is its character count.
+     * [targetWidth] and [targetHeight] are the ink box to reach. Ink that cannot be measured (blank
+     * label) keeps [refSize].
+     */
+    fun fit(
+        left: Float, top: Float, right: Float, bottom: Float, advance: Float, refSize: Float,
+        glyphs: Int, targetWidth: Float, targetHeight: Float,
+    ): LabelFit {
+        val h = bottom - top
+        if (h <= 0f || right <= left || refSize <= 0f) return LabelFit(refSize, 0f, 0f, 0f)
+        val k = targetHeight / h
+        val size = refSize * k
+        val width = (right - left) * k
+        val gaps = glyphs - 1
+        val spacing = if (gaps > 0) (targetWidth - width) / gaps / size else 0f
+        val dx = -((left + right) / 2f - advance / 2f) * k
+        val baselineDy = -(top + bottom) / 2f * k
+        return LabelFit(size, spacing, dx, baselineDy)
+    }
+
+    /**
+     * Whole pixels by which a label's measured bounds (every touched pixel) exceed the ink box the
+     * judges threshold: the anti-aliased fringe, half a pixel on each side.
+     */
+    const val EDGE_FRINGE = 1f
+
+    /**
+     * [fit] with its letter spacing corrected so the label's ink, measured at the drawn size as
+     * [measuredWidth] bounds (fill only, every touched pixel), reaches [box]'s width.
+     */
+    fun respace(fit: LabelFit, measuredWidth: Float, box: LabelBox, unit: Float, glyphs: Int): LabelFit {
+        val gaps = glyphs - 1
+        if (gaps <= 0 || fit.textSize <= 0f || measuredWidth <= 0f) return fit
+        val target = box.width * unit - fit.stroke + EDGE_FRINGE
+        val spacing = fit.letterSpacing + (target - measuredWidth) / gaps / fit.textSize
+        return LabelFit(fit.textSize, spacing, fit.dx, fit.baselineDy, fit.stroke)
+    }
+
+    /** [fit] to [box], whose reference pixels are [unit] view pixels each. */
+    fun fit(
+        left: Float, top: Float, right: Float, bottom: Float, advance: Float, refSize: Float,
+        glyphs: Int, box: LabelBox, unit: Float,
+    ): LabelFit {
+        val stroke = box.stroke * unit
+        val f = fit(left, top, right, bottom, advance, refSize, glyphs, box.width * unit - stroke, box.height * unit - stroke)
+        return LabelFit(f.textSize, f.letterSpacing, f.dx + box.dx * unit, f.baselineDy + box.dy * unit, stroke)
+    }
 }
 
 /**

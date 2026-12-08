@@ -108,6 +108,20 @@ class KeyboardTheme(
     /** The 12/34 key's heavier digits. */
     val keyBoldFace: Typeface = Typeface.create(keyMediumFace, Typeface.BOLD)
 
+    /**
+     * Key-face labels (letters, digits, symbols, previews and long-press panels): the device's Google
+     * Sans Text when it has one, otherwise Frog Key Sans, Google Sans Flex (SIL OFL 1.1) fitted glyph by
+     * glyph to Gboard's key labels (tools/key_font). The strip and panels keep [keyFace].
+     */
+    val keyLabelFace: Typeface = systemFace("google-sans-text")
+        ?: bundledFace(context, R.font.key_label_regular)
+        ?: keyFace
+
+    /** Page-switch labels (?123, ABC, =\<, 12/34) and corner hint digits, fitted like [keyLabelFace]. */
+    val keyLabelMediumFace: Typeface = systemFace("google-sans-text-medium")
+        ?: bundledFace(context, R.font.key_label_medium)
+        ?: keyMediumFace
+
     private fun systemFace(family: String): Typeface? =
         Typeface.create(family, Typeface.NORMAL).takeIf { it != Typeface.DEFAULT }
 
