@@ -84,8 +84,10 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
 
     private val stripH get() = theme.stripHeight
     private val rowCenterY get() = FeaturesMenuLayout.rowCenterY(theme.stripRowCenter)
-    private val leftAnchorX get() = theme.dp(FeaturesMenuLayout.LEFT_ANCHOR_DP)
-    private val rightAnchorX get() = width - theme.dp(FeaturesMenuLayout.RIGHT_ANCHOR_INSET_DP)
+    // The header row matches the bar's, smaller one-handed ([KeyboardTheme.stripControlScale]).
+    private val controlScale get() = theme.stripControlScale
+    private val leftAnchorX get() = theme.dp(FeaturesMenuLayout.LEFT_ANCHOR_DP) * controlScale
+    private val rightAnchorX get() = width - theme.dp(FeaturesMenuLayout.RIGHT_ANCHOR_INSET_DP) * controlScale
     private var contentHeight = 0f
     private var gridTop = 0f
     private var hintBaseline = 0f
@@ -257,8 +259,8 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
 
         // Back circle where ⊞ was.
         paint.color = if (pressed == Target.Back) theme.pressedSpecialKey else theme.specialKey
-        canvas.drawCircle(leftAnchorX, cy, theme.dp(17f), paint)
-        ToolbarIcons.draw(canvas, ToolbarIcons.Kind.BACK, leftAnchorX, cy, theme.dp(22.4f), theme.onSpecialKey, iconPaint)
+        canvas.drawCircle(leftAnchorX, cy, theme.dp(17f) * controlScale, paint)
+        ToolbarIcons.draw(canvas, ToolbarIcons.Kind.BACK, leftAnchorX, cy, theme.dp(22.4f) * controlScale, theme.onSpecialKey, iconPaint)
 
         // The bar's tools on tiles.
         val dragging = dragTool
@@ -306,8 +308,8 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
             connected -> ColorUtils.blendARGB(theme.key, theme.good, if (theme.dark) 0.26f else 0.16f)
             else -> theme.key
         }
-        canvas.drawCircle(rightAnchorX, cy, theme.dp(17f), paint)
-        ToolbarIcons.draw(canvas, ToolbarIcons.Kind.MAC, rightAnchorX, cy, theme.dp(21f), if (connected) theme.good else theme.ink, iconPaint)
+        canvas.drawCircle(rightAnchorX, cy, theme.dp(17f) * controlScale, paint)
+        ToolbarIcons.draw(canvas, ToolbarIcons.Kind.MAC, rightAnchorX, cy, theme.dp(21f) * controlScale, if (connected) theme.good else theme.ink, iconPaint)
 
         // Scrolling area: hint and the grid.
         canvas.save()

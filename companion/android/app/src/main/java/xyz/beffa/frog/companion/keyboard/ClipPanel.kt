@@ -43,6 +43,17 @@ import kotlin.math.roundToInt
  * (off: the "turn on" card and tips; on and empty: tips; with clips: pinned, then recent, the tips
  * still below them) and its staggered two-column placement.
  */
+/**
+ * The clipboard panel's section labels ("RECENT", "TIPS"), also the Mac page's: Material's outline tone
+ * (#757780 / #8F9099) on Dynamic Color, else the theme's muted ink a little toward its background.
+ */
+fun clipSectionLabelColor(context: Context, theme: KeyboardTheme): Int {
+    if (theme.style == KeyboardThemeStyle.DYNAMIC && android.os.Build.VERSION.SDK_INT >= 31) {
+        return context.getColor(if (theme.dark) android.R.color.system_neutral2_400 else android.R.color.system_neutral2_500)
+    }
+    return ColorUtils.blendARGB(theme.muted, theme.background, 0.17f)
+}
+
 object ClipPanelModel {
     enum class Section { OFF_CARD, TIPS, PINNED, RECENT }
 
@@ -198,8 +209,7 @@ class ClipPanel(
         typeface = theme.keyFace
         textSize = theme.sp(12f)
         letterSpacing = 0.1f
-        color = systemColor(if (theme.dark) android.R.color.system_neutral2_400 else android.R.color.system_neutral2_500)
-            ?: ColorUtils.blendARGB(theme.muted, theme.background, 0.17f)
+        color = clipSectionLabelColor(context, theme)
     }
 
     /**

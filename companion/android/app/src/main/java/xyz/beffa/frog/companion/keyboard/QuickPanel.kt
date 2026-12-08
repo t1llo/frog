@@ -169,7 +169,7 @@ class QuickPanel(
             typeface = theme.keyFace
             textSize = theme.sp(12f)
             letterSpacing = 0.1f
-            color = ColorUtils.blendARGB(theme.muted, theme.background, 0.15f)
+            color = clipSectionLabelColor(context, theme)
         }
         private var shown = text
         private var baseline = theme.dp(LABEL_BASELINE_DP)
