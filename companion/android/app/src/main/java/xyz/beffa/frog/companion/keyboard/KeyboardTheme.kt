@@ -104,10 +104,14 @@ class KeyboardTheme(
     val style: KeyboardThemeStyle = KeyboardThemeStyle.DYNAMIC,
     val heightPreset: KeyboardHeight = KeyboardHeight.NORMAL,
     val bottomLift: KeyboardLift = KeyboardLift.NORMAL,
-    /** Resize mode's factor on the key rows' height ([KeyboardResize]). */
-    val heightScale: Float = 1f,
+    /** Resize mode's factor on the key rows' height ([KeyboardResize]); [applyResize] changes it live. */
+    heightScale: Float = 1f,
     /** One-handed mode: lay the keyboard out for this width (dp) and its rows [OneHandedGeometry.ROW_SCALE] shorter. */
     val widthDpOverride: Float? = null,
+    /** Resize mode's lift (dp) of the docked keyboard on top of [bottomLift] ([ResizeState]); [applyResize] changes it live. */
+    resizeLiftDp: Float = 0f,
+    /** The floating keyboard: Gboard's smaller card ([FloatingGeometry]). */
+    val floating: Boolean = false,
 ) {
     /** A "My themes" slot's saved colours; null for every other theme. */
     private val myTheme: MyTheme? = if (style.isMine) MyThemeStore(context).get(style) else null
@@ -200,22 +204,81 @@ class KeyboardTheme(
     /** Width scale against a 411 dp phone, used by the strip and panels for their own spacing. */
     val widthScale = ((widthDpOverride ?: context.resources.configuration.screenWidthDp.toFloat()).coerceIn(320f, 440f) / 411f)
 
-    /** Gboard's key-area geometry for this window (see [KeyboardGeometry]); resize mode scales the key rows. */
-    val metrics = KeyboardMetrics(
-        density = density,
-        widthDp = widthDpOverride ?: context.resources.configuration.screenWidthDp.toFloat(),
-        heightDp = context.resources.configuration.screenHeightDp.toFloat(),
-        heightFactor = KeyboardGeometry.presetFactor(heightPreset) * KeyboardResize.clamp(heightScale) *
-            (if (widthDpOverride != null) OneHandedGeometry.ROW_SCALE else 1f),
-    )
-    /** One-handed, the bar's round buttons, icons and side anchors shrink by this ([OneHandedGeometry.STRIP_CONTROL_SCALE]). */
-    val stripControlScale = if (widthDpOverride != null) OneHandedGeometry.STRIP_CONTROL_SCALE else 1f
-    val rowHeight = metrics.keyRows.pitch
-    val stripHeight = metrics.stripHeight
+    private val screenWidthDp = context.resources.configuration.screenWidthDp.toFloat()
+    private val screenHeightDp = context.resources.configuration.screenHeightDp.toFloat()
+
+    /** Gboard's px at 1080 px (360 dp) to px here: the floating card's measures ([FloatingGeometry]). */
+    val referenceUnit = FloatingGeometry.unit(density, screenWidthDp)
+
+    /** Resize mode's factor on the key rows' height ([KeyboardResize]), changed live by [applyResize]. */
+    var heightScale: Float = KeyboardResize.clamp(heightScale)
+        private set
+
+    /** Resize mode's lift (dp) of the docked keyboard above its navigation band, changed live by [applyResize]. */
+    var resizeLiftDp: Float = if (floating) 0f else ResizeState.clampLift(resizeLiftDp)
+        private set
+
+    /**
+     * Gboard's key-area geometry for this window (see [KeyboardGeometry]): the floating card's own
+     * ([FloatingGeometry.metrics]) while floating; resize mode scales the key rows, live through [applyResize].
+     */
+    var metrics: KeyboardMetrics = buildMetrics()
+        private set
+
+    private fun buildMetrics(): KeyboardMetrics {
+        val rows = KeyboardGeometry.presetFactor(heightPreset) * heightScale
+        if (floating) return FloatingGeometry.metrics(density, screenWidthDp, screenHeightDp, rows)
+        return KeyboardMetrics(
+            density = density,
+            widthDp = widthDpOverride ?: screenWidthDp,
+            heightDp = screenHeightDp,
+            heightFactor = rows * (if (widthDpOverride != null) OneHandedGeometry.ROW_SCALE else 1f),
+        )
+    }
+
+    /**
+     * The bar's round buttons, icons and side anchors shrink by this: 96 of 102 px one-handed
+     * ([OneHandedGeometry.STRIP_CONTROL_SCALE]), 80 floating ([FloatingGeometry.BAR_CONTROL_SCALE]).
+     */
+    val stripControlScale = when {
+        floating -> FloatingGeometry.BAR_CONTROL_SCALE
+        widthDpOverride != null -> OneHandedGeometry.STRIP_CONTROL_SCALE
+        else -> 1f
+    }
+    val rowHeight: Float get() = metrics.keyRows.pitch
+
+    /** The bar's height; floating, from the card's top to its first key row. */
+    val stripHeight: Float
+        get() = if (floating) FloatingGeometry.BAR_HEIGHT_REF * referenceUnit * metrics.capFactor else metrics.stripHeight
+
     /** Vertical centre of the strip's icons, suggestions and chips, from the strip top. */
-    val stripRowCenter = metrics.stripRowCenter
-    val extraBottomPx = dp(bottomLift.extraBottomDp).toInt()
-    val radius = metrics.radius
+    val stripRowCenter: Float
+        get() = if (floating) FloatingGeometry.BAR_ROW_CENTER_REF * referenceUnit * metrics.capFactor else metrics.stripRowCenter
+
+    val extraBottomPx: Int get() = dp(bottomLift.extraBottomDp + resizeLiftDp).toInt()
+
+    val radius: Float
+        get() = if (floating) {
+            FloatingGeometry.keyRadius(referenceUnit, KeyboardGeometry.presetFactor(heightPreset) * heightScale) * metrics.capFactor
+        } else {
+            metrics.radius
+        }
+
+    /**
+     * Resize mode, live: the key rows at [scale] and the docked keyboard [liftDp] higher. Views read
+     * the new geometry on their next layout; true when anything changed.
+     */
+    fun applyResize(scale: Float, liftDp: Float): Boolean {
+        val s = KeyboardResize.clamp(scale)
+        val l = if (floating) 0f else ResizeState.clampLift(liftDp)
+        if (s == heightScale && l == resizeLiftDp) return false
+        resizeLiftDp = l
+        if (s != heightScale) {
+            heightScale = s
+            metrics = buildMetrics()
+        }
+        return true
+    }
 }
 
 /**

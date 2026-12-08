@@ -30,6 +30,9 @@ import kotlin.math.roundToInt
  * window too: the search sits on the keyboard's top edge and Gboard's scrim dims the app above it.
  * [Popup]s (the emoji panel's skin-tone popup) are laid over the whole frame and may reach up into
  * the headroom band.
+ *
+ * Resize mode's overlay ([resizeOverlay], a [ResizePanel]) lies over the keyboard itself: docked, from
+ * the bar's top to the keyboard's bottom above its navigation band; floating, over the whole card.
  */
 @SuppressLint("ViewConstructor")
 class KeyboardFrame(
@@ -40,10 +43,11 @@ class KeyboardFrame(
     private val floating: FloatingState? = null,
 ) : FrameLayout(context), FloatingCard.Host {
 
-    /** What the floating card reports back: a move to save, or a drop that docks the keyboard. */
+    /** What the floating card reports back: a move to save, a drop that docks the keyboard, or its hide chevron. */
     interface FloatingListener {
         fun onFloatingMoved()
         fun onFloatingDock()
+        fun onFloatingHide()
     }
 
     /**
@@ -106,6 +110,24 @@ class KeyboardFrame(
     /** True while the emoji search shows: the frame fills the window and draws the scrim. */
     val searching: Boolean get() = searchView?.visibility == View.VISIBLE
 
+    /**
+     * Resize mode's overlay, laid over the keyboard (see the class doc) and above everything else; its
+     * owner keeps it GONE while Resize is off. Moved here from wherever it was built.
+     */
+    var resizeOverlay: View? = null
+        set(value) {
+            if (field === value) return
+            field?.let { removeView(it) }
+            field = value
+            if (value != null) {
+                (value.parent as? ViewGroup)?.removeView(value)
+                addView(value, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                // Floating, above the elevated card and the overlay lifted over it.
+                if (floating != null) value.translationZ = overlay.translationZ + theme.dp(2f)
+                (value as? ResizePanel)?.cardMover = if (floating != null) this else null
+            }
+        }
+
     private val popups = ArrayList<View>(1)
     private val scrimPaint = Paint().apply { color = SCRIM_COLOR }
     private var scrimDown = false
@@ -147,6 +169,7 @@ class KeyboardFrame(
         val f = floating
         if (f == null && !searching) {
             super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            measureResize()
             return
         }
         // Floating or searching: take the whole window, for the card or for the scrim over the app.
@@ -175,7 +198,25 @@ class KeyboardFrame(
             if (p.visibility == View.GONE) continue
             p.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
         }
+        measureResize()
         setMeasuredDimension(w, h)
+    }
+
+    /** The keyboard's height under Resize's overlay: docked, without its navigation band. */
+    private fun resizeHeight(panelHeight: Int): Int =
+        (panelHeight - if (floating == null) panel.paddingBottom else 0).coerceAtLeast(0)
+
+    private fun measureResize() {
+        val r = resizeOverlay?.takeIf { it.visibility != View.GONE } ?: return
+        r.measure(
+            MeasureSpec.makeMeasureSpec(panel.measuredWidth, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(resizeHeight(panel.measuredHeight), MeasureSpec.EXACTLY),
+        )
+    }
+
+    private fun layoutResize() {
+        val r = resizeOverlay?.takeIf { it.visibility != View.GONE } ?: return
+        r.layout(panel.left, panel.top, panel.right, panel.top + resizeHeight(panel.height))
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -188,7 +229,7 @@ class KeyboardFrame(
             val cardW = panel.measuredWidth
             val cardH = panel.measuredHeight
             if (f != null) {
-                f.place(w, usableBottom(), cardW, cardH, FloatingState.defaultLift(h, dockThreshold))
+                f.place(w, usableBottom(), cardW, cardH, FloatingState.defaultLift(theme.density))
                 panel.layout(f.placedLeft, f.placedTop, f.placedLeft + cardW, f.placedTop + cardH)
             } else {
                 // Docked while searching: the keyboard stays at the bottom, where it is when typing.
@@ -202,6 +243,7 @@ class KeyboardFrame(
         }
         // The long-press scrim dims the keyboard only, never the app behind the headroom band.
         (overlay as? KeyOverlay)?.scrimTop = (panel.top - overlay.top).toFloat()
+        layoutResize()
     }
 
     /**
@@ -372,6 +414,10 @@ class KeyboardFrame(
         } else {
             floatingListener?.onFloatingMoved()
         }
+    }
+
+    override fun onCardHide() {
+        floatingListener?.onFloatingHide()
     }
 
     // endregion

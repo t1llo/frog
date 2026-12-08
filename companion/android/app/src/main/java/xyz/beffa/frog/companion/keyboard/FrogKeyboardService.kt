@@ -1,5 +1,6 @@
 package xyz.beffa.frog.companion.keyboard
 
+import android.annotation.SuppressLint
 import android.content.ClipDescription
 import android.content.Intent
 import android.content.res.Configuration
@@ -272,7 +273,12 @@ class FrogKeyboardService :
     private fun buildTheme(): KeyboardTheme {
         // One-handed, Gboard shrinks the whole keyboard, bar included: it is laid out for a narrower window.
         val oneHandedWidth = if (oneHandedLayout()) OneHandedGeometry.layoutWidthDp(resources.configuration.screenWidthDp) else null
-        return KeyboardTheme(this, prefs.themeStyle, prefs.heightPreset, prefs.bottomLift, toolbarPrefs.heightScale, oneHandedWidth).apply {
+        // Floating, Gboard's card has a geometry of its own ([FloatingGeometry]).
+        return KeyboardTheme(
+            this, prefs.themeStyle, prefs.heightPreset, prefs.bottomLift, toolbarPrefs.heightScale, oneHandedWidth,
+            resizeLiftDp = toolbarPrefs.resizeLiftDp,
+            floating = floatingPrefs.enabled(),
+        ).apply {
             vibrateEnabled = prefs.vibrate
         }
     }
@@ -282,7 +288,8 @@ class FrogKeyboardService :
         val style = prefs.themeStyle
         // A "My themes" slot can be reused for new colours, so its colours are part of the key too.
         val mine = if (style.isMine) MyThemeStore(this).get(style)?.encode().orEmpty() else ""
-        return "$night|${style.id}$mine|${prefs.heightPreset.id}|${prefs.bottomLift.id}|${toolbarPrefs.heightScale}|${oneHandedLayout()}"
+        return "$night|${style.id}$mine|${prefs.heightPreset.id}|${prefs.bottomLift.id}|${toolbarPrefs.heightScale}|${oneHandedLayout()}" +
+            "|${toolbarPrefs.resizeLiftDp}|${floatingPrefs.enabled()}"
     }
 
     override fun onCreateInputView(): View {
@@ -328,7 +335,6 @@ class FrogKeyboardService :
             addView(emojiPanel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(menu, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(textEdit, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            addView(resize, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         // Password-manager chips sit on the strip's content row between left grid and right clipboard pill.
         val stripBox = FrameLayout(this).apply {
@@ -361,6 +367,8 @@ class FrogKeyboardService :
             searchView = searchBar
             above = menu
             menu.aboveHost = this
+            // Resize lies over the live keyboard (bar and keys), so the frame holds it, not the body.
+            resizeOverlay = resize
             fun applyBottomInset(insets: android.view.WindowInsets) {
                 val systemNav = if (Build.VERSION.SDK_INT >= 30) {
                     maxOf(
@@ -401,7 +409,10 @@ class FrogKeyboardService :
 
     override fun onWindowShown() {
         super.onWindowShown()
+        // Hiding the keyboard ended Resize, keeping its changes (Gboard): a leftover overlay goes.
+        endResize()
         applySystemBarsAppearance()
+        applyImeNavButtons()
     }
 
     private fun applySystemBarsAppearance() {
@@ -1936,6 +1947,9 @@ class FrogKeyboardService :
             floating.y = FloatingState.UNSET
             setFloating(false)
         }
+
+        /** The card's ⌄ hides the keyboard, as Gboard's does. */
+        override fun onFloatingHide() = requestHideSelf(0)
     }
 
     private fun landscape() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -1961,6 +1975,42 @@ class FrogKeyboardService :
         val w = window?.window ?: return
         val height = if (floating.enabled && !isFullscreenMode) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT
         if (w.attributes.height != height) w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, height)
+        applyImeNavButtons()
+    }
+
+    /** The IME navigation buttons this service hid itself, to show again when docking ([applyImeNavButtons]). */
+    private var hiddenImeNav: View? = null
+    private var imeCaptionHidden = false
+
+    /**
+     * Floating, Gboard draws no IME back and switcher buttons under the app (they would sit on the app,
+     * far from the card). From API 36 the system reports that bar as the IME window's caption bar,
+     * which the window's insets controller hides; before, its button view is hidden instead. Only what
+     * this service hid is shown again.
+     */
+    @SuppressLint("DiscouragedApi")
+    private fun applyImeNavButtons() {
+        val w = window?.window ?: return
+        val hide = floating.enabled && !isFullscreenMode
+        if (Build.VERSION.SDK_INT >= 36) {
+            val c = w.insetsController ?: return
+            val caption = android.view.WindowInsets.Type.captionBar()
+            if (hide) c.hide(caption) else if (imeCaptionHidden) c.show(caption)
+            imeCaptionHidden = hide
+            return
+        }
+        if (hide) {
+            if (hiddenImeNav != null) return
+            val id = resources.getIdentifier("input_method_nav_buttons", "id", "android")
+            val v = if (id != 0) w.decorView.findViewById<View>(id) else null
+            if (v != null && v.visibility == View.VISIBLE) {
+                v.visibility = View.GONE
+                hiddenImeNav = v
+            }
+        } else {
+            hiddenImeNav?.visibility = View.VISIBLE
+            hiddenImeNav = null
+        }
     }
 
     // Features menu, Text editing and Resize ----------------------------------------------------------
@@ -2062,32 +2112,54 @@ class FrogKeyboardService :
         textEditPanel?.selecting = textEditState.selecting
     }
 
+    /**
+     * Gboard's Resize: an overlay over the live bar and keys ([ResizePanel], held by [KeyboardFrame]),
+     * whose drags resize the keyboard under it as they go. An open panel closes first; the keys stay
+     * shown but take no touches. [animate] is kept for callers: Gboard shows the overlay at once.
+     */
+    @Suppress("UNUSED_PARAMETER")
     private fun openResize(animate: Boolean = true) {
         val k = keys ?: return
         val p = resizePanel ?: return
-        val keysHeight = k.height.takeIf { it > 0 } ?: k.measuredHeight
-        hideSubPanels()
-        stripBoxRef?.visibility = View.VISIBLE
+        val frame = keyboardFrame ?: return
+        if (strip?.activePanel != Strip.ActivePanel.NONE) closePanel(animate = false)
         finishComposingForPanel()
-        if (floating.enabled) {
-            // Floating, Resize also sets the card's width, from handles on its side edges.
-            p.start(keysHeight, toolbarPrefs.heightScale, floating.widthFraction, keyboardFrame?.width ?: 0)
-        } else {
-            p.start(keysHeight, toolbarPrefs.heightScale)
-        }
-        // GONE, not INVISIBLE: the panel may be shorter than the keys while shrinking.
-        k.visibility = View.GONE
-        showPanelAnimated(p, animate)
-        strip?.activePanel = Strip.ActivePanel.RESIZE
-        refreshStrip()
-        syncAutofillVisibility()
+        k.cancelAll()
+        p.start(
+            ResizeState(
+                floating.enabled, toolbarPrefs.heightScale, toolbarPrefs.resizeLiftDp, theme.density,
+                if (floating.enabled) floating.widthFraction else Float.NaN,
+            ),
+            frame.width,
+        )
+        p.visibility = View.VISIBLE
     }
 
-    override fun onResizeDone(scale: Float) {
+    override fun onResizeChange(scale: Float, liftDp: Float, settled: Boolean) {
+        // Live: the theme's metrics change in place and the keyboard lays out again (once per frame,
+        // as the overlay throttles its calls); the lift pads the keyboard above its navigation band.
+        if (theme.applyResize(scale, liftDp)) {
+            keys?.requestLayout()
+            keyboardFrame?.requestApplyInsets()
+        }
+        if (settled) resizePanel?.state?.save(toolbarPrefs)
+    }
+
+    override fun resizeRowsPx(): Int = keys?.height ?: 0
+
+    override fun onResizeDone() = endResize()
+
+    /**
+     * Leaves Resize keeping its changes (Done, hiding the keyboard). The keyboard was resized live, but
+     * views sized once at build time (bar, panels) are rebuilt when the saved size differs from theirs.
+     */
+    private fun endResize() {
+        val p = resizePanel ?: return
+        if (p.visibility == View.GONE) return
+        p.state?.save(toolbarPrefs)
         if (floating.enabled) saveFloating()
-        val changed = KeyboardResize.clamp(scale) != toolbarPrefs.heightScale
-        toolbarPrefs.heightScale = scale
-        if (changed) rebuildInputView() else onBackFromPanel()
+        p.visibility = View.GONE
+        if (appearanceKey() != appliedAppearanceKey) rebuildInputView()
     }
 
     override fun onResizeWidth(fraction: Float, settled: Boolean) {

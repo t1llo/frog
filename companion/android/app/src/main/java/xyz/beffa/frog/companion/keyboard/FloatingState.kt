@@ -1,6 +1,7 @@
 package xyz.beffa.frog.companion.keyboard
 
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -9,9 +10,10 @@ import kotlin.math.roundToInt
  * Pure (no Android types) so placement, dragging, docking and persistence are tested on the JVM.
  *
  * Positions are px in the input window, which spans the screen while floating. [x] is the card's
- * left edge and [y] its bottom edge, both [UNSET] until the card is first placed: it then sits
- * centred a little above where the docked keyboard was. Anchoring the bottom keeps the handle under
- * the finger when a panel makes the card taller; it grows upward, as the docked keyboard does.
+ * left edge and [y] its bottom edge, both [UNSET] until the card is first placed: it then sits flush
+ * with the right edge, [DEFAULT_LIFT_DP] above the navigation bar, as Gboard's does. Anchoring the
+ * bottom keeps the handle under the finger when a panel makes the card taller; it grows upward, as
+ * the docked keyboard does.
  */
 class FloatingState(
     var enabled: Boolean = false,
@@ -37,11 +39,11 @@ class FloatingState(
     /**
      * Places a [cardWidth] x [cardHeight] card in a window [rootWidth] px wide whose usable area ends
      * at [usableBottom] (above the navigation bar), fully on screen. A card that was never placed is
-     * centred with its bottom [defaultLift] px above [usableBottom]. [x] and [y] stay as they are, so
-     * a card pushed down by a taller panel goes back up when the panel closes.
+     * flush with the right edge, its bottom [defaultLift] px above [usableBottom]. [x] and [y] stay as
+     * they are, so a card pushed down by a taller panel goes back up when the panel closes.
      */
     fun place(rootWidth: Int, usableBottom: Int, cardWidth: Int, cardHeight: Int, defaultLift: Int) {
-        val left = if (x.isNaN()) (rootWidth - cardWidth) / 2f else x
+        val left = if (x.isNaN()) (rootWidth - cardWidth).toFloat() else x
         val bottom = if (y.isNaN()) (usableBottom - defaultLift).toFloat() else y
         placedLeft = clampLeft(left, rootWidth, cardWidth).roundToInt()
         placedTop = clampBottom(bottom, usableBottom, cardHeight).roundToInt() - cardHeight
@@ -60,7 +62,10 @@ class FloatingState(
     fun shouldDock(usableBottom: Int, thresholdPx: Int): Boolean =
         enabled && !y.isNaN() && usableBottom - y <= thresholdPx
 
-    /** Sets the width to [fraction] of a [rootWidth] px window, keeping the card's centre in place. */
+    /**
+     * Sets the width to [fraction] of a [rootWidth] px window, keeping the card's centre in place; a
+     * card never placed stays flush with the right edge.
+     */
     fun resize(fraction: Float, rootWidth: Int) {
         val before = cardWidth(rootWidth)
         widthFraction = fraction
@@ -83,22 +88,26 @@ class FloatingState(
     companion object {
         val UNSET = Float.NaN
 
-        /** Gboard's floating keyboard starts at about four fifths of the screen width. */
-        const val DEFAULT_WIDTH = 0.8f
+        /** Gboard's floating card is 743 of 1080 px wide ([FloatingGeometry.WIDTH_FRACTION]). */
+        const val DEFAULT_WIDTH = FloatingGeometry.WIDTH_FRACTION
         const val MIN_WIDTH = 0.6f
         const val MAX_WIDTH = 1f
 
         /** Dropping the card with its bottom this close to the bottom edge docks the keyboard. */
         const val DOCK_THRESHOLD_DP = 24f
-        /** A new card floats this share of the window height above the bottom edge. */
-        const val DEFAULT_LIFT_FRACTION = 0.12f
+        /**
+         * A new card's bottom sits this far above the usable bottom: Gboard's card ends at y 2148 of
+         * 2412 px, 120 px over the 144 px navigation band, clear of the docking zone.
+         */
+        const val DEFAULT_LIFT_DP = 40f
 
-        /** The card's look: rounded on all four corners, with a handle band under the keys. */
-        const val CORNER_DP = 18f
-        const val HANDLE_BAND_DP = 24f
-        const val HANDLE_WIDTH_DP = 40f
-        const val HANDLE_HEIGHT_DP = 4f
-        const val ELEVATION_DP = 6f
+        /**
+         * The card's look: rounded on all four corners (Gboard's fit a 60 px radius at 1080 px), on a
+         * shadow reaching about 15 px out to the side and 28 px below the card, which is what Android
+         * draws for about 3 dp of elevation there (6 dp drew 33 and 54 px).
+         */
+        const val CORNER_DP = 20f
+        const val ELEVATION_DP = 3f
 
         fun clampWidth(fraction: Float): Float = if (fraction.isNaN()) DEFAULT_WIDTH else fraction.coerceIn(MIN_WIDTH, MAX_WIDTH)
 
@@ -109,9 +118,8 @@ class FloatingState(
         fun widthForDrag(startFraction: Float, outwardPx: Float, rootWidth: Int): Float =
             if (rootWidth <= 0) clampWidth(startFraction) else clampWidth(startFraction + 2f * outwardPx / rootWidth)
 
-        /** How far above the usable bottom a never-placed card sits: clear of the docking zone. */
-        fun defaultLift(rootHeight: Int, dockThresholdPx: Int): Int =
-            max((rootHeight * DEFAULT_LIFT_FRACTION).roundToInt(), dockThresholdPx * 3)
+        /** How far above the usable bottom a never-placed card sits, px at [density]: clear of the docking zone. */
+        fun defaultLift(density: Float): Int = (max(DEFAULT_LIFT_DP, DOCK_THRESHOLD_DP + 1f) * density).roundToInt()
 
         private fun clampLeft(left: Float, rootWidth: Int, cardWidth: Int): Float =
             left.coerceIn(0f, max(0, rootWidth - cardWidth).toFloat())
@@ -120,6 +128,109 @@ class FloatingState(
         private fun clampBottom(bottom: Float, usableBottom: Int, cardHeight: Int): Float =
             bottom.coerceIn(cardHeight.toFloat(), max(usableBottom, cardHeight).toFloat())
     }
+}
+
+/**
+ * A key area laid out unlike the docked keyboard's, as on Gboard's floating card ([FloatingGeometry]):
+ * [sidePad] and [halfGap] in px, the gap between rows [rowGapFactor] times the docked one at the same
+ * row scale, and a bottom row as tall as the others unless [bottomRowExtra].
+ */
+class KeyAreaSpec(val sidePad: Float, val halfGap: Float, val rowGapFactor: Float, val bottomRowExtra: Boolean)
+
+/**
+ * Gboard's floating card, measured at 1080 x 2412 px, 480 dpi (panel_floating): reference px at 1080 px
+ * ([unit] turns them into px on any screen, like the docked keyboard's 360 dp reference).
+ *
+ * The card is 743 px wide, flush right, from y 1446 to 2148. Its bar's row is centred 74.5 px below the
+ * top, with 80 px round buttons centred 66.5 / 67.5 px in from the sides; key rows start 141 px below
+ * the top, 88 px tall at a 110.67 px pitch (none taller at the bottom); keys are 60 px wide at a 71.44
+ * px pitch, the outer ones 20 px in from the card's sides. Under the keys a band holds the hide chevron
+ * (36 x 22 px, centred 101.5 px from the left and 73.5 px above the bottom) and the 216 x 12 px drag
+ * handle (centred, 72.5 px above the bottom). Labels are smaller than docked: letters 0.71, ?123 0.75,
+ * icons 0.60; Frog draws them all at one scale, [LABEL_SCALE].
+ */
+object FloatingGeometry {
+    const val WIDTH_FRACTION = 743f / 1080f
+
+    /** Card edge to the bar and the key area (bar and keys share it, so panels line up with both). */
+    const val INSET_REF = 13f
+
+    /** The key area's own side padding and half the gap between keys: q from x 357, p to 1059. */
+    const val SIDE_PAD_REF = 1.28f
+    const val HALF_GAP_REF = 5.72f
+
+    /** Key faces and the row pitch. */
+    const val KEY_FACE_REF = 88.15f
+    const val ROW_PITCH_REF = 332f / 3f
+
+    /** Key corners: 9 px (18 docked). */
+    const val KEY_RADIUS_REF = 9f
+
+    /** The bar: from the card top to the first key row, and to the centre of its row. */
+    const val BAR_HEIGHT_REF = 141f
+    const val BAR_ROW_CENTER_REF = 74.5f
+
+    /** The bar's round buttons: 80 px circles instead of 102 ([KeyboardTheme.stripControlScale]). */
+    const val BAR_CONTROL_SCALE = 80f / 102f
+
+    /** One scale for every key label and glyph against the docked keyboard's. */
+    const val LABEL_SCALE = 0.7f
+
+    /** From the keys' bottom padding to the card bottom: the band with the chevron and the handle. */
+    const val BAND_REF = 128f
+    const val HANDLE_WIDTH_REF = 216f
+    const val HANDLE_HEIGHT_REF = 12f
+    const val HANDLE_ABOVE_BOTTOM_REF = 72.5f
+    const val CHEVRON_X_REF = 101.5f
+    const val CHEVRON_ABOVE_BOTTOM_REF = 73.5f
+
+    /**
+     * The handle's colour: the keys' ink this far over the card (#A6A5AA on #EEEDF4 light, #8F8F92 on
+     * #1E1F25 dark).
+     */
+    const val HANDLE_INK_LIGHT = 0.345f
+    const val HANDLE_INK_DARK = 0.575f
+
+    /** Reference px (Gboard's 1080 px at 360 dp) to px on a screen [screenWidthDp] wide. */
+    fun unit(density: Float, screenWidthDp: Float): Float =
+        density / 3f * screenWidthDp.coerceIn(KeyboardGeometry.MIN_WIDTH_DP, KeyboardGeometry.MAX_WIDTH_DP) / KeyboardGeometry.REF_WIDTH_DP
+
+    /**
+     * The card's key metrics on a [screenWidthDp] x [screenHeightDp] screen. Everything is drawn at
+     * [LABEL_SCALE] of its docked size (a smaller density; the height is scaled back so the window cap
+     * stays in px), the rows reach 88 px faces at a 110.67 px pitch, [heightFactor] (preset and Resize)
+     * on top, and the keys take the card's side padding and gaps.
+     */
+    fun metrics(density: Float, screenWidthDp: Float, screenHeightDp: Float, heightFactor: Float = 1f): KeyboardMetrics {
+        val u = unit(density, screenWidthDp)
+        val d = density * LABEL_SCALE
+        // Row px per dp at a row factor of 1, before the preset and Resize.
+        val rowDp = d * screenWidthDp.coerceIn(KeyboardGeometry.MIN_WIDTH_DP, KeyboardGeometry.MAX_WIDTH_DP) / KeyboardGeometry.REF_WIDTH_DP
+        val rowFactor = KEY_FACE_REF * u / (KeyboardGeometry.KEY_FACE_DP * rowDp)
+        val gapFactor = (ROW_PITCH_REF - KEY_FACE_REF) * u / (KeyboardGeometry.KEY_GAP_DP * rowDp * rowFactor)
+        return KeyboardMetrics(
+            density = d,
+            widthDp = screenWidthDp,
+            heightDp = screenHeightDp / LABEL_SCALE,
+            heightFactor = heightFactor * rowFactor,
+            keyArea = KeyAreaSpec(SIDE_PAD_REF * u, HALF_GAP_REF * u, gapFactor, bottomRowExtra = false),
+        )
+    }
+
+    /** Width of the key area (and the bar) in a card [cardWidth] px wide. */
+    fun contentWidth(cardWidth: Int, unit: Float): Int = (cardWidth - 2 * inset(unit)).coerceAtLeast(0)
+
+    /** The bar's and keys' inset from the card's sides, px. */
+    fun inset(unit: Float): Int = (INSET_REF * unit).roundToInt()
+
+    /** The band under the keys, px. */
+    fun band(unit: Float): Int = (BAND_REF * unit).roundToInt()
+
+    /** The handle's ink share over the card's background. */
+    fun handleInk(dark: Boolean): Float = if (dark) HANDLE_INK_DARK else HANDLE_INK_LIGHT
+
+    /** Key corner radius for rows at [rowFactor] of their natural height (Resize, preset). */
+    fun keyRadius(unit: Float, rowFactor: Float): Float = KEY_RADIUS_REF * unit * min(1f, rowFactor)
 }
 
 /**
