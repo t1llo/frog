@@ -111,6 +111,70 @@ def parse_emoji_test(text):
     return out
 
 
+def two_person_grids(tests):
+    """Toneless two-person emoji with mixed skin tones -> the variant list the long-press popup shows
+    as a 5 x 5 grid: the plain emoji, then row = first person's tone, column = second (the same-tone
+    forms, such as 🤼🏻, on the diagonal). Members are found by their emoji-test name ("people
+    wrestling: light skin tone, dark skin tone" belongs to "people wrestling"). Names shared by
+    several sets (kiss: woman, man, ...) are ambiguous and left alone."""
+    by_name = {n: e for e, _, n in tests}
+    grids, ambiguous = {}, set()
+    for e, _, n in tests:
+        tones = [ord(c) - min(TONES) + 1 for c in e if ord(c) in TONES]
+        owner = by_name.get(n.split(":", 1)[0]) if tones and ":" in n else None
+        if owner is None or has_tone(owner):
+            continue
+        g = grids.setdefault(owner, {})
+        k = (tones[0], tones[-1])
+        if k in g:
+            ambiguous.add(owner)
+        g[k] = e
+    return {o: [o] + [g[(a, b)] for a in range(1, 6) for b in range(1, 6)]
+            for o, g in grids.items()
+            if o not in ambiguous and len(g) == 25 and any(a != b for a, b in g)}
+
+
+def apply_two_person_grids(cats, grids, order):
+    """Gives every two-person emoji its full 5 x 5 tone grid. Some emoji2 commits list a newer
+    two-person emoji (the Emoji 17 wrestlers and bunny ears) without its tones and fold its gender
+    forms into the neutral cell (🤼,🤼,🤼‍♀️,🤼‍♂️); without this the mixed-tone pairs would land in the
+    grid as cells of their own. A folded gender form becomes its own cell again, right after the
+    cell it was in, in emoji-test order. Grids emoji2 already lists in full keep emoji2's order."""
+    where = {}
+    for ci, (_, cells) in enumerate(cats):
+        for idx, (cell, variants) in enumerate(cells):
+            for e in [cell] + variants:
+                where.setdefault(e, (ci, idx))
+    todo = {}
+    for owner, want in grids.items():
+        host = where.get(owner)
+        if host is None:
+            continue
+        cell, variants = cats[host[0]][1][host[1]]
+        if cell == owner and set(want) <= set([cell] + variants):
+            continue
+        # Leave it alone if emoji2 already put any of its tones in some other cell.
+        if any(where.get(e, host) != host for e in want):
+            continue
+        todo[owner] = (host, want)
+    if not todo:
+        return
+    for ci, (cid, cells) in enumerate(cats):
+        out = []
+        for idx, (cell, variants) in enumerate(cells):
+            split = sorted((o for o, (h, _) in todo.items() if h == (ci, idx) and o != cell), key=order.get)
+            members = {e for o in split for e in todo[o][1]}
+            if cell in todo:
+                variants = todo[cell][1]
+            else:
+                variants = [v for v in variants if v not in members]
+                if len(variants) <= 1:
+                    variants = []
+            out.append([cell, variants])
+            out.extend([o, todo[o][1]] for o in split)
+        cats[ci] = (cid, out)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--cache", default=os.path.join(tempfile.gettempdir(), "frog-emoji-cache"))
@@ -152,8 +216,15 @@ def main():
                 placed.setdefault(e, (ci, len(cells) - 1))
         cats.append((cid, cells))
 
-    # 2. Anything in emoji-test that emoji2 leaves out (the gendered family set) goes right after the
-    #    emoji it follows in Unicode order, or behind its toneless base as a variant.
+    apply_two_person_grids(cats, two_person_grids(tests), {e: i for i, (e, _, _) in enumerate(tests)})
+    placed = {}
+    for ci, (_, cells) in enumerate(cats):
+        for idx, (cell, variants) in enumerate(cells):
+            for e in [cell] + variants:
+                placed.setdefault(e, (ci, idx))
+
+    # 2. Anything else in emoji-test that emoji2 leaves out (the gendered family set) goes right after
+    #    the emoji it follows in Unicode order, or behind its toneless base as a variant.
     last = None
     for emoji, _, _ in tests:
         if emoji in placed:
@@ -168,6 +239,9 @@ def main():
             cell[1].append(emoji)
             placed[emoji] = (ci, idx)
             continue
+        if has_tone(emoji):
+            # A toned emoji is only ever a long-press variant, never a grid cell of its own.
+            sys.exit(f"cannot find the cell for {emoji!r} ({names[emoji]})")
         if last is None:
             sys.exit(f"cannot place {emoji!r}")
         ci, idx = last
