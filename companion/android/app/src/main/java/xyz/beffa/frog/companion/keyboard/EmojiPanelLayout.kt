@@ -47,6 +47,8 @@ object EmojiPanelLayout {
     /** First category tab's centre (786.5 px); the fourth (1092.5 px) peeks past a 360 dp edge. */
     const val FIRST_TAB_CX_DP = 786.5f / 3f
     const val TAB_PITCH_DP = 34f
+    /** A tab's circle (pressed or selected). */
+    const val TAB_RADIUS_DP = 17f
     /** Smallest gap between a long (translated or large-font) title and the Search pill. */
     const val MIN_TITLE_GAP_DP = 12f
 
@@ -78,6 +80,13 @@ object EmojiPanelLayout {
             tabPitch = pitch,
         )
     }
+
+    /**
+     * Whether a tab circle centred at [cx] with [radius] shows whole in a header scrolled to [scrollX]
+     * and [width] wide. Gboard leaves the row where it is while the selected tab does.
+     */
+    fun tabInView(cx: Float, radius: Float, scrollX: Float, width: Float): Boolean =
+        cx - radius >= scrollX && cx + radius <= scrollX + width
 
     // Bottom bar: ABC · search · emoji · :-) · delete --------------------------------------------------
 

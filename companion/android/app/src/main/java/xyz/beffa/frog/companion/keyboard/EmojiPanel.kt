@@ -404,11 +404,10 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
             selected = tab
             invalidate()
             if (!follow || tabCount == 0) return
+            // Like Gboard, the row only moves when the selected tab's circle would not be wholly in
+            // view: People, third tab, stays where it is with the search pill still showing.
             val cx = tabCenter(tab)
-            val margin = tabPitch * 1.5f
-            val visL = headerScroll.scrollX + margin
-            val visR = headerScroll.scrollX + headerScroll.width - margin
-            if (cx < visL || cx > visR) {
+            if (!EmojiPanelLayout.tabInView(cx, dp(EmojiPanelLayout.TAB_RADIUS_DP), headerScroll.scrollX.toFloat(), headerScroll.width.toFloat())) {
                 headerScroll.smoothScrollTo((cx - headerScroll.width / 2f).toInt().coerceAtLeast(0), 0)
             }
         }
@@ -444,7 +443,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
             EmojiGlyphs.drawMagnifier(canvas, pill.left + dp(50f / 3f), cy - glyphUnit, glyphUnit, theme.hintInk, iconPaint)
             canvas.drawText("Search", pill.left + dp(37f), baseline(hintPaint, cy), hintPaint)
             // Tabs
-            val r = dp(17f)
+            val r = dp(EmojiPanelLayout.TAB_RADIUS_DP)
             for (i in 0 until TABS) {
                 val cx = tabCenter(i)
                 val bg = when {

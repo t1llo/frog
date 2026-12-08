@@ -1,6 +1,7 @@
 package xyz.beffa.frog.companion.keyboard
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -56,6 +57,17 @@ class EmojiPanelLayoutTest {
         // Pill and tabs move together.
         assertEquals(long.pillLeft + 330f, long.pillRight, eps)
         assertEquals(786.5f + (long.pillLeft - 376f), long.tabCenter(0), eps)
+    }
+
+    @Test fun tabRowOnlyScrollsForATabOutOfView() {
+        // Gboard at 1080 px: Recent, Smileys and People show whole unscrolled, so selecting People
+        // (as when its skin-tone popup opens) leaves the search pill in view; Animals peeks past the edge.
+        val h = EmojiPanelLayout.header(3f, 1f, titleWidth = 150f)
+        val r = EmojiPanelLayout.TAB_RADIUS_DP * 3f
+        for (tab in 0..2) assertTrue("tab $tab", EmojiPanelLayout.tabInView(h.tabCenter(tab), r, 0f, 1080f))
+        assertFalse(EmojiPanelLayout.tabInView(h.tabCenter(3), r, 0f, 1080f))
+        // Scrolled far right (Flags), going back to Smileys needs a scroll again.
+        assertFalse(EmojiPanelLayout.tabInView(h.tabCenter(1), r, 900f, 1080f))
     }
 
     @Test fun bottomBarIsBalancedBetweenGboardsEdgeItems() {
