@@ -107,6 +107,8 @@ class FrogKeyboardService :
     private var emojiSearchCounts: Map<String, Int> = emptyMap()
     private var emojiSearchChoices: EmojiVariantChoices = EmojiVariantChoices()
     private var emojiSearchTone = SkinTone.NONE
+    /** Where the emoji panel's skin-tone popup takes touches, for [onComputeInsets]. */
+    private val emojiPopupBounds = android.graphics.Rect()
 
     // Editor state ---------------------------------------------------------------------------------
     private var field = FieldKind.TEXT
@@ -431,6 +433,7 @@ class FrogKeyboardService :
      * The input view is taller than the keyboard (see [KeyboardFrame]): report the keyboard's own top
      * edge, so apps resize to it and taps in the transparent band above it reach the app. Floating,
      * the app keeps its whole window and only the card (and a popup outside it) takes touches.
+     * The emoji panel's skin-tone popup takes touches where it rises over the app.
      */
     override fun onComputeInsets(outInsets: InputMethodService.Insets) {
         super.onComputeInsets(outInsets)
@@ -438,12 +441,20 @@ class FrogKeyboardService :
         val frame = keyboardFrame ?: return
         if (frame.isFloating) {
             computeFloatingInsets(frame, outInsets)
+            if (frame.popupBoundsInWindow(emojiPopupBounds)) {
+                outInsets.touchableRegion.op(emojiPopupBounds, android.graphics.Region.Op.UNION)
+            }
             return
         }
         val top = frame.keyboardTopInWindow()
         if (top < 0) return
         outInsets.contentTopInsets = top
         outInsets.visibleTopInsets = top
+        if (frame.popupBoundsInWindow(emojiPopupBounds)) {
+            outInsets.touchableInsets = InputMethodService.Insets.TOUCHABLE_INSETS_REGION
+            outInsets.touchableRegion.set(0, top, frame.width, frame.bottomInWindow())
+            outInsets.touchableRegion.op(emojiPopupBounds, android.graphics.Region.Op.UNION)
+        }
     }
 
     private fun computeFloatingInsets(frame: KeyboardFrame, outInsets: InputMethodService.Insets) {

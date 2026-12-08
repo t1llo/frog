@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
@@ -22,6 +23,8 @@ import android.widget.ScrollView
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.round
@@ -34,7 +37,8 @@ import kotlin.math.round
  *   (recently used, then the nine Unicode groups) with the current one in a tonal circle.
  * - Middle: the emoji grid, one continuous list with a sticky upper-case label per category.
  *   Scrolling moves the tab highlight; tapping a tab jumps there. Emoji with skin tones or genders
- *   carry a small corner mark; long-press opens the variant popup, and the choice sticks.
+ *   carry a small corner mark; long-press opens the variant popup above the emoji (reaching into the
+ *   window's headroom band over the app, through [KeyboardFrame.addPopup]), and the choice sticks.
  * - Bottom: ABC, Search, the Emoji and :-) (emoticons and kaomoji) tabs, and delete with key repeat.
  *
  * Measurements come from Gboard on a 360 dp phone (header 44 dp, 34 dp pills, rows 45 dp with 32 dp
@@ -94,15 +98,44 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
     private val labelColor = ColorUtils.blendARGB(theme.hintInk, gridBg, 0.27f)
     private val markColor = ColorUtils.blendARGB(theme.hintInk, gridBg, 0.55f)
     private val iconColor = theme.hintInk
+    /** A pressed or long-pressed cell: Gboard's state layer (#C6C6C8 on white, #424349 on near-black). */
+    private val pressedCell = ColorUtils.blendARGB(gridBg, theme.ink, EmojiPanelLayout.PRESSED_INK)
+
+    /**
+     * The selected category tab: Gboard's primary container circle with the on-container glyph
+     * (#D9E2FF / #2F4578 on the baseline palette, swapped in dark). Dynamic Color takes them from the
+     * wallpaper's accent; the other themes mix them from their own accent.
+     */
+    private val tabSelected: Int
+    private val onTabSelected: Int
+
+    init {
+        if (theme.style == KeyboardThemeStyle.DYNAMIC && Build.VERSION.SDK_INT >= 31) {
+            val container = ContextCompat.getColor(context, android.R.color.system_accent1_100)
+            val onContainer = ContextCompat.getColor(context, android.R.color.system_accent1_700)
+            tabSelected = if (theme.dark) onContainer else container
+            onTabSelected = if (theme.dark) container else onContainer
+        } else if (theme.dark) {
+            tabSelected = ColorUtils.blendARGB(theme.accent, theme.background, 0.6f)
+            onTabSelected = ColorUtils.blendARGB(theme.accent, theme.ink, 0.6f)
+        } else {
+            tabSelected = ColorUtils.blendARGB(theme.accent, theme.background, 0.8f)
+            onTabSelected = ColorUtils.blendARGB(theme.accent, theme.ink, 0.3f)
+        }
+    }
 
     // Geometry (dp, from Gboard at 360 dp) ------------------------------------------------------------
 
     private val headerH = round(dp(44f)).toInt()
-    private val barH = round(dp(44f)).toInt()
-    private val sectionH = dp(25f)
-    private val rowH = dp(45f)
+    private val barH = round(dp(EmojiPanelLayout.BAR_HEIGHT_DP)).toInt()
+    private val sectionH = dp(EmojiPanelLayout.SECTION_HEIGHT_DP)
+    private val rowH = dp(EmojiPanelLayout.ROW_HEIGHT_DP)
     private val glyphPx = dp(32f)
     private val gridPadX = dp(5f)
+    private val emojiDrop = dp(EmojiPanelLayout.EMOJI_DROP_DP)
+    private val pressedRadius = dp(EmojiPanelLayout.PRESSED_RADIUS_DP)
+    /** Reference pixels (Gboard at 1080 px) to view pixels, for [EmojiGlyphs] and [KeyGlyphs]. */
+    private val glyphUnit = theme.density / 3f
 
     private val icons = PanelIcons()
     private val handler = Handler(Looper.getMainLooper())
@@ -121,7 +154,8 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
     private val scroll = ScrollView(context).apply {
         setBackgroundColor(gridBg)
         isVerticalScrollBarEnabled = true
-        isScrollbarFadingEnabled = true
+        // Gboard's thumb stays on screen at rest: 4 dp wide at the right edge, at least 8 dp long.
+        isScrollbarFadingEnabled = false
         scrollBarStyle = SCROLLBARS_INSIDE_OVERLAY
         overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
         if (Build.VERSION.SDK_INT >= 29) {
@@ -156,7 +190,6 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         )
         addView(sticky, LayoutParams(LayoutParams.MATCH_PARENT, round(sectionH).toInt(), Gravity.TOP).apply { topMargin = headerH })
         addView(bar, LayoutParams(LayoutParams.MATCH_PARENT, barH, Gravity.BOTTOM))
-        addView(popup, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -166,9 +199,31 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         )
     }
 
+    /**
+     * The popup rises above the panel like Gboard's, so the root frame hosts it over everything (added
+     * on the first long-press, from the long-press timer rather than inside a layout or touch dispatch).
+     */
+    private fun hostPopup() {
+        if (popup.parent != null) return
+        var p = parent
+        while (p != null && p !is KeyboardFrame) p = p.parent
+        val frame = p as? KeyboardFrame
+        if (frame != null) {
+            frame.addPopup(popup)
+        } else {
+            addView(popup, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
+    }
+
     override fun onDetachedFromWindow() {
         handler.removeCallbacksAndMessages(null)
+        popup.dismiss()
         super.onDetachedFromWindow()
+    }
+
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        if (!isVisible) popup.dismiss()
     }
 
     /** Shows the emoji tab from the top: recently used first (when there are any), else smileys. */
@@ -316,13 +371,15 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = theme.keyFace
+            typeface = theme.keyMediumFace
             textSize = theme.sp(20f)
+            textScaleX = EmojiGlyphs.mediumWidth(EmojiGlyphs.TITLE_WIDTH)
             color = theme.ink
         }
         private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = theme.keyFace
             textSize = theme.sp(16f)
+            textScaleX = EmojiGlyphs.regularWidth(EmojiGlyphs.SEARCH_HINT_WIDTH)
             color = theme.hintInk
         }
         private val pill = RectF()
@@ -373,7 +430,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
             // Back
             paint.color = if (pressed == BACK) theme.pressedKey else theme.key
             canvas.drawCircle(backCx, cy, pillH / 2f, paint)
-            Icons.draw(canvas, Icons.Kind.BACK, backCx, cy, dp(26.7f), theme.ink, iconPaint, dp(2f))
+            EmojiGlyphs.drawBack(canvas, backCx, cy, glyphUnit, theme.ink, iconPaint)
             // Title
             canvas.drawText(title, geo.titleX, baseline(titlePaint, cy), titlePaint)
             if (mode != Mode.EMOJI) return
@@ -382,15 +439,15 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
             pill.bottom = cy + pillH / 2f
             paint.color = if (pressed == SEARCH) theme.pressedKey else theme.key
             canvas.drawRoundRect(pill, pillH / 2f, pillH / 2f, paint)
-            // Magnifier 52 px and "Search" from 113 px into the pill, as Gboard draws them.
-            Icons.draw(canvas, Icons.Kind.SEARCH, pill.left + dp(16.5f), cy, dp(22.2f), theme.hintInk, iconPaint, dp(2f))
-            canvas.drawText("Search", pill.left + dp(36.7f), baseline(hintPaint, cy), hintPaint)
+            // Magnifier 52 px centred 50 px into the pill and "Search" from 113 px, as Gboard draws them.
+            EmojiGlyphs.drawMagnifier(canvas, pill.left + dp(50f / 3f), cy - glyphUnit, glyphUnit, theme.hintInk, iconPaint)
+            canvas.drawText("Search", pill.left + dp(37f), baseline(hintPaint, cy), hintPaint)
             // Tabs
             val r = dp(17f)
             for (i in 0 until TABS) {
                 val cx = tabCenter(i)
                 val bg = when {
-                    i == selected -> theme.specialKey
+                    i == selected -> tabSelected
                     i == pressed -> theme.pressedKey
                     else -> theme.background
                 }
@@ -398,7 +455,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
                     paint.color = bg
                     canvas.drawCircle(cx, cy, r, paint)
                 }
-                val fg = if (i == selected) theme.onSpecialKey else iconColor
+                val fg = if (i == selected) onTabSelected else iconColor
                 icons.drawTab(canvas, i, cx, cy, dp(18f), fg, bg)
             }
         }
@@ -449,7 +506,6 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         private var tops = IntArray(0)
         private var total = 0
         private val clip = Rect()
-        private val cellRect = RectF()
         private val mark = Path()
 
         private val emojiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -463,14 +519,22 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
             textSize = theme.sp(16f)
         }
         private val labelPaint = labelPaint()
-        private val pressPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = theme.pressedKey }
+        private val pressPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pressedCell }
         private val markPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = markColor }
 
         private var pressedSection = -1
         private var pressedIndex = -1
+        /** The long-pressed cell, which stays highlighted while its popup is open, as on Gboard. */
+        private var heldSection = -1
+        private var heldIndex = -1
         private var downX = 0f
         private var downY = 0f
         private var longPressed = false
+        /** This view's offset in the popup's coordinates, taken when the popup opens. */
+        private var popupDx = 0f
+        private var popupDy = 0f
+        private val gridLoc = IntArray(2)
+        private val hostLoc = IntArray(2)
         private val slop = ViewConfiguration.get(context).scaledTouchSlop
         private val longPress = Runnable { onLongPress() }
 
@@ -537,7 +601,8 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
             // step (see the scroll listener), so each frame records a few dozen glyphs, not thousands.
             val visTop = scroll.scrollY - rowH.toInt()
             clip.set(0, visTop, width, visTop + scroll.height + 2 * rowH.toInt())
-            val emojiDy = baseline(emojiPaint, 0f)
+            val emojiDy = baseline(emojiPaint, 0f) + emojiDrop
+            val held = popup.isShowing
             for (si in sections.indices) {
                 val sec = sections[si]
                 val top = tops[si].toFloat()
@@ -554,8 +619,11 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
                     val end = min(sec.items.size, start + columns)
                     for (i in start until end) {
                         val cx = cellCenterX(i - start)
-                        if (si == pressedSection && i == pressedIndex) {
-                            canvas.drawCircle(cx, cy, min(cellW, rowH) * 0.5f, pressPaint)
+                        if ((si == pressedSection && i == pressedIndex) || (held && si == heldSection && i == heldIndex)) {
+                            canvas.drawRoundRect(
+                                cx - cellW / 2f, cy - rowH / 2f, cx + cellW / 2f, cy + rowH / 2f,
+                                pressedRadius, pressedRadius, pressPaint,
+                            )
                         }
                         val scale = sec.textScale
                         if (scale != null) {
@@ -597,18 +665,33 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         private fun onLongPress() {
             val cell = pressedCell() ?: return
             if (!cell.hasVariants) return
+            hostPopup()
+            val host = popup.parent as? View ?: return
             longPressed = true
             parent?.requestDisallowInterceptTouchEvent(true)
+            // The popup fills its host from (0, 0): its coordinates are the host's.
+            getLocationInWindow(gridLoc)
+            host.getLocationInWindow(hostLoc)
+            popupDx = (gridLoc[0] - hostLoc[0]).toFloat()
+            popupDy = (gridLoc[1] - hostLoc[1]).toFloat()
             val row = pressedIndex / columns
             val cx = cellCenterX(pressedIndex % columns)
-            val cy = tops[pressedSection] + sectionH + (row + 0.5f) * rowH
-            // Into panel coordinates.
-            val px = cx + scroll.left
-            val py = cy - scroll.scrollY + scroll.top
-            cellRect.set(px - cellW / 2f, py - rowH / 2f, px + cellW / 2f, py + rowH / 2f)
-            val shown = sections[pressedSection].items[pressedIndex]
-            popup.show(cell, shown, cellRect, downX + scroll.left, downY - scroll.scrollY + scroll.top)
+            val rowTop = tops[pressedSection] + sectionH + row * rowH
+            heldSection = pressedSection
+            heldIndex = pressedIndex
+            popup.show(
+                cell, cellW,
+                cx + popupDx, rowTop + popupDy,
+                downX + popupDx, downY + popupDy,
+                host.width.toFloat(), host.height.toFloat(),
+            )
             haptic(HapticFeedbackConstants.LONG_PRESS)
+        }
+
+        fun onPopupDismissed() {
+            heldSection = -1
+            heldIndex = -1
+            invalidate()
         }
 
         @SuppressLint("ClickableViewAccessibility")
@@ -627,7 +710,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (longPressed) {
-                        popup.track(event.x + scroll.left, event.y - scroll.scrollY + scroll.top)
+                        popup.track(event.x + popupDx, event.y + popupDy)
                     } else if (pressedSection >= 0 && (abs(event.x - downX) > slop || abs(event.y - downY) > slop)) {
                         handler.removeCallbacks(longPress)
                         pressedSection = -1
@@ -638,7 +721,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
                 MotionEvent.ACTION_UP -> {
                     handler.removeCallbacks(longPress)
                     if (longPressed) {
-                        popup.release(event.x + scroll.left, event.y - scroll.scrollY + scroll.top)
+                        popup.release(event.x + popupDx, event.y + popupDy)
                     } else if (pressedSection >= 0) {
                         val sec = sections[pressedSection]
                         commit(sec.items[pressedIndex], sec.cells?.getOrNull(pressedIndex))
@@ -664,14 +747,14 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
     private fun labelPaint() = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = theme.keyMediumFace
         textSize = theme.sp(12f)
-        // "SMILEYS AND EMOTIONS" runs 497 px from x 37 on Gboard.
-        letterSpacing = 0.07f
+        // Gboard tracks its labels out: 1.5 px between the capitals at 36 px.
+        letterSpacing = EmojiPanelLayout.LABEL_TRACKING_EM
         color = labelColor
     }
 
-    /** Section label, its cap tops 8.3 dp below the section top, like Gboard. */
+    /** Section label, its cap tops 25 px below the section top and its glyphs from x 38, like Gboard's. */
     private fun drawLabel(canvas: Canvas, paint: Paint, title: String, top: Float) {
-        canvas.drawText(title, dp(11.8f), top + dp(17.5f), paint)
+        canvas.drawText(title, dp(EmojiPanelLayout.LABEL_X_DP), top + dp(EmojiPanelLayout.LABEL_BASELINE_DP), paint)
     }
 
     /** The current section's label, pinned to the top of the grid and pushed up by the next one. */
@@ -692,7 +775,8 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
             if (shift <= -sectionH) return
             canvas.save()
             canvas.translate(0f, shift)
-            canvas.drawRect(0f, 0f, width.toFloat(), sectionH, bg)
+            // Leave the scroll view's thumb at the right edge uncovered.
+            canvas.drawRect(0f, 0f, (width - scroll.verticalScrollbarWidth).toFloat(), sectionH, bg)
             drawLabel(canvas, paint, sections[si].title, 0f)
             canvas.restore()
         }
@@ -701,70 +785,113 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
     // Variant popup -----------------------------------------------------------------------------------
 
     /**
-     * Skin tone and gender choices above a long-pressed emoji. Slide onto one and lift to pick it, or
-     * lift without moving and tap one; a tap anywhere else closes it.
+     * Skin tone and gender choices over a long-pressed emoji, like Gboard's: a rounded card in the
+     * keyboard's background tone with a soft shadow, cells the size of the grid's, above the emoji
+     * (reaching into the headroom band over the app) and centred on it. Nothing is preselected. Slide
+     * onto one and lift to pick it, or lift without sliding and tap one; a tap anywhere else closes it.
+     *
+     * It is laid over the whole [KeyboardFrame] ([KeyboardFrame.addPopup]) and draws in the frame's
+     * coordinates; it stays GONE while closed and measures to nothing unless given an exact size.
      */
     @SuppressLint("ViewConstructor")
-    private inner class VariantPopup : View(context) {
+    private inner class VariantPopup : View(context), KeyboardFrame.Popup {
         var isShowing = false
             private set
         private var cell: EmojiCatalog.Cell? = null
         private var items: Array<String> = emptyArray()
         private var rects: Array<RectF> = emptyArray()
         private var hover = -1
-        private var current = -1
         private val gesture = VariantPopupGesture(ViewConfiguration.get(context).scaledTouchSlop.toFloat())
         private val card = RectF()
-        private val maxCell = dp(44f)
-        private var cellSize = maxCell
-        private val pad = dp(6f)
+        private val pad = dp(EmojiPanelLayout.POPUP_PAD_DP)
+        private val margin = dp(EmojiPanelLayout.POPUP_MARGIN_DP)
+        private val radius = dp(EmojiPanelLayout.POPUP_RADIUS_DP)
+        /** The slack round the card that still counts as on it, for a finger sliding off an edge cell. */
+        private val slack = dp(14f)
         private val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (theme.dark) theme.key else 0xFFFFFFFF.toInt()
-            setShadowLayer(dp(8f), 0f, dp(2f), 0x40000000)
+            color = theme.background
+            setShadowLayer(dp(2.2f), 0f, dp(1.7f), 0x33000000)
         }
-        private val hoverPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = theme.specialKey }
-        private val currentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = theme.pressedKey }
-        private val fullTextSize = emojiTextSize(dp(30f))
+        private val hoverPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = ColorUtils.blendARGB(theme.background, theme.ink, EmojiPanelLayout.PRESSED_INK)
+        }
+        /** Gboard's popup glyphs are 93 px tall at 1080 px, a little smaller than the grid's. */
+        private val fullTextSize = emojiTextSize(dp(31f))
         private val emojiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.CENTER
             textSize = fullTextSize
         }
         private var downInside = -1
 
-        /** Opens over [anchor] for the finger at ([fingerX], [fingerY]) that long-pressed it. */
-        fun show(cell: EmojiCatalog.Cell, shown: String, anchor: RectF, fingerX: Float, fingerY: Float) {
+        init {
+            visibility = GONE
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            // Nothing unless told exactly: a wrap-content parent must not grow to fit it.
+            fun size(spec: Int) = if (MeasureSpec.getMode(spec) == MeasureSpec.EXACTLY) MeasureSpec.getSize(spec) else 0
+            setMeasuredDimension(size(widthMeasureSpec), size(heightMeasureSpec))
+        }
+
+        override fun touchBounds(out: Rect): Boolean {
+            if (!isShowing) return false
+            out.set(
+                floor(card.left - slack).toInt(), floor(card.top - slack).toInt(),
+                ceil(card.right + slack).toInt(), ceil(card.bottom + slack).toInt(),
+            )
+            return true
+        }
+
+        /**
+         * Opens for the emoji whose cell, [gridCellW] wide, is centred at [anchorCx] with its top at
+         * [anchorTop], for the finger at ([fingerX], [fingerY]) that long-pressed it. Coordinates are
+         * this view's, which fills a host [hostW] x [hostH].
+         */
+        fun show(
+            cell: EmojiCatalog.Cell,
+            gridCellW: Float,
+            anchorCx: Float,
+            anchorTop: Float,
+            fingerX: Float,
+            fingerY: Float,
+            hostW: Float,
+            hostH: Float,
+        ) {
             this.cell = cell
             val rows = VariantLayout.rows(cell.variants)
             val cols = rows.maxOf { it.size }
-            // Six rows (direction-facing people) must still fit a short keyboard.
-            cellSize = min(maxCell, (height - dp(8f) - pad * 2) / rows.size)
-            emojiPaint.textSize = fullTextSize * cellSize / maxCell
-            val w = cols * cellSize + pad * 2
-            val h = rows.size * cellSize + pad * 2
-            var left = anchor.centerX() - w / 2f
-            left = left.coerceIn(dp(4f), max(dp(4f), width - w - dp(4f)))
-            // A card too tall for either side of the emoji may cover it; the slide threshold in
-            // [gesture] keeps that from picking the variant under the still finger.
-            val top = VariantPopupGesture.top(anchor.top, anchor.bottom, h, height.toFloat(), dp(4f), dp(4f))
-            card.set(left, top, left + w, top + h)
+            val box = EmojiPanelLayout.variantPopup(
+                anchorCx = anchorCx,
+                anchorTop = anchorTop,
+                rows = rows.size,
+                cols = cols,
+                cellW = EmojiPanelLayout.popupCellWidth(gridCellW),
+                cellH = rowH,
+                pad = pad,
+                margin = margin,
+                width = hostW,
+                minTop = margin,
+                maxBottom = hostH,
+            )
+            card.set(box.left, box.top, box.right, box.bottom)
+            emojiPaint.textSize = fullTextSize * box.scale
             val list = ArrayList<String>()
             val rectList = ArrayList<RectF>()
             rows.forEachIndexed { r, row ->
-                // Rows shorter than the widest (the lone default above a 5 x 5 grid) are centred.
-                val rowLeft = left + pad + (cols - row.size) * cellSize / 2f
+                val cy = box.cellCenterY(r)
                 row.forEachIndexed { c, v ->
                     list.add(v)
-                    val x = rowLeft + c * cellSize
-                    val y = top + pad + r * cellSize
-                    rectList.add(RectF(x, y, x + cellSize, y + cellSize))
+                    val cx = box.cellCenterX(c, row.size, cols)
+                    rectList.add(RectF(cx - box.cellW / 2f, cy - box.cellH / 2f, cx + box.cellW / 2f, cy + box.cellH / 2f))
                 }
             }
             items = list.toTypedArray()
             rects = rectList.toTypedArray()
-            current = items.indexOf(shown)
+            // Gboard marks nothing, not even the variant the grid shows.
             hover = -1
             gesture.start(fingerX, fingerY)
             isShowing = true
+            visibility = VISIBLE
             invalidate()
         }
 
@@ -773,12 +900,12 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
             isShowing = false
             cell = null
             hover = -1
-            invalidate()
+            visibility = GONE
+            grid.onPopupDismissed()
         }
 
         private fun indexAt(x: Float, y: Float): Int {
-            val m = dp(14f)
-            if (x < card.left - m || x > card.right + m || y < card.top - m || y > card.bottom + m) return -1
+            if (x < card.left - slack || x > card.right + slack || y < card.top - slack || y > card.bottom + slack) return -1
             var best = -1
             var bestD = Float.MAX_VALUE
             for (i in rects.indices) {
@@ -850,17 +977,11 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
 
         override fun onDraw(canvas: Canvas) {
             if (!isShowing) return
-            val radius = dp(18f)
             canvas.drawRoundRect(card, radius, radius, cardPaint)
-            val dy = baseline(emojiPaint, 0f)
+            val dy = baseline(emojiPaint, 0f) + emojiDrop
             for (i in items.indices) {
                 val r = rects[i]
-                if (i == hover || (hover < 0 && i == current)) {
-                    canvas.drawRoundRect(
-                        r.left + dp(2f), r.top + dp(2f), r.right - dp(2f), r.bottom - dp(2f),
-                        dp(12f), dp(12f), if (i == hover) hoverPaint else currentPaint,
-                    )
-                }
+                if (i == hover) canvas.drawRoundRect(r, pressedRadius, pressedRadius, hoverPaint)
                 canvas.drawText(items[i], r.centerX(), r.centerY() + dy, emojiPaint)
             }
         }
@@ -879,7 +1000,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val abcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.CENTER
-            typeface = theme.keyFace
+            typeface = theme.keyMediumFace
             textSize = theme.sp(15f)
             color = iconColor
         }
@@ -927,14 +1048,15 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
                 val fg = if (selected) theme.onAccent else iconColor
                 when (item) {
                     EmojiPanelLayout.BAR_ABC -> canvas.drawText("ABC", cx, baseline(abcPaint, cy), abcPaint)
-                    EmojiPanelLayout.BAR_SEARCH ->
-                        Icons.draw(canvas, Icons.Kind.SEARCH, cx, cy, dp(25.6f), fg, iconPaint, dp(2.2f))
+                    // Gboard's search glyph: 60 x 59 px of ink, 1 px under the bar's middle.
+                    EmojiPanelLayout.BAR_SEARCH -> EmojiGlyphs.drawBarSearch(canvas, cx, cy + glyphUnit, glyphUnit, fg, iconPaint)
                     EmojiPanelLayout.BAR_EMOJI -> icons.drawSmileyOutline(canvas, cx, cy, dp(25.5f), fg)
                     EmojiPanelLayout.BAR_EMOTICON -> {
                         emoticonPaint.color = fg
                         canvas.drawText(":-)", cx, baseline(emoticonPaint, cy), emoticonPaint)
                     }
-                    else -> Icons.draw(canvas, Icons.Kind.DELETE, cx, cy, dp(30.5f), fg, iconPaint, dp(2.3f))
+                    // The keys' delete glyph, its optical centre 2.5 px right of the item's, as Gboard draws it.
+                    else -> KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.DELETE, cx + 2.5f * glyphUnit, cy, glyphUnit, fg, iconPaint)
                 }
             }
         }
@@ -1159,5 +1281,133 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         const val RECENT_ROWS = 3
         const val EMOTICON_RECENTS = 12
         const val LONG_PRESS_MS = 300L
+    }
+}
+
+/**
+ * The emoji panel's and emoji search's own glyphs, drawn as Frog's vector paths fitted to the ink
+ * of Gboard's at 1080 px (reference pixels, 3 units = 1 dp, as in [KeyGlyphs]), each centred on its
+ * ink. Paths are built once, so drawing allocates nothing.
+ */
+internal object EmojiGlyphs {
+    /**
+     * Gboard sets its labels in the device's Google Sans Text; where that is missing, the bundled
+     * Google Sans Flex is stretched by these factors to the same widths ("Emoji", "Search emoji",
+     * the pill's "Search").
+     */
+    const val TITLE_WIDTH = 0.96f
+    const val SEARCH_TITLE_WIDTH = 0.98f
+    const val SEARCH_HINT_WIDTH = 1.08f
+
+    private val systemRegular by lazy { Typeface.create("google-sans-text", Typeface.NORMAL) != Typeface.DEFAULT }
+    private val systemMedium by lazy { Typeface.create("google-sans-text-medium", Typeface.NORMAL) != Typeface.DEFAULT }
+
+    /** [bundled] when labels fall back to the bundled regular face, else 1. */
+    fun regularWidth(bundled: Float) = if (systemRegular) 1f else bundled
+
+    /** [bundled] when labels fall back to the bundled medium face, else 1. */
+    fun mediumWidth(bundled: Float) = if (systemMedium) 1f else bundled
+
+    private const val STROKE = 6f
+
+    /** ←: a 2 dp shaft and two arms meeting in a mitred point, 48 px of ink. */
+    private val back = Path().apply {
+        moveTo(2.1f, -21.9f)
+        lineTo(-20f, 0f)
+        lineTo(2.1f, 21.9f)
+        moveTo(-20f, 0f)
+        lineTo(24f, 0f)
+    }
+
+    /** A magnifier with 52 px of ink: a ring and a handle cut square at 45 degrees. */
+    private val magnifier = Path().apply {
+        addCircle(-6.75f, -6.75f, 16.2f, Path.Direction.CW)
+        moveTo(4.7f, 4.7f)
+        lineTo(24f, 24f)
+    }
+
+    /**
+     * The bottom bar's search: a square outline whose top-right corner gives way to a small
+     * magnifier, with a gap round the magnifier (60 x 59 px of ink). Filled.
+     */
+    private val barSearch = Path().apply {
+        val outline = Paint().apply {
+            style = Paint.Style.STROKE
+            strokeWidth = STROKE
+            strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.BUTT
+        }
+        val ringX = 10.2f
+        val ringY = -15.7f
+        val square = Path().apply { addRoundRect(RectF(-26.5f, -20f, 20.5f, 27f), 1.5f, 1.5f, Path.Direction.CW) }
+        outline.getFillPath(square, this)
+        // The gap: 6 px round the ring and along the handle.
+        val halo = Path().apply { addCircle(ringX, ringY, 19.2f, Path.Direction.CW) }
+        val band = Path()
+        outline.strokeWidth = 17.6f
+        outline.getFillPath(Path().apply { moveTo(ringX, ringY); lineTo(ringX + 30f, ringY + 30f) }, band)
+        halo.op(band, Path.Op.UNION)
+        op(halo, Path.Op.DIFFERENCE)
+        // The magnifier itself.
+        outline.strokeWidth = STROKE
+        val ring = Path()
+        outline.getFillPath(Path().apply { addCircle(ringX, ringY, 10.3f, Path.Direction.CW) }, ring)
+        val handle = Path()
+        outline.getFillPath(Path().apply { moveTo(ringX + 7.3f, ringY + 7.3f); lineTo(27.7f, 1.8f) }, handle)
+        op(ring, Path.Op.UNION)
+        op(handle, Path.Op.UNION)
+    }
+
+    /** ✕ for the clear button: arms 4.2 px wide reaching 9.5 px out each way. */
+    private val cross = Path().apply {
+        moveTo(-9.5f, -9.5f); lineTo(9.5f, 9.5f)
+        moveTo(9.5f, -9.5f); lineTo(-9.5f, 9.5f)
+    }
+
+    private fun begin(canvas: Canvas, cx: Float, cy: Float, unit: Float, color: Int, paint: Paint) {
+        canvas.save()
+        canvas.translate(cx, cy)
+        canvas.scale(unit, unit)
+        paint.color = color
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = STROKE
+        paint.strokeCap = Paint.Cap.BUTT
+        paint.strokeJoin = Paint.Join.MITER
+    }
+
+    private fun end(canvas: Canvas, paint: Paint) {
+        canvas.restore()
+        paint.style = Paint.Style.FILL
+    }
+
+    fun drawBack(canvas: Canvas, cx: Float, cy: Float, unit: Float, color: Int, paint: Paint) {
+        begin(canvas, cx, cy, unit, color, paint)
+        canvas.drawPath(back, paint)
+        end(canvas, paint)
+    }
+
+    fun drawMagnifier(canvas: Canvas, cx: Float, cy: Float, unit: Float, color: Int, paint: Paint) {
+        begin(canvas, cx, cy, unit, color, paint)
+        canvas.drawPath(magnifier, paint)
+        end(canvas, paint)
+    }
+
+    fun drawBarSearch(canvas: Canvas, cx: Float, cy: Float, unit: Float, color: Int, paint: Paint) {
+        begin(canvas, cx, cy, unit, color, paint)
+        paint.style = Paint.Style.FILL
+        canvas.drawPath(barSearch, paint)
+        end(canvas, paint)
+    }
+
+    /** The search field's clear button: a 46 px disc in [color] with a ✕ cut out in [cut]. */
+    fun drawClear(canvas: Canvas, cx: Float, cy: Float, unit: Float, color: Int, cut: Int, paint: Paint) {
+        begin(canvas, cx, cy, unit, color, paint)
+        paint.style = Paint.Style.FILL
+        canvas.drawCircle(0f, 0f, 23f, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 4.2f
+        paint.color = cut
+        canvas.drawPath(cross, paint)
+        end(canvas, paint)
     }
 }
