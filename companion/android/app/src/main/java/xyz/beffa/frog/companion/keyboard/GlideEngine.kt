@@ -18,7 +18,7 @@ import xyz.beffa.frog.companion.keyboard.glide.LearnedLexicon
  * on the background thread for the live strip, dropping results a newer request has overtaken.
  */
 class GlideEngine {
-    private class Indexes(val baseKey: String, val base: GlideIndex, val learned: GlideIndex?) {
+    private class Indexes(val baseKey: String, val base: GlideIndex, val learned: GlideIndex?, val sources: List<GlideLexicon>) {
         val all: List<GlideIndex> = listOfNotNull(base, learned)
     }
 
@@ -57,13 +57,9 @@ class GlideEngine {
         val baseKey = keyChars + "|" + languages.joinToString(",")
         worker.post {
             // Tasks run in order, so a repeated request finds the index the previous one built.
-            val current = indexes
-            val base = if (current != null && current.baseKey == baseKey) {
-                current.base
-            } else {
-                val sources = languages.mapNotNull { lang -> CoreWords.withCoreWords(lang, lexiconFor(lang)) }
-                sources.takeIf { it.isNotEmpty() }?.let { GlideIndex.build(keyChars, it) }
-            }
+            val reused = indexes?.takeIf { it.baseKey == baseKey }
+            val sources = reused?.sources ?: languages.mapNotNull { lang -> CoreWords.withCoreWords(lang, lexiconFor(lang)) }
+            val base = reused?.base ?: sources.takeIf { it.isNotEmpty() }?.let { GlideIndex.build(keyChars, it) }
             if (base == null || base.wordCount == 0) {
                 // A dictionary this layout can't spell (or a format the adapter no longer reads): glide
                 // stays off rather than swallowing strokes it can never turn into words.
@@ -71,7 +67,7 @@ class GlideEngine {
                 indexes = null
             } else {
                 val learnedIndex = if (learned.isEmpty()) null else GlideIndex.build(keyChars, listOf(LearnedLexicon(learned, minCount = LEARNED_MIN_COUNT)))
-                indexes = Indexes(baseKey, base, learnedIndex?.takeIf { it.wordCount > 0 })
+                indexes = Indexes(baseKey, base, learnedIndex?.takeIf { it.wordCount > 0 }, sources)
             }
             main.post { onReady() }
         }
@@ -86,6 +82,16 @@ class GlideEngine {
                 mainDecoderFor = current
             }
         return decoder.decode(stroke.keyboard, stroke.xs, stroke.ys, stroke.size, context)
+    }
+
+    /** Emoji for a glided [word] ("world" -> 🌎 🌍), from the first language that has some. Main thread. */
+    fun emojiFor(word: String): List<String> {
+        val current = indexes ?: return emptyList()
+        for (source in current.sources) {
+            val emoji = source.emojiFor(word)
+            if (emoji.isNotEmpty()) return emoji
+        }
+        return emptyList()
     }
 
     /** Decodes a glide still in progress in the background; [onResult] runs on the main thread unless overtaken. */

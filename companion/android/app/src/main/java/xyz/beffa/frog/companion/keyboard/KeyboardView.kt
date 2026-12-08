@@ -839,7 +839,10 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         if (layout.name != "letters") return null
         val builder = GlideKeyboard.Builder()
         var pitch = 0f
+        // Row pitch: from one letter row's key centres to the next's (the decoder counts rows in it).
         var rowPitch = 0f
+        var firstRowY = Float.NaN
+        var rowHeight = 0f
         for (row in slots) {
             var prev: Slot? = null
             for (slot in row) {
@@ -849,11 +852,13 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                 }
                 builder.add(slot.key.text[0], slot.face.centerX(), slot.face.centerY())
                 if (prev != null && pitch == 0f) pitch = slot.face.centerX() - prev.face.centerX()
-                if (rowPitch == 0f) rowPitch = slot.hit.height()
+                if (rowHeight == 0f) rowHeight = slot.hit.height()
+                val y = slot.face.centerY()
+                if (firstRowY.isNaN()) firstRowY = y else if (rowPitch == 0f && y > firstRowY) rowPitch = y - firstRowY
                 prev = slot
             }
         }
-        return builder.build(pitch, rowPitch)
+        return builder.build(pitch, if (rowPitch > 0f) rowPitch else rowHeight)
     }
 
     private inner class GlideHost : GlideInput.Host {

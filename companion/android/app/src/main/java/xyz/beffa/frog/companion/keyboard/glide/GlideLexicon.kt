@@ -14,6 +14,9 @@ import kotlin.math.roundToInt
 fun interface GlideLexicon {
     fun forEachWord(action: (word: String, frequency: Int) -> Unit)
 
+    /** Emoji for [word] ("pizza" -> 🍕), best first; none unless the dictionary has some. Any thread. */
+    fun emojiFor(word: String): List<String> = emptyList()
+
     companion object {
         /** Frequency steps per natural-log unit of word probability (255 spans ranks 1 to ~200k). */
         const val FREQ_PER_NAT = 21f

@@ -1,6 +1,7 @@
 package xyz.beffa.frog.companion.keyboard.glide
 
 import xyz.beffa.frog.companion.keyboard.ShiftState
+import xyz.beffa.frog.companion.keyboard.TextRules
 import java.util.Locale
 
 /**
@@ -38,38 +39,105 @@ object GlideRules {
      */
     fun keepsPhantomSpace(text: String): Boolean = text.length == 1 && text[0] in FOLLOWED_BY_SPACE
 
-    /** The glided [word] as Shift was when the glide began: "Hello" with Shift, "HELLO" with caps lock. */
+    /**
+     * The glided [word] as Shift was when the glide began: "Hello" with Shift, "HELLO" with caps lock.
+     * A word written with a capital inside ("iPhone", "macOS") keeps its spelling under Shift, as on
+     * Gboard: "IPhone" is no way to write it.
+     */
     fun applyShift(word: String, shift: ShiftState, locale: Locale): String = when (shift) {
         ShiftState.OFF -> word
-        ShiftState.ON -> word.replaceFirstChar { if (it.isLowerCase()) it.titlecase(locale) else it.toString() }
+        ShiftState.ON -> if (hasInnerCapital(word)) word else word.replaceFirstChar { if (it.isLowerCase()) it.titlecase(locale) else it.toString() }
         ShiftState.LOCKED -> word.uppercase(locale)
     }
 
-    /** Strip slots for glide candidates, best first in: the best in the middle, as Gboard shows them. */
-    fun stripSlots(candidates: List<String>): List<String> {
-        if (candidates.isEmpty()) return emptyList()
-        return listOf(candidates.getOrElse(1) { "" }, candidates[0], candidates.getOrElse(2) { "" })
+    /** True for a capital after a small letter: "iPhone", "macOS", "McDonald's". */
+    private fun hasInnerCapital(word: String): Boolean {
+        for (i in 1 until word.length) if (word[i].isUpperCase() && word[i - 1].isLowerCase()) return true
+        return false
     }
+
+    /**
+     * The strip while a glide is drawn: Gboard's single guess, centred in regular weight, nothing else
+     * (the strip draws no divider next to an empty slot).
+     */
+    fun liveSlots(guess: String): TextRules.StripSlots = TextRules.StripSlots(listOf("", guess, ""), autoIndex = -1)
+
+    /**
+     * The strip once a glided [word] is typed, as Gboard shows it, nothing bold: with emoji for the word,
+     * its two best [alternatives] then up to two emoji ("would | works | 🌎 🌍"); without, the word
+     * centred between them ("help | hello | hey"). [emoji] must already be ones the phone can draw.
+     */
+    fun afterGlideSlots(word: String, alternatives: List<String>, emoji: List<String>): TextRules.StripSlots {
+        val others = alternatives.filter { !it.equals(word, ignoreCase = true) && !isAcronymFor(it, word) }.distinct()
+        val first = others.getOrElse(0) { "" }
+        val second = others.getOrElse(1) { "" }
+        val shown = emoji.take(MAX_EMOJI)
+        return if (shown.isNotEmpty()) {
+            TextRules.StripSlots(listOf(first, second, ""), autoIndex = -1, emoji = shown)
+        } else {
+            TextRules.StripSlots(listOf(first, word, second), autoIndex = -1)
+        }
+    }
+
+    /**
+     * An all-capitals [alternative] ("HELO") offered for a [word] glided in small letters: junk on the
+     * strip, as on Gboard, which offers words. With caps lock on everything is in capitals and stays.
+     */
+    private fun isAcronymFor(alternative: String, word: String): Boolean =
+        alternative.count { it.isUpperCase() } >= 2 && alternative.none { it.isLowerCase() } && word.any { it.isLowerCase() }
+
+    /**
+     * The decoder's bonus for the words the suggestion engine predicts after the previous word, best
+     * first: [CONTEXT_BONUS] nats for the likeliest, less for each one after it, so the n-gram's
+     * ranking carries over (the engine hands over its order, not its probabilities). Null without any.
+     */
+    fun contextOf(predictions: List<String>): GestureDecoder.Context? {
+        if (predictions.isEmpty()) return null
+        val bonus = HashMap<String, Float>(predictions.size * 2)
+        var b = CONTEXT_BONUS
+        for (w in predictions) {
+            bonus.putIfAbsent(w.lowercase(Locale.ROOT), b)
+            b *= CONTEXT_DECAY
+        }
+        return GestureDecoder.Context { w -> bonus[w.lowercase(Locale.ROOT)] ?: 0f }
+    }
+
+    /** Log-likelihood bonus for the likeliest next word... */
+    const val CONTEXT_BONUS = 2f
+
+    /** ...and the factor for each one after it (2, 1.4, 1). */
+    const val CONTEXT_DECAY = 0.7f
+
+    private const val MAX_EMOJI = 2
 
     private const val CLOSING = ".,!?:;)]}”’»…%&"
     private const val OPENING = "([{“«¿¡&"
     private const val FOLLOWED_BY_SPACE = ".,!?;:…"
 }
 
+/** The editor as glide typing uses it; the service adapts its InputConnection, tests a string. */
+interface GlideEditor {
+    /** Up to [n] characters before the cursor, or null when the editor can't tell. */
+    fun textBeforeCursor(n: Int): CharSequence?
+
+    /** Inserts [text] at the cursor, as finished text (no composing span). */
+    fun commit(text: String)
+
+    /** Deletes [n] characters before the cursor. */
+    fun deleteBeforeCursor(n: Int)
+}
+
 /**
- * What the keyboard remembers about the last glide: the word (still composing, so a pick from the
- * strip can swap it), its alternatives, and the pending "phantom" space after it. Like LatinIME, the
- * space stays pending through punctuation that is usually followed by a space ("hello" "," "w" gives
- * "hello, w"). The service asks it what to do with the next input and tells it what happened; it never
- * touches the editor itself.
+ * What the keyboard remembers about the last glide: the word (typed as finished text, as Gboard does,
+ * so no composing underline stays behind), its alternatives, and the pending "phantom" space after it.
+ * Like LatinIME, the space stays pending through punctuation that is usually followed by a space
+ * ("hello" "," "w" gives "hello, w"). A pick from the strip replaces the word and one backspace takes
+ * it, both only while it is still right before the cursor. The service asks it what to do with the
+ * next input and tells it what happened.
  */
 class GlideSession {
     /** The glided word right before the cursor, or null (none, or punctuation has followed it). */
     var word: String? = null
-        private set
-
-    /** True while [word] is still the editor's composing text. */
-    var composing = false
         private set
 
     /** Other candidates for [word], best first; the strip offers them. */
@@ -86,12 +154,42 @@ class GlideSession {
     /** True while a glided word, or the space pending after it, waits for the next input. */
     val active: Boolean get() = tail.isNotEmpty()
 
-    /** A glide put [word] in the editor (as composing text when [composing]). */
-    fun glided(word: String, alternatives: List<String>, composing: Boolean) {
+    /**
+     * Where the cursor sits right after [tail], as the editor reported it, or [AWAITING] until the
+     * editor reports the edit that typed it. The glided word is finished text, so no composing span
+     * tells the keyboard the cursor left it: this does ([selectionChanged]).
+     */
+    private var cursor = AWAITING
+
+    /** A glide typed [word] (with [alternatives], best first, it included or not). */
+    fun glided(word: String, alternatives: List<String>) {
         this.word = word
         this.alternatives = alternatives
-        this.composing = composing
         tail = word
+        cursor = AWAITING
+    }
+
+    /**
+     * The editor reported the selection [start]..[end] (no composing text). The first report after
+     * the glide (or after an edit of [tail]) is where the cursor now belongs; any later report
+     * elsewhere, or a selection, means the cursor moved away: the session ends and this returns true
+     * (the strip should drop the glide's alternatives). Without this a backspace or a strip pick could
+     * act on the same word typed earlier, wherever the cursor was put next to it.
+     */
+    fun selectionChanged(start: Int, end: Int): Boolean {
+        if (!active) return false
+        if (start == end && (cursor == AWAITING || cursor == start)) {
+            cursor = start
+            return false
+        }
+        clear()
+        return true
+    }
+
+    /** Types the glided [word] into [editor] as finished text and remembers it. */
+    fun commit(editor: GlideEditor, word: String, alternatives: List<String>) {
+        editor.commit(word)
+        glided(word, alternatives)
     }
 
     /** An alternative from the strip replaced the glided word; it is still glided for the space rules. */
@@ -99,6 +197,40 @@ class GlideSession {
         if (this.word == null) return
         this.word = word
         tail = word
+    }
+
+    /**
+     * A strip pick of [replacement] right after the glide: swaps the glided word for it in [editor]
+     * when the word is still right before the cursor. Returns false (and forgets the glide) when it
+     * isn't, so the pick does nothing to text the person has moved away from.
+     */
+    fun pick(editor: GlideEditor, replacement: String): Boolean {
+        val current = word ?: return false
+        if (editor.textBeforeCursor(current.length)?.toString() != current) {
+            clear()
+            return false
+        }
+        if (replacement != current) {
+            editor.deleteBeforeCursor(current.length)
+            editor.commit(replacement)
+        }
+        replaced(replacement)
+        // A replacement of another length moves the cursor; one of the same length may not be reported.
+        if (replacement.length != current.length) cursor = AWAITING
+        return true
+    }
+
+    /**
+     * Backspace: when it is the first press right after a glide and the glided word is still right
+     * before the cursor, deletes the whole word from [editor] (its leading space stays) and returns
+     * true. Ends the session either way.
+     */
+    fun deleteWord(editor: GlideEditor, repeat: Int): Boolean {
+        val current = word
+        if (!deletesWholeWord(repeat) || current == null) return false
+        if (editor.textBeforeCursor(current.length)?.toString() != current) return false
+        editor.deleteBeforeCursor(current.length)
+        return true
     }
 
     /**
@@ -115,13 +247,24 @@ class GlideSession {
         }
         if (GlideRules.keepsPhantomSpace(text)) {
             word = null
-            composing = false
             alternatives = emptyList()
             tail += text
+            cursor = AWAITING
             return false
         }
         clear()
         return false
+    }
+
+    /**
+     * An emoji is about to go in after the glided word (a strip pick such as the word's own 🌎): it
+     * takes the pending space, as on Gboard ("world 🌎"), and ends the session. True when the space
+     * goes in first.
+     */
+    fun beforeEmoji(): Boolean {
+        if (!active) return false
+        clear()
+        return true
     }
 
     /** Backspace: true when it should take the whole glided word (the first press right after a glide). */
@@ -134,8 +277,12 @@ class GlideSession {
     /** Space, Enter, cursor moves and anything else that ends the word without the phantom space. */
     fun clear() {
         word = null
-        composing = false
         alternatives = emptyList()
         tail = ""
+        cursor = AWAITING
+    }
+
+    private companion object {
+        const val AWAITING = -1
     }
 }

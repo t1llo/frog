@@ -37,6 +37,7 @@ import xyz.beffa.frog.companion.clipboard.OutgoingItem
 import xyz.beffa.frog.companion.data.Direction
 import xyz.beffa.frog.companion.data.HistoryItem
 import xyz.beffa.frog.companion.keyboard.glide.GestureDecoder
+import xyz.beffa.frog.companion.keyboard.glide.GlideEditor
 import xyz.beffa.frog.companion.keyboard.glide.GlideRules
 import xyz.beffa.frog.companion.keyboard.glide.GlideSession
 import xyz.beffa.frog.companion.protocol.ClipKind
@@ -577,6 +578,8 @@ class FrogKeyboardService :
         if (swipeDeleteAnchorEnd < 0 && clipChip.deleteUndo.onSelection(newSelStart, newSelEnd, SystemClock.elapsedRealtime())) {
             refreshStrip()
         }
+        // A glided word is finished text: only the session can tell the cursor has left it.
+        if (composing.isEmpty() && glideSession.selectionChanged(newSelStart, newSelEnd)) refreshStrip()
         if (pendingRecomposeAfterDelete) {
             pendingRecomposeAfterDelete = false
             tryRecomposeWordBeforeCursor()
@@ -1343,11 +1346,14 @@ class FrogKeyboardService :
     override fun onPickEmojiSuggestion(emoji: String) {
         val ic = currentInputConnection ?: return
         clipChip.endDeleteRun()
+        // After a glide the emoji takes the pending space too: "world 🌎".
+        val glideBatch = settleGlide(emoji, emoji = true)
         ic.beginBatchEdit()
         if (composing.isNotEmpty()) finishWord(autocorrect = true, separator = " ")
         ic.commitText(emoji, 1)
         beforeCursor.committed(emoji)
         ic.endBatchEdit()
+        if (glideBatch) ic.endBatchEdit()
         if (learning()) prefs.recordEmoji(emoji)
         lastCommittedWord = null
         correction = null
@@ -1397,8 +1403,8 @@ class FrogKeyboardService :
         val query = if (glided == null && (typed.isNotEmpty() || !chipShown)) suggestionQuery(typed) else null
         stripQuery = query
         if (glided != null) {
-            // Glide: live guesses while gliding, then the glided word in the centre between its alternatives.
-            showSlots(TextRules.StripSlots(glided, 1))
+            // Glide: the live guess while gliding, then the glided word's alternatives and emoji.
+            showSlots(glided)
         } else if (query == null) {
             showSlots(TextRules.StripSlots.EMPTY)
         } else {
@@ -2235,34 +2241,18 @@ class FrogKeyboardService :
         val before: CharSequence = if (composing.isNotEmpty()) composing.toString() else raw
         val space = GlideRules.needsLeadingSpace(before)
         ic.beginBatchEdit()
-        val previous = glideSession.word
-        if (previous != null) learn(previous, glideWordContext)
-        if (glideSession.composing && composing.isNotEmpty() && previous != null) {
-            // The previous glided word stays exactly as glided.
-            ic.finishComposingText()
-            beforeCursor.committed(composing)
-            composing.clear()
-        } else if (composing.isNotEmpty()) {
-            finishWord(autocorrect = true, separator = "")
-        }
+        glideSession.word?.let { learn(it, glideWordContext) }
+        if (composing.isNotEmpty()) finishWord(autocorrect = true, separator = "")
         glideSession.clear()
         glideWordContext = TextRules.typingContext(if (space) "$raw " else raw)
         if (space) {
             ic.commitText(" ", 1)
             beforeCursor.committed(" ")
         }
-        // Composing, so a pick from the strip can swap it; fields without suggestions get it outright.
-        val asComposing = !suggestionsOff
-        if (asComposing) {
-            composing.append(word)
-            ic.setComposingText(composing, 1)
-            beforeCursor.composing(composing.length)
-        } else {
-            ic.commitText(word, 1)
-            beforeCursor.committed(word)
-        }
+        // Finished text, as Gboard types it (no underline); the session still knows it, so a strip pick
+        // swaps it and one backspace takes it.
+        glideSession.commit(glideEditor(ic), word, candidates)
         ic.endBatchEdit()
-        glideSession.glided(word, candidates, composing = asComposing)
         correction = null
         doubleSpaceUndo = false
         autoSpace = false
@@ -2297,10 +2287,20 @@ class FrogKeyboardService :
         }
     }
 
-    private fun glideContextOf(predictions: List<String>): GestureDecoder.Context? {
-        val next = predictions.map { it.lowercase(java.util.Locale.ROOT) }.toHashSet()
-        if (next.isEmpty()) return null
-        return GestureDecoder.Context { w -> if (w.lowercase(java.util.Locale.ROOT) in next) GLIDE_CONTEXT_BONUS else 0f }
+    private fun glideContextOf(predictions: List<String>): GestureDecoder.Context? = GlideRules.contextOf(predictions)
+
+    /** The editor as [GlideSession] sees it. */
+    private fun glideEditor(ic: InputConnection): GlideEditor = object : GlideEditor {
+        override fun textBeforeCursor(n: Int): CharSequence? = ic.getTextBeforeCursor(n, 0)
+        override fun commit(text: String) {
+            ic.commitText(text, 1)
+            beforeCursor.committed(text)
+        }
+        override fun deleteBeforeCursor(n: Int) {
+            ic.deleteSurroundingText(n, 0)
+            // The session checked these n chars are the glided word right before the cursor.
+            beforeCursor.committed("", deletedBefore = n)
+        }
     }
 
     /**
@@ -2310,25 +2310,18 @@ class FrogKeyboardService :
      * kept as glided. Returns true when it opened a batch edit, which the caller closes after its own
      * edits so the editor reports one selection change for all of them.
      */
-    private fun settleGlide(next: String?): Boolean {
+    private fun settleGlide(next: String?, emoji: Boolean = false): Boolean {
         if (!glideSession.active) return false
         val word = glideSession.word
         val tail = glideSession.tail
-        val composingGlide = word != null && glideSession.composing && composing.toString() == word
-        val space = glideSession.beforeTyping(next.orEmpty())
+        val space = if (emoji) glideSession.beforeEmoji() else glideSession.beforeTyping(next.orEmpty())
         val ic = currentInputConnection
         // The text may have changed under us (a cursor move, the app editing it): then nothing is owed.
-        val stillThere = ic != null && (composingGlide || ic.getTextBeforeCursor(tail.length, 0)?.toString() == tail)
-        if (ic == null || !stillThere) {
+        if (ic == null || ic.getTextBeforeCursor(tail.length, 0)?.toString() != tail) {
             glideSession.clear()
             return false
         }
         ic.beginBatchEdit()
-        if (composingGlide) {
-            ic.finishComposingText()
-            beforeCursor.committed(composing)
-            composing.clear()
-        }
         if (word != null) learn(word, glideWordContext)
         if (space) {
             ic.commitText(" ", 1)
@@ -2347,22 +2340,12 @@ class FrogKeyboardService :
     /** The first backspace right after a glide removes the whole glided word (its leading space stays). */
     private fun deleteGlidedWord(repeat: Int): Boolean {
         if (!glideSession.active) return false
-        val word = glideSession.word.orEmpty()
-        val composingGlide = glideSession.composing && composing.isNotEmpty()
-        if (!glideSession.deletesWholeWord(repeat)) return false
-        val ic = currentInputConnection ?: return false
-        when {
-            composingGlide -> {
-                composing.clear()
-                ic.setComposingText("", 1)
-                beforeCursor.composing(0)
-            }
-            word.isNotEmpty() && ic.getTextBeforeCursor(word.length, 0)?.toString() == word -> {
-                ic.deleteSurroundingText(word.length, 0)
-                beforeCursor.replaced(word, "")
-            }
-            else -> return false
+        val ic = currentInputConnection
+        if (ic == null || composing.isNotEmpty()) {
+            glideSession.clear()
+            return false
         }
+        if (!glideSession.deleteWord(glideEditor(ic), repeat)) return false
         correction = null
         autoSpace = false
         lastCommittedWord = null
@@ -2371,26 +2354,32 @@ class FrogKeyboardService :
         return true
     }
 
-    /** A strip pick right after a glide swaps the glided word in place and keeps the pending space. */
+    /**
+     * A strip pick right after a glide swaps the glided word in place and keeps the pending space. When
+     * the word is no longer right before the cursor the pick does nothing but put the strip right.
+     */
     private fun pickGlideAlternative(word: String): Boolean {
-        // The strip shows live guesses during a glide; a tap on one with another finger means nothing yet.
+        // The strip shows the live guess during a glide; a tap on it with another finger means nothing yet.
         if (glideLive.isNotEmpty() || keys?.glide?.isGliding == true) return true
-        if (!glideSession.active || !glideSession.composing || composing.isEmpty()) return false
+        if (glideSession.word == null || composing.isNotEmpty()) return false
         val ic = currentInputConnection ?: return false
-        composing.clear().append(word)
-        ic.setComposingText(composing, 1)
-        beforeCursor.composing(composing.length)
-        glideSession.replaced(word)
+        ic.beginBatchEdit()
+        glideSession.pick(glideEditor(ic), word)
+        ic.endBatchEdit()
         refreshStrip()
         return true
     }
 
-    /** Strip slots while gliding (live guesses) or right after (the glided word between alternatives). */
-    private fun glideStripSlots(): List<String>? {
-        if (glideLive.isNotEmpty()) return GlideRules.stripSlots(glideLive)
+    /**
+     * Strip slots while gliding (the live guess) or right after (alternatives, then the word's emoji or
+     * the word between them); null otherwise.
+     */
+    private fun glideStripSlots(): TextRules.StripSlots? {
+        glideLive.firstOrNull()?.let { return GlideRules.liveSlots(it) }
         val word = glideSession.word ?: return null
-        if (!glideSession.composing || composing.toString() != word) return null
-        return GlideRules.stripSlots(listOf(word) + glideSession.alternatives.filter { it != word })
+        if (suggestionsOff || composing.isNotEmpty()) return null
+        val emoji = glideEngine?.emojiFor(word).orEmpty().filter(::canDrawEmoji)
+        return GlideRules.afterGlideSlots(word, glideSession.alternatives, emoji)
     }
 
     // Password managers ----------------------------------------------------------------------------
@@ -2436,8 +2425,6 @@ class FrogKeyboardService :
     // endregion
 
     private companion object {
-        /** Log-likelihood bonus for a glide candidate that often follows the previous word. */
-        const val GLIDE_CONTEXT_BONUS = 1.5f
         /** Typed this often before a word the dictionary lacks glides too. */
         const val GLIDE_LEARNED_MIN = 3
         const val EMOJI_SEARCH_RESULTS = 60
