@@ -6,20 +6,76 @@ import FrogCore
 
 @MainActor
 final class RecordingReadinessTests: XCTestCase {
-    func testColdSpeechModelLoadsBeforeRecording() async throws {
+    func testMicrophoneOpensWhileColdSpeechModelLoads() async throws {
         try await checkReadiness(pausing: "whisper-base", cleanup: false)
     }
 
-    func testColdCleanupModelAlsoLoadsBeforeRecording() async throws {
+    func testMicrophoneOpensWhileColdCleanupModelLoads() async throws {
         try await checkReadiness(pausing: "qwen-0.6b", cleanup: true)
     }
 
-    func testReleasingHoldDuringPreparationCancelsBeforeMicrophoneStarts() async throws {
-        try await checkReadiness(pausing: "whisper-base", cleanup: false, cancel: true)
+    func testCleanupModelLoadFailureKeepsRecordingAndStillDelivers() async throws {
+        try await checkReadiness(pausing: "qwen-0.6b", cleanup: true, fail: true)
     }
 
-    func testPreparationFailureLeavesMicrophoneClosedAndReportsError() async throws {
-        try await checkReadiness(pausing: "qwen-0.6b", cleanup: true, fail: true)
+    func testSpeechModelLoadFailureKeepsRecordingForRetryAndReportsOnce() async throws {
+        try await checkReadiness(pausing: "whisper-base", cleanup: false, fail: true)
+    }
+
+    /// Speech recorded while the model loaded is read as soon as it is ready, not at the next preview tick.
+    func testRecordingMadeWhileLoadingIsTranscribedOnceTheModelIsReady() async throws {
+        let fixture = try await ReadinessFixture(pausing: "whisper-base")
+        defer { fixture.remove() }
+        fixture.controller.start(rule: fixture.rule(cleanup: false), preferences: WorkflowPreferences(), models: fixture.models)
+        await fixture.controller.waitForWork()
+        await fulfillment(of: [fixture.loading], timeout: 2)
+        // A whole preview window of speech arrives before the model is ready.
+        for _ in 0..<(DictationTranscript.samplesCompletingWindow / 1600) { fixture.recorder.emit(rms: 0.03) }
+        XCTAssertEqual(fixture.controller.liveText, "")
+        await fixture.engine.resume()
+        await fixture.controller.waitForModelLoading()
+        XCTAssertEqual(fixture.controller.phase, .recording)
+        XCTAssertEqual(fixture.controller.liveText, "Transcript")
+        XCTAssertNil(fixture.controller.loadingMessage)
+        fixture.controller.cancel(); await fixture.models.waitForIdleUnload()
+    }
+
+    /// Stop while the speech model still loads: the final pass waits for it and delivers the recording.
+    func testStoppingWhileTheSpeechModelLoadsDeliversOnceItIsReady() async throws {
+        let fixture = try await ReadinessFixture(pausing: "whisper-base")
+        defer { fixture.remove() }
+        fixture.controller.start(rule: fixture.rule(cleanup: false), preferences: WorkflowPreferences(), models: fixture.models)
+        await fixture.controller.waitForWork()
+        await fulfillment(of: [fixture.loading], timeout: 2)
+        for _ in 0..<20 { fixture.recorder.emit(rms: 0.03) }
+        fixture.controller.requestStop()
+        XCTAssertEqual(fixture.controller.phase, .transcribing)
+        XCTAssertEqual(fixture.copied, [])
+        await fixture.engine.resume()
+        await fixture.controller.waitForWork()
+        XCTAssertEqual(fixture.copied, ["Transcript"])
+        XCTAssertEqual(fixture.controller.phase, .idle)
+        XCTAssertTrue(fixture.issues.isEmpty)
+        await fixture.models.waitForIdleUnload()
+    }
+
+    /// Stop while macOS still asks for microphone access ends the session before the microphone opens.
+    func testStoppingWhileAskingForMicrophoneAccessCancelsBeforeTheMicrophoneStarts() async throws {
+        let gate = PermissionGate()
+        let fixture = try await ReadinessFixture(pausing: "whisper-base", authorize: { await gate.ask() })
+        defer { fixture.remove() }
+        fixture.controller.start(rule: fixture.rule(cleanup: false), preferences: WorkflowPreferences(), models: fixture.models)
+        await fulfillment(of: [gate.asked, fixture.loading], timeout: 2)
+        XCTAssertEqual(fixture.controller.phase, .preparing)
+        fixture.controller.requestStop()
+        XCTAssertEqual(fixture.controller.phase, .idle)
+        gate.answer(true)
+        await fixture.engine.resume()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fixture.recorder.starts, 0)
+        XCTAssertEqual(fixture.controller.phase, .idle)
+        XCTAssertTrue(fixture.issues.isEmpty)
+        await fixture.models.waitForIdleUnload()
     }
 
     func testNativePopupTransitionsFromLoadingThroughSpeechAndCleanup() async throws {
@@ -40,6 +96,9 @@ final class RecordingReadinessTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let ready = expectation(description: "Speech model loading")
         ready.assertForOverFulfill = false
+        let microphone = expectation(description: "Microphone started")
+        // A capture without input for two seconds is restarted, which starts the recorder again.
+        microphone.assertForOverFulfill = false
         let transcribing = expectation(description: "Transcribing captured fixture")
         let engine = ReadinessInference(pausing: "whisper-base", checkpoint: ready, fail: false, transcriptionCheckpoint: transcribing)
         let models = LocalModels(directory: directory, runtime: engine, downloader: { _, base, _ in
@@ -49,7 +108,7 @@ final class RecordingReadinessTests: XCTestCase {
         }, freeSpace: LocalModels.unlimitedFreeSpace)
         models.download(try XCTUnwrap(LocalModelDescriptor.find("whisper-base")))
         await models.waitForDownload("whisper-base")
-        let recorder = ReadinessRecorder(checkpoint: ready)
+        let recorder = ReadinessRecorder(checkpoint: microphone)
         var copied = ""
         let controller = DictationController(makeRecorder: { recorder }, authorize: { true }, copy: { copied = $0 }, monitorKeys: false, previewInterval: .seconds(3600), inputDevices: { [] })
         defer { controller.cancel() }
@@ -63,17 +122,23 @@ final class RecordingReadinessTests: XCTestCase {
         rule.action?.audioModelID = "whisper-base"; rule.action?.showRecordingPopup = true
         rule.action?.cleanup = true; rule.action?.localTextModelID = nil; rule.action?.output = .copy
         controller.start(rule: rule, preferences: WorkflowPreferences(), models: models)
-        await fulfillment(of: [ready], timeout: 2)
+        await controller.waitForWork()
+        await fulfillment(of: [ready, microphone], timeout: 2)
         let panel = try XCTUnwrap(NSApp.windows.first { $0.isVisible && $0.title == "Dictation" })
-        XCTAssertEqual(panel.frame.size, NSSize(width: 300, height: 50))
         XCTAssertFalse(panel.isKeyWindow)
-        XCTAssertEqual(recorder.starts, 0)
-        try await capture(panel, name: prefix + "preparing")
+        // The microphone is open while the speech model still loads.
+        XCTAssertEqual(recorder.starts, 1)
+        XCTAssertEqual(controller.phase, .recording)
+        recorder.emit(rms: 0.03); controller.refreshRecordingFeedback(elapsed: 0)
+        XCTAssertEqual(controller.statusText, "Listening · loading speech model…")
+        try await Task.sleep(for: .milliseconds(300))
         let anchor = NSPoint(x: panel.frame.midX, y: panel.frame.minY)
-        await engine.resume(); await controller.waitForWork()
+        XCTAssertEqual(panel.frame.size, NSSize(width: 360, height: DictationPopupLayout.recordingHeight))
+        try await capture(panel, name: prefix + "loading")
+        await engine.resume(); await controller.waitForModelLoading()
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(controller.phase, .recording)
-        XCTAssertEqual(recorder.starts, 1)
+        XCTAssertEqual(controller.statusText, "Listening…")
         XCTAssertEqual(panel.frame.size, NSSize(width: 360, height: DictationPopupLayout.recordingHeight))
         XCTAssertEqual(panel.frame.midX, anchor.x, accuracy: 1)
         XCTAssertEqual(panel.frame.minY, anchor.y, accuracy: 1)
@@ -168,57 +233,99 @@ final class RecordingReadinessTests: XCTestCase {
         try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent("\(name).png"))
     }
 
-    private func checkReadiness(pausing id: String, cleanup: Bool, cancel: Bool = false, fail: Bool = false) async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let checkpoint = expectation(description: "Preparation or premature microphone start")
-        checkpoint.assertForOverFulfill = false
-        let engine = ReadinessInference(pausing: id, checkpoint: checkpoint, fail: fail)
-        let models = LocalModels(directory: directory, runtime: engine, downloader: { _, base, _ in
-            let folder = base.appendingPathComponent("fixture")
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            return folder
-        }, freeSpace: LocalModels.unlimitedFreeSpace)
+    private func checkReadiness(pausing id: String, cleanup: Bool, fail: Bool = false) async throws {
+        let fixture = try await ReadinessFixture(pausing: id, fail: fail)
+        defer { fixture.remove() }
         let ids = cleanup ? ["whisper-base", "qwen-0.6b"] : ["whisper-base"]
-        for id in ["whisper-base", "qwen-0.6b"] {
-            models.download(try XCTUnwrap(LocalModelDescriptor.find(id)))
-            await models.waitForDownload(id)
-        }
-        let recorder = ReadinessRecorder(checkpoint: checkpoint)
-        let controller = DictationController(makeRecorder: { recorder }, authorize: { true }, copy: { _ in }, monitorKeys: false)
-        var issue: Error?
-        controller.onError = { issue = $0 }
-        var rule = Rule.dictationPreset
-        rule.action?.audioModelID = "whisper-base"; rule.action?.showRecordingPopup = false
-        rule.action?.cleanup = cleanup; rule.action?.localTextModelID = "qwen-0.6b"
-        rule.action?.recordingMode = .hold
-        models.idleSeconds = 0
-        controller.start(rule: rule, preferences: WorkflowPreferences(), models: models)
-        let completion = Task { await controller.waitForWork() }
-        await fulfillment(of: [checkpoint], timeout: 2)
-        XCTAssertEqual(recorder.starts, 0, "The microphone must stay closed while a required model is loading")
-        XCTAssertEqual(controller.phase, .preparing)
-        XCTAssertEqual(controller.elapsed, 0)
-        XCTAssertFalse(controller.noMicrophoneInput)
-        XCTAssertEqual(controller.preparationMessage, id == "whisper-base" ? "Loading speech model…" : "Loading cleanup model…")
-        if cancel { controller.requestStop(); XCTAssertEqual(controller.phase, .idle) }
-        await engine.resume()
-        await completion.value
-        if cancel || fail {
-            XCTAssertEqual(recorder.starts, 0)
-            XCTAssertEqual(controller.phase, .idle)
-            XCTAssertEqual(issue != nil, fail)
+        let controller = fixture.controller, models = fixture.models
+        controller.start(rule: fixture.rule(cleanup: cleanup), preferences: WorkflowPreferences(), models: models)
+        await controller.waitForWork()
+        await fulfillment(of: [fixture.loading], timeout: 2)
+        XCTAssertEqual(fixture.recorder.starts, 1, "The microphone must not wait for a model that is still loading")
+        XCTAssertEqual(controller.phase, .recording)
+        XCTAssertEqual(controller.loadingMessage, id == "whisper-base" ? "loading speech model" : nil)
+        fixture.recorder.emit(rms: 0.03); controller.refreshRecordingFeedback(elapsed: 0)
+        XCTAssertEqual(controller.statusText, id == "whisper-base" ? "Listening · loading speech model…" : "Listening…")
+        await fixture.engine.resume()
+        await controller.waitForModelLoading()
+        XCTAssertNil(controller.loadingMessage)
+        XCTAssertEqual(controller.statusText, "Listening…")
+        XCTAssertEqual(fixture.recorder.starts, 1)
+        XCTAssertEqual(controller.phase, .recording, "Neither a load nor its failure ends the recording")
+        XCTAssertTrue(fixture.issues.isEmpty, "A failed load is reported once, by the pass that needs the model, not while recording")
+        if fail {
+            for _ in 0..<20 { fixture.recorder.emit(rms: 0.03) }
+            controller.requestStop()
+            await controller.waitForWork()
+            if id == "whisper-base" {
+                XCTAssertEqual(controller.phase, .failed, "The recording is kept for Retry")
+                XCTAssertEqual(fixture.issues.count, 1)
+            } else {
+                XCTAssertEqual(fixture.copied, ["Transcript"], "Without its cleanup model the transcript is still delivered")
+            }
         } else {
             await models.unload()
             await models.waitForIdleUnload()
             XCTAssertEqual(models.loaded, Set(ids), "Only required models should be prepared, and remain resident during recording")
-            XCTAssertEqual(recorder.starts, 1)
-            XCTAssertEqual(controller.phase, .recording)
-            XCTAssertNil(issue)
+            XCTAssertTrue(fixture.issues.isEmpty)
         }
         controller.cancel(); await models.waitForIdleUnload()
         XCTAssertTrue(models.loaded.isEmpty, "Idle unloading resumes after the session ends")
     }
+}
+
+/// Models whose load of `pausing` waits for `engine.resume()`, and a controller recording into a fake microphone.
+@MainActor
+private final class ReadinessFixture {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let loading = XCTestExpectation(description: "Model load started")
+    let engine: ReadinessInference
+    let models: LocalModels
+    let recorder: ReadinessRecorder
+    let controller: DictationController
+    var issues: [Error] = []
+    var copied: [String] = []
+
+    init(pausing id: String, fail: Bool = false, authorize: @escaping @MainActor () async -> Bool = { true }) async throws {
+        loading.assertForOverFulfill = false
+        engine = ReadinessInference(pausing: id, checkpoint: loading, fail: fail)
+        models = LocalModels(directory: directory, runtime: engine, downloader: { _, base, _ in
+            let folder = base.appendingPathComponent("fixture")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            return folder
+        }, freeSpace: LocalModels.unlimitedFreeSpace)
+        for id in ["whisper-base", "qwen-0.6b"] {
+            models.download(try XCTUnwrap(LocalModelDescriptor.find(id)))
+            await models.waitForDownload(id)
+        }
+        models.idleSeconds = 0
+        let started = XCTestExpectation(description: "Microphone started"); started.assertForOverFulfill = false
+        let recorder = ReadinessRecorder(checkpoint: started)
+        self.recorder = recorder
+        controller = DictationController(makeRecorder: { recorder }, authorize: authorize, copy: { _ in }, monitorKeys: false,
+                                         previewInterval: .seconds(3600), inputDevices: { [] }, paste: {}, presentsPopup: false)
+        controller.onError = { [weak self] in self?.issues.append($0) }
+        controller.onCopy = { [weak self] in self?.copied.append($0) }
+    }
+
+    func rule(cleanup: Bool) -> Rule {
+        var rule = Rule.dictationPreset
+        rule.action?.audioModelID = "whisper-base"; rule.action?.showRecordingPopup = false
+        rule.action?.cleanup = cleanup; rule.action?.localTextModelID = "qwen-0.6b"
+        rule.action?.recordingMode = .hold; rule.action?.output = .copy
+        return rule
+    }
+
+    func remove() { try? FileManager.default.removeItem(at: directory) }
+}
+
+/// A microphone permission prompt that stays open until the test answers it.
+@MainActor
+private final class PermissionGate {
+    let asked = XCTestExpectation(description: "Asked for microphone access")
+    private var pending: CheckedContinuation<Bool, Never>?
+    func ask() async -> Bool { await withCheckedContinuation { pending = $0; asked.fulfill() } }
+    func answer(_ granted: Bool) { pending?.resume(returning: granted); pending = nil }
 }
 
 @MainActor
@@ -258,6 +365,7 @@ private actor ReadinessInference: LocalInferenceEngine {
     func setTranscript(_ text: String) { transcript = text }
     func transcribe(_ samples: [Float], model: LocalModelDescriptor, url: URL, language: String?, residency: @Sendable (Set<String>) async -> Void) async throws -> String {
         if let transcriptionCheckpoint { await withCheckedContinuation { continuation = $0; transcriptionCheckpoint.fulfill() } }
+        if fail && model.id == pausing && !loadedIDs.contains(model.id) { throw FrogError.message("Fixture model could not load") }
         return transcript
     }
     func complete(_ text: String, instructions: String, id: String, url: URL, residency: @Sendable (Set<String>) async -> Void) async throws -> String { text }

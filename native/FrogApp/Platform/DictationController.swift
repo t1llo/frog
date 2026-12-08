@@ -24,6 +24,8 @@ final class DictationController: ObservableObject {
     /// How this recording stops, for the popup's footer: the word and the keys beside it, or where it stops instead.
     @Published private(set) var stopHint = DictationStopHint()
     @Published private(set) var preparationMessage = "Preparing…"
+    /// What still loads beside a running recording, such as "loading speech model"; nil once ready.
+    @Published private(set) var loadingMessage: String?
     /// A shortcut press came while this recording was still being finished, and started nothing.
     @Published private(set) var pressedWhileFinishing = false
     /// The full popup with the live transcript, or the small bean with only the waveform.
@@ -56,6 +58,10 @@ final class DictationController: ObservableObject {
     private var muteFailureReported = false
     private var inputLossReported = false
     private var work: Task<Void, Never>?
+    /// Loads the session's models beside the recording; see `loadModels`.
+    private var modelLoading: Task<Void, Never>?
+    /// The speech model failed to load beside this recording: live previews stop, and Stop tries once more.
+    private var speechLoadFailed = false
     private var preview: Task<Void, Never>?
     private var previewInference: Task<Void, Error>?
     /// What the preview in flight reads. Its text serves Stop only when it completes a window or
@@ -101,7 +107,9 @@ final class DictationController: ObservableObject {
         switch phase {
         case .preparing: preparationMessage
         // The capture session starts after the microphone opens; words spoken before it runs are lost.
-        case .recording: !microphoneDelivering ? "Starting microphone…" : handoff.map { "Listening for \($0.caller)…" } ?? "Listening…"
+        case .recording:
+            !microphoneDelivering ? "Starting microphone…"
+                : (handoff.map { "Listening for \($0.caller)" } ?? "Listening") + (loadingMessage.map { " · \($0)…" } ?? "…")
         case .transcribing: pressedWhileFinishing ? "Still transcribing…" : "Transcribing…"
         case .correcting: pressedWhileFinishing ? "Still cleaning up transcript…" : "Cleaning up transcript…"
         case .failed: "Transcription failed"
@@ -159,6 +167,7 @@ final class DictationController: ObservableObject {
         selectedMicrophoneID = preferences.microphoneID; refreshMicrophones()
         microphoneMeter.reset()
         previewPrefix = ""; previewDraft = ""
+        loadingMessage = nil; speechLoadFailed = false
         transcript = DictationTranscript(); transcriptPublished = false
         phase = .preparing; pressedWhileFinishing = false
         preparationMessage = "Checking microphone access…"
@@ -172,6 +181,9 @@ final class DictationController: ObservableObject {
                                          caller: handoff?.caller)
         if self.preferences.showDictationPopup { showPanel() }
         installEscape()
+        // Words come first: the microphone opens without waiting for a cold model, and the
+        // models load beside the recording. Its live preview starts once speech is ready.
+        loadModels(rule: rule, modelID: external ? nil : modelID, models: models, token: token)
         work = Task { [weak self] in
             guard let self else { return }
             let granted = await self.authorize()
@@ -180,21 +192,6 @@ final class DictationController: ObservableObject {
                 self.fail(FrogError.message("Allow Microphone in Settings to record dictation."), token: token); return
             }
             do {
-                if !external {
-                    self.preparationMessage = "Loading speech model…"
-                    try await models.prepare(modelID)
-                }
-                try Task.checkCancellation()
-                guard self.token == token else { return }
-                if let cleanupRule = self.cleanupRule(rule) {
-                    let cleanupID: String?
-                    if let resolve = self.localCleanupModel { cleanupID = try resolve(cleanupRule) }
-                    else { cleanupID = cleanupRule.action?.localTextModelID }
-                    if let cleanupID {
-                        self.preparationMessage = "Loading cleanup model…"
-                        try await models.prepare(cleanupID)
-                    }
-                }
                 try Task.checkCancellation()
                 guard self.token == token else { return }
                 self.preparationMessage = "Starting microphone…"
@@ -243,6 +240,45 @@ final class DictationController: ObservableObject {
             } catch { self.fail(error, token: token) }
         }
     }
+
+    /// Loads the rule's speech model, then its cleanup model, while the recording runs.
+    /// When speech is ready, one preview pass reads what was recorded while it loaded,
+    /// so the transcript catches up at once instead of at the next preview tick.
+    /// A failed load does not stop the recording: Stop loads the model again for the final
+    /// pass, and if that fails too, the recording is kept for Retry.
+    private func loadModels(rule: Rule, modelID: String?, models: LocalModels, token: UUID) {
+        modelLoading?.cancel()
+        modelLoading = Task { [weak self] in
+            guard let self, self.token == token, !Task.isCancelled else { return }
+            if let modelID, !models.loaded.contains(modelID) {
+                self.loadingMessage = "loading speech model"
+                do { try await models.prepare(modelID) }
+                catch {
+                    // Not reported here: the final pass loads it again and, if that fails too,
+                    // reports it once and keeps the recording for Retry. Until then, live
+                    // previews would only repeat the failing load every few seconds.
+                    guard self.token == token else { return }
+                    self.loadingMessage = nil
+                    if !Task.isCancelled { self.speechLoadFailed = true }
+                    return
+                }
+                guard self.token == token, !Task.isCancelled else { return }
+                self.loadingMessage = nil
+                if self.phase == .recording {
+                    try? await self.refreshPreview(includePartial: self.preferences.showDictationPopup)
+                }
+            }
+            // After Stop, the final pass needs the engine first; cleanup loads its model when it runs.
+            guard self.token == token, !Task.isCancelled, self.phase == .recording,
+                  let cleanupRule = self.cleanupRule(rule) else { return }
+            // A cleanup model that cannot be resolved or loaded is reported once, when cleanup runs.
+            let cleanupID = self.localCleanupModel.map { try? $0(cleanupRule) } ?? cleanupRule.action?.localTextModelID
+            guard let cleanupID, !models.loaded.contains(cleanupID) else { return }
+            try? await models.prepare(cleanupID)
+        }
+    }
+
+    func waitForModelLoading() async { await modelLoading?.value }
 
     func refreshRecordingFeedback(elapsed: Int) {
         if self.elapsed != elapsed { self.elapsed = elapsed }
@@ -355,7 +391,7 @@ final class DictationController: ObservableObject {
 
     func refreshPreview(includePartial: Bool = true) async throws {
         guard let token, let rule = activeRule, let models, let modelID = rule.action?.audioModelID,
-              rule.action?.audioProviderID == nil, phase == .recording, !models.busy, previewInference == nil else { return }
+              rule.action?.audioProviderID == nil, phase == .recording, !speechLoadFailed, !models.busy, previewInference == nil else { return }
         let transcript = self.transcript
         let completes = DictationTranscript.completesWindow(uncommittedSamples: samples.count - transcript.offset)
         if completes, let partial = transcript.partial, partial.sampleCount == DictationTranscript.window {
@@ -560,6 +596,7 @@ final class DictationController: ObservableObject {
         endHandoff(.cancelled)
         token = nil; work?.cancel(); finalTranscription?.cancel(); preview?.cancel(); previewInference?.cancel(); ticker?.cancel()
         work = nil; finalTranscription = nil; preview = nil; previewInference = nil; previewSnapshot = nil; ticker = nil
+        modelLoading?.cancel(); modelLoading = nil; loadingMessage = nil; speechLoadFailed = false
         recorder?.stop(); recorder = nil; samples.clear()
         // A recording kept for a retry ends with its session; interrupted history holds its own.
         transcript = DictationTranscript(); failure = ""
