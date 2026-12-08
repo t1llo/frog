@@ -235,12 +235,23 @@ enum class SuggestionLanguage(
 }
 
 object Layouts {
+    /**
+     * English (US) long-press letters, as Gboard and AOSP LatinIME's English more-keys table
+     * (KeyboardTextsTable, locale "en", Apache License 2.0; see assets/licenses/aosp-latinime.txt)
+     * have them: only a, c, e, i, n, o, s, u and y have choices, so no other letter shows the
+     * preview's "…" or opens a panel. Other languages add theirs through
+     * [SuggestionLanguage.accentOverrides]; the dedicated ä ö ü ñ keys keep their own sets.
+     */
     private val defaultAccents = mapOf(
-        "q" to "", "w" to "", "e" to "é è ê ë ē", "r" to "", "t" to "þ", "y" to "ÿ ý",
-        "u" to "ù ú û ü ū", "i" to "ì í î ï ī į", "o" to "ò ó ô ö õ ø œ ō", "p" to "",
-        "a" to "à á â ä æ ã å ā", "s" to "ß ś š", "d" to "ð", "f" to "", "g" to "ğ", "h" to "",
-        "j" to "", "k" to "", "l" to "ł", "z" to "ž ź ż", "x" to "", "c" to "ç ć č",
-        "v" to "", "b" to "", "n" to "ñ ń", "m" to "",
+        "a" to "à á â ä æ ã å ā",
+        "c" to "ç",
+        "e" to "é è ê ë ē",
+        "i" to "î ï í ī ì",
+        "n" to "ñ",
+        "o" to "ô ö ò ó œ ø ō õ",
+        "s" to "ß",
+        "u" to "û ü ù ú ū",
+        "y" to "ÿ ý",
         "ä" to "à á â æ", "ö" to "ò ó ô œ ø", "ü" to "ù ú û", "ñ" to "n ń",
     )
     private val digits = "1234567890"

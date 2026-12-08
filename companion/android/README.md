@@ -105,7 +105,7 @@ The application ID is `com.tillo.frogcompanion`; the Kotlin package is `xyz.beff
 
 ## Third-party code
 
-- **AOSP LatinIME** (Copyright (C) 2011 The Android Open Source Project, Apache License 2.0): the column placement of Frog Keyboard's long-press panel (`keyboard/MoreKeysPanel.kt`) is derived from LatinIME's `MoreKeysKeyboard.java`. The notice and the license text ship in the app as `app/src/main/assets/licenses/aosp-latinime.txt`.
+- **AOSP LatinIME** (Copyright (C) 2011 The Android Open Source Project, Apache License 2.0): the column placement of Frog Keyboard's long-press panel (`keyboard/MoreKeysPanel.kt`) is derived from LatinIME's `MoreKeysKeyboard.java`, and the US English long-press letters (`keyboard/Layouts.kt`) follow the English entries of its `KeyboardTextsTable.java`. The notice and the license text ship in the app as `app/src/main/assets/licenses/aosp-latinime.txt`.
 
 ## Third-party data
 
