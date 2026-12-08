@@ -27,18 +27,19 @@ import kotlin.math.min
 import kotlin.math.round
 
 /**
- * Gboard's emoji panel. It takes the place of the suggestion strip and the keys, at the same height.
+ * Gboard's emoji panel. It takes the place of the suggestion strip and the keys and, like Gboard's,
+ * reaches higher than they do ([EmojiPanelLayout.extraHeight]), so the grid shows about 5.5 rows.
  *
  * - Top: a header row that scrolls sideways: ← back, "Emoji", a Search pill, and the category tabs
  *   (recently used, then the nine Unicode groups) with the current one in a tonal circle.
  * - Middle: the emoji grid, one continuous list with a sticky upper-case label per category.
  *   Scrolling moves the tab highlight; tapping a tab jumps there. Emoji with skin tones or genders
  *   carry a small corner mark; long-press opens the variant popup, and the choice sticks.
- * - Bottom: ABC, the Emoji and :-) (emoticons and kaomoji) tabs, and delete with key repeat.
+ * - Bottom: ABC, Search, the Emoji and :-) (emoticons and kaomoji) tabs, and delete with key repeat.
  *
  * Measurements come from Gboard on a 360 dp phone (header 44 dp, 34 dp pills, rows 45 dp with 32 dp
- * emoji, 9 columns, bar 44 dp). Gboard's sticker, GIF and Emoji Kitchen tabs are left out: they need
- * Google's content service.
+ * emoji, 9 columns, bar 44 dp); positions are in [EmojiPanelLayout]. Gboard's sticker, GIF and Emoji
+ * Kitchen tabs are left out: they need Google's content service.
  */
 @SuppressLint("ViewConstructor")
 class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val listener: Listener) : FrameLayout(context) {
@@ -196,9 +197,14 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         header.invalidate()
         bar.invalidate()
         sticky.invalidate()
-        jumpTo(0)
+        // Open on Recently used when it has anything, else on Smileys.
+        val open = EmojiPanelLayout.opening(
+            IntArray(sections.size) { sections[it].tab },
+            IntArray(sections.size) { sections[it].items.size },
+        )
+        jumpTo(if (open.section >= 0) grid.topOf(open.section) else 0)
         headerScroll.scrollTo(0, 0)
-        header.selectTab(sections.firstOrNull()?.tab ?: 0, follow = false)
+        header.selectTab(open.tab, follow = false)
     }
 
     private fun emojiSections(): Array<Section> {
@@ -321,10 +327,10 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         }
         private val pill = RectF()
         private val pillH = dp(34f)
-        private val backCx = dp(27f)
-        private val titleX = dp(56f)
-        private var tabsLeft = 0f
-        private val tabPitch = dp(34f)
+        private var geo = EmojiPanelLayout.header(theme.density, theme.metrics.scale, 0f)
+        private val backCx get() = geo.backCx
+        private val tabsLeft get() = geo.tabsLeft
+        private val tabPitch get() = geo.tabPitch
         private var selected = 0
         private var pressed = NONE
         private var downX = 0f
@@ -333,7 +339,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         private val tabCount get() = if (mode == Mode.EMOJI) TABS else 0
         private val title get() = if (mode == Mode.EMOJI) "Emoji" else "Emoticons"
 
-        fun tabCenter(i: Int) = tabsLeft + tabPitch * (i + 0.5f)
+        fun tabCenter(i: Int) = geo.tabCenter(i)
 
         fun selectTab(tab: Int, follow: Boolean) {
             if (selected == tab) return
@@ -350,14 +356,14 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         }
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val titleRight = titleX + titlePaint.measureText(title)
+            val titleW = titlePaint.measureText(title)
+            geo = EmojiPanelLayout.header(theme.density, theme.metrics.scale, titleW)
+            // Gboard's positions: the fourth tab peeks past the right edge, hinting that the row scrolls.
             val w = if (mode == Mode.EMOJI) {
-                val pillLeft = titleRight + dp(21.5f)
-                pill.set(pillLeft, 0f, pillLeft + dp(110f), 0f)
-                tabsLeft = pill.right + dp(10f)
-                tabsLeft + tabPitch * TABS + dp(10f)
+                pill.set(geo.pillLeft, 0f, geo.pillRight, 0f)
+                geo.widthFor(TABS, dp(10f))
             } else {
-                titleRight + dp(16f)
+                geo.titleX + titleW + dp(16f)
             }
             setMeasuredDimension(max(w.toInt(), MeasureSpec.getSize(widthMeasureSpec)), MeasureSpec.getSize(heightMeasureSpec))
         }
@@ -369,15 +375,16 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
             canvas.drawCircle(backCx, cy, pillH / 2f, paint)
             Icons.draw(canvas, Icons.Kind.BACK, backCx, cy, dp(26.7f), theme.ink, iconPaint, dp(2f))
             // Title
-            canvas.drawText(title, titleX, baseline(titlePaint, cy), titlePaint)
+            canvas.drawText(title, geo.titleX, baseline(titlePaint, cy), titlePaint)
             if (mode != Mode.EMOJI) return
             // Search pill
             pill.top = cy - pillH / 2f
             pill.bottom = cy + pillH / 2f
             paint.color = if (pressed == SEARCH) theme.pressedKey else theme.key
             canvas.drawRoundRect(pill, pillH / 2f, pillH / 2f, paint)
-            Icons.draw(canvas, Icons.Kind.SEARCH, pill.left + dp(8f) + dp(8.65f), cy, dp(25.6f), theme.hintInk, iconPaint, dp(2.2f))
-            canvas.drawText("Search", pill.left + dp(37.7f), baseline(hintPaint, cy), hintPaint)
+            // Magnifier 52 px and "Search" from 113 px into the pill, as Gboard draws them.
+            Icons.draw(canvas, Icons.Kind.SEARCH, pill.left + dp(16.5f), cy, dp(22.2f), theme.hintInk, iconPaint, dp(2f))
+            canvas.drawText("Search", pill.left + dp(36.7f), baseline(hintPaint, cy), hintPaint)
             // Tabs
             val r = dp(17f)
             for (i in 0 until TABS) {
@@ -657,13 +664,14 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
     private fun labelPaint() = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = theme.keyMediumFace
         textSize = theme.sp(12f)
-        letterSpacing = 0.1f
+        // "SMILEYS AND EMOTIONS" runs 497 px from x 37 on Gboard.
+        letterSpacing = 0.07f
         color = labelColor
     }
 
     /** Section label, its cap tops 8.3 dp below the section top, like Gboard. */
     private fun drawLabel(canvas: Canvas, paint: Paint, title: String, top: Float) {
-        canvas.drawText(title, dp(12.5f), top + dp(17.5f), paint)
+        canvas.drawText(title, dp(11.8f), top + dp(17.5f), paint)
     }
 
     /** The current section's label, pinned to the top of the grid and pushed up by the next one. */
@@ -858,8 +866,13 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         }
     }
 
-    // Bottom bar: ABC · Emoji · :-) · delete -----------------------------------------------------------
+    // Bottom bar: ABC · search · Emoji · :-) · delete -------------------------------------------------
 
+    /**
+     * ABC and delete sit where Gboard puts its first and last items; search, Emoji and :-) are evenly
+     * spaced between them ([EmojiPanelLayout.barCenters]), since Gboard's sticker and GIF tabs need
+     * Google's content service. The selected tab is a filled accent stadium, the glyph in onAccent.
+     */
     @SuppressLint("ViewConstructor")
     private inner class BottomBar : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -867,15 +880,18 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         private val abcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.CENTER
             typeface = theme.keyFace
-            textSize = theme.sp(15.5f)
+            textSize = theme.sp(15f)
             color = iconColor
         }
         private val emoticonPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.CENTER
             typeface = theme.keyMediumFace
-            textSize = theme.sp(18f)
+            textSize = theme.sp(20f)
         }
         private val pill = RectF()
+        private var centers = FloatArray(EmojiPanelLayout.BAR_ITEMS)
+        private val selW = dp(EmojiPanelLayout.SELECTION_WIDTH_DP)
+        private val selH = dp(EmojiPanelLayout.SELECTION_HEIGHT_DP)
         private var pressed = NONE
         private var repeats = 0
         private val repeat = object : Runnable {
@@ -888,53 +904,39 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
             }
         }
 
-        private val abcCx get() = dp(24.8f)
-        private val emojiCx get() = width / 2f - dp(21.5f)
-        private val emoticonCx get() = width / 2f + dp(21.5f)
-        private val deleteCx get() = width - dp(26f)
-
-        private fun targetAt(x: Float): Int {
-            val half = dp(21.5f)
-            return when {
-                x < dp(56f) -> ABC
-                abs(x - emojiCx) <= half -> TAB_EMOJI
-                abs(x - emoticonCx) <= half -> TAB_EMOTICON
-                x > width - dp(58f) -> DELETE
-                else -> NONE
-            }
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            centers = EmojiPanelLayout.barCenters(w.toFloat(), theme.density, theme.metrics.scale)
         }
 
-        private fun drawTab(canvas: Canvas, cx: Float, cy: Float, selected: Boolean, pressedNow: Boolean, emoji: Boolean) {
-            val fg = if (selected) theme.onAccent else iconColor
-            if (selected || pressedNow) {
-                pill.set(cx - dp(19f), cy - dp(18f), cx + dp(19f), cy + dp(18f))
-                paint.color = if (selected) theme.accent else theme.pressedKey
-                canvas.drawRoundRect(pill, dp(14f), dp(14f), paint)
-            }
-            if (emoji) {
-                icons.drawSmileyOutline(canvas, cx, cy, dp(25.5f), fg)
-            } else {
-                emoticonPaint.color = fg
-                canvas.drawText(":-)", cx, baseline(emoticonPaint, cy), emoticonPaint)
-            }
-        }
+        private fun targetAt(x: Float): Int = EmojiPanelLayout.barItemAt(x, centers)
+
+        private fun isSelected(item: Int) =
+            (item == EmojiPanelLayout.BAR_EMOJI && mode == Mode.EMOJI) || (item == EmojiPanelLayout.BAR_EMOTICON && mode == Mode.EMOTICON)
 
         override fun onDraw(canvas: Canvas) {
             canvas.drawColor(theme.background)
             val cy = height / 2f
-            val tapR = dp(19f)
-            if (pressed == ABC) {
-                paint.color = theme.pressedKey
-                canvas.drawCircle(abcCx, cy, tapR, paint)
+            for (item in 0 until EmojiPanelLayout.BAR_ITEMS) {
+                val cx = centers[item]
+                val selected = isSelected(item)
+                if (selected || pressed == item) {
+                    pill.set(cx - selW / 2f, cy - selH / 2f, cx + selW / 2f, cy + selH / 2f)
+                    paint.color = if (selected) theme.accent else theme.pressedKey
+                    canvas.drawRoundRect(pill, selH / 2f, selH / 2f, paint)
+                }
+                val fg = if (selected) theme.onAccent else iconColor
+                when (item) {
+                    EmojiPanelLayout.BAR_ABC -> canvas.drawText("ABC", cx, baseline(abcPaint, cy), abcPaint)
+                    EmojiPanelLayout.BAR_SEARCH ->
+                        Icons.draw(canvas, Icons.Kind.SEARCH, cx, cy, dp(25.6f), fg, iconPaint, dp(2.2f))
+                    EmojiPanelLayout.BAR_EMOJI -> icons.drawSmileyOutline(canvas, cx, cy, dp(25.5f), fg)
+                    EmojiPanelLayout.BAR_EMOTICON -> {
+                        emoticonPaint.color = fg
+                        canvas.drawText(":-)", cx, baseline(emoticonPaint, cy), emoticonPaint)
+                    }
+                    else -> Icons.draw(canvas, Icons.Kind.DELETE, cx, cy, dp(30.5f), fg, iconPaint, dp(2.3f))
+                }
             }
-            canvas.drawText("ABC", abcCx, baseline(abcPaint, cy), abcPaint)
-            drawTab(canvas, emojiCx, cy, mode == Mode.EMOJI, pressed == TAB_EMOJI, emoji = true)
-            drawTab(canvas, emoticonCx, cy, mode == Mode.EMOTICON, pressed == TAB_EMOTICON, emoji = false)
-            if (pressed == DELETE) {
-                paint.color = theme.pressedKey
-                canvas.drawCircle(deleteCx, cy, tapR, paint)
-            }
-            Icons.draw(canvas, Icons.Kind.DELETE, deleteCx, cy, dp(32f), iconColor, iconPaint, dp(2.4f))
         }
 
         @SuppressLint("ClickableViewAccessibility")
@@ -942,8 +944,8 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     pressed = targetAt(event.x)
-                    if (pressed != NONE) listener.onKeyFeedback()
-                    if (pressed == DELETE) {
+                    listener.onKeyFeedback()
+                    if (pressed == EmojiPanelLayout.BAR_DELETE) {
                         repeats = 0
                         listener.onDelete(0)
                         handler.postDelayed(repeat, TouchConfig.REPEAT_START_MS)
@@ -955,12 +957,13 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
                     val target = pressed
                     pressed = NONE
                     invalidate()
-                    if (target == DELETE) listener.onDeleteRelease()
+                    if (target == EmojiPanelLayout.BAR_DELETE) listener.onDeleteRelease()
                     if (event.actionMasked == MotionEvent.ACTION_UP && targetAt(event.x) == target) {
                         when (target) {
-                            ABC -> listener.onEmojiClose()
-                            TAB_EMOJI -> setMode(Mode.EMOJI)
-                            TAB_EMOTICON -> setMode(Mode.EMOTICON)
+                            EmojiPanelLayout.BAR_ABC -> listener.onEmojiClose()
+                            EmojiPanelLayout.BAR_SEARCH -> listener.onEmojiSearchStart()
+                            EmojiPanelLayout.BAR_EMOJI -> setMode(Mode.EMOJI)
+                            EmojiPanelLayout.BAR_EMOTICON -> setMode(Mode.EMOTICON)
                         }
                     }
                 }
@@ -1153,10 +1156,6 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         const val NONE = -1
         const val BACK = -2
         const val SEARCH = -3
-        const val ABC = 1
-        const val TAB_EMOJI = 2
-        const val TAB_EMOTICON = 3
-        const val DELETE = 4
         const val RECENT_ROWS = 3
         const val EMOTICON_RECENTS = 12
         const val LONG_PRESS_MS = 300L

@@ -127,7 +127,7 @@ class EmojiSearch private constructor(
         /** Adds one kw_<lang>.txt file: emoji TAB name TAB keyword|keyword... */
         fun addKeywords(text: String): Builder {
             for (line in text.lineSequence()) {
-                if (line.isEmpty() || line.startsWith('#')) continue
+                if (line.isEmpty() || line.isCommentLine()) continue
                 val parts = line.split('\t')
                 if (parts.size < 2) continue
                 val e = id(parts[0]) ?: continue

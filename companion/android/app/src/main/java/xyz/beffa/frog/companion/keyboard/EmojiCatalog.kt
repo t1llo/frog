@@ -89,7 +89,7 @@ class EmojiCatalog(val categories: List<Category>) {
             }
             for (raw in text.lineSequence()) {
                 val line = raw.trim()
-                if (line.isEmpty() || line.startsWith('#')) continue
+                if (line.isEmpty() || line.isCommentLine()) continue
                 if (line.startsWith('@')) {
                     flush()
                     group = Group.byId(line.substring(1))
@@ -107,6 +107,9 @@ class EmojiCatalog(val categories: List<Category>) {
         private fun String.withoutSelectors(): String = if (indexOf('️') < 0) this else replace("️", "")
     }
 }
+
+/** A "# ..." comment in the emoji assets; the keycap #️⃣ also starts with '#' but is an emoji. */
+internal fun String.isCommentLine(): Boolean = startsWith('#') && (length == 1 || this[1] == ' ')
 
 /** Fitzpatrick skin tones (1 = light ... 5 = dark; 0 = the default yellow). */
 object SkinTone {

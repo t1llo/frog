@@ -2077,7 +2077,12 @@ class FrogKeyboardService :
         if (composing.isNotEmpty()) finishWord(autocorrect = true, separator = "")
         val stripH = stripBoxRef?.height?.takeIf { it > 0 } ?: theme.stripHeight.toInt()
         stripBoxRef?.visibility = View.GONE
-        e.fixedHeight = k.height + stripH
+        // Like Gboard's, the panel rises above the keyboard (5.5 emoji rows); closing it hides it again.
+        val m = theme.metrics
+        val base = k.height + stripH
+        e.fixedHeight = base + EmojiPanelLayout.extraHeight(
+            m.density, m.rowScale, base, m.maxBodyPx / m.maxBodyFraction, m.landscape,
+        )
         e.open()
         k.visibility = View.INVISIBLE
         showPanelAnimated(e, animate)
