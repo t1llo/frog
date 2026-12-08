@@ -3,33 +3,41 @@ package xyz.beffa.frog.companion.keyboard
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.text.TextPaint
 import android.text.TextUtils
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
-import android.widget.LinearLayout
+import androidx.core.graphics.ColorUtils
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.round
 
 /**
- * Gboard's emoji search, shown above the letter keys while searching:
- * - a row of matching emoji (recently used while the query is empty) that updates per keystroke;
- *   tap one to insert it,
- * - the search field: ← back to the emoji panel, the query with a blinking caret, and ✕ to clear.
+ * Gboard's emoji search, laid out over the keyboard's top edge by [KeyboardFrame.searchView] while
+ * the letters (and the suggestion strip) stay where they are when typing, the app dimmed above:
+ * - a header: ← in a 34 dp circle, back to the emoji panel, and "Search emoji",
+ * - a card holding two rows of matching emoji (recently used while the query is empty) that scroll
+ *   sideways and update per keystroke (tap one to insert it), a divider, and the search field with
+ *   the query, a blinking caret and the clear button.
+ *
+ * Positions come from [EmojiSearchLayout]; a tap on the scrim ends the search ([KeyboardFrame.Scrim]).
  */
 @SuppressLint("ViewConstructor")
 class EmojiSearchBar(
     context: Context,
     private val theme: KeyboardTheme,
     private val listener: Listener,
-) : LinearLayout(context) {
+) : FrameLayout(context), KeyboardFrame.Scrim {
 
     interface Listener {
         fun onPickSearchEmoji(emoji: String)
@@ -39,6 +47,11 @@ class EmojiSearchBar(
 
     private var query: String = ""
     private var results: Array<String> = emptyArray()
+
+    /** The best match, which the search key inserts; null when nothing shows. */
+    val topResult: String? get() = results.firstOrNull()
+
+    private val density = theme.density
     private val metrics = Paint.FontMetrics()
 
     private fun dp(v: Float) = theme.dp(v)
@@ -48,46 +61,80 @@ class EmojiSearchBar(
         return cy - (metrics.ascent + metrics.descent) / 2f
     }
 
-    private val resultsRow = ResultsRow()
+    /** Reference pixels (Gboard at 1080 px) to view pixels, for [EmojiGlyphs]. */
+    private val glyphUnit = density / 3f
+    private val cardLeft = EmojiSearchLayout.cardLeft(density)
+    private val cardTop = EmojiSearchLayout.cardTop(density)
+    private val pressedRadius = dp(EmojiPanelLayout.PRESSED_RADIUS_DP)
+    /** A pressed result or button: Gboard's state layer, a quarter of the ink over the card. */
+    private val pressedTone = ColorUtils.blendARGB(theme.key, theme.ink, EmojiPanelLayout.PRESSED_INK)
+
+    private val chrome = Chrome()
+    private val resultsView = Results()
     private val scroller = HorizontalScrollView(context).apply {
         isHorizontalScrollBarEnabled = false
         overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
-        addView(resultsRow, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        // The results scroll under the card's rounded top corners; the field row below stays square.
+        outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                val r = dp(EmojiSearchLayout.CARD_RADIUS_DP)
+                outline.setRoundRect(0, 0, view.width, view.height + r.toInt() + 1, r)
+            }
+        }
+        clipToOutline = true
+        addView(resultsView, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
-    private val field = Field()
 
     init {
-        orientation = VERTICAL
-        setBackgroundColor(theme.stripBackground)
-        addView(scroller, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, round(dp(48f)).toInt()))
-        addView(field, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, round(dp(46f)).toInt()))
+        setBackgroundColor(theme.background)
+        addView(chrome, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(
+            scroller,
+            LayoutParams(LayoutParams.MATCH_PARENT, round(dp(EmojiSearchLayout.RESULTS_DP)).toInt()).apply {
+                leftMargin = round(cardLeft).toInt()
+                rightMargin = round(cardLeft).toInt()
+                topMargin = round(cardTop).toInt()
+            },
+        )
     }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val h = round(dp(EmojiSearchLayout.HEIGHT_DP)).toInt()
+        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
+    }
+
+    override fun onScrimTap() = listener.onCloseEmojiSearch()
 
     fun update(newQuery: String, emojis: List<String>) {
         val sameResults = emojis.size == results.size && emojis.indices.all { emojis[it] == results[it] }
+        val queryChanged = newQuery != query
         query = newQuery
         if (!sameResults) {
             results = emojis.toTypedArray()
-            resultsRow.requestLayout()
-            resultsRow.invalidate()
+            resultsView.requestLayout()
             scroller.scrollTo(0, 0)
         }
-        field.showCaret()
+        // "No emoji found" follows the query even when the (empty) results stay the same.
+        if (!sameResults || (queryChanged && results.isEmpty())) resultsView.invalidate()
+        chrome.showCaret()
     }
 
-    /** Matching emoji, drawn in one horizontally scrolling row. */
+    private fun haptic() {
+        if (theme.vibrateEnabled) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+    }
+
+    /** The matching emoji in two rows, filled column by column, in a strip that scrolls sideways. */
     @SuppressLint("ViewConstructor")
-    private inner class ResultsRow : View(context) {
-        private val pitch = dp(46f)
-        private val padX = dp(6f)
+    private inner class Results : View(context) {
         private val emojiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.CENTER
             textSize = run {
+                // The text size at which the emoji font draws a 32 dp emoji, as the panel's grid.
                 val p = Paint().apply { textSize = 100f }
                 val r = Rect()
                 p.getTextBounds("😀", 0, 2, r)
                 val h = r.height().toFloat()
-                if (h in 60f..160f) dp(30f) * 100f / h else dp(30f) / 1.17f
+                if (h in 60f..160f) dp(32f) * 100f / h else dp(32f) / 1.17f
             }
         }
         private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -95,45 +142,51 @@ class EmojiSearchBar(
             textSize = theme.sp(14f)
             color = theme.muted
         }
-        private val pressPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = theme.pressedKey }
+        private val pressPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pressedTone }
+        private val pitch = dp(EmojiSearchLayout.RESULT_PITCH_DP)
+        private val rowH = dp(EmojiSearchLayout.RESULT_ROW_DP)
         private var pressed = -1
         private var downX = 0f
+        private var downY = 0f
         private val slop = ViewConfiguration.get(context).scaledTouchSlop
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val w = round(padX * 2 + results.size * pitch).toInt()
+            val w = round(EmojiSearchLayout.contentWidth(results.size, density)).toInt()
             setMeasuredDimension(max(w, (parent as? View)?.width ?: 0), MeasureSpec.getSize(heightMeasureSpec))
         }
 
         override fun onDraw(canvas: Canvas) {
-            val cy = height / 2f
             if (results.isEmpty()) {
-                if (query.isNotBlank()) canvas.drawText("No emoji found", dp(16f), baseline(hintPaint, cy), hintPaint)
+                if (query.isNotBlank()) canvas.drawText("No emoji found", dp(16f), baseline(hintPaint, height / 2f), hintPaint)
                 return
             }
             val dy = baseline(emojiPaint, 0f)
             for (i in results.indices) {
-                val cx = padX + (i + 0.5f) * pitch
-                if (i == pressed) canvas.drawCircle(cx, cy, dp(21f), pressPaint)
+                val cx = EmojiSearchLayout.resultCenterX(i, density)
+                val cy = EmojiSearchLayout.resultCenterY(i, density)
+                if (i == pressed) {
+                    canvas.drawRoundRect(
+                        cx - pitch / 2f, cy - rowH / 2f, cx + pitch / 2f, cy + rowH / 2f,
+                        pressedRadius, pressedRadius, pressPaint,
+                    )
+                }
                 canvas.drawText(results[i], cx, cy + dy, emojiPaint)
             }
         }
 
-        private fun indexAt(x: Float): Int {
-            val i = ((x - padX) / pitch).toInt()
-            return if (x >= padX && i in results.indices) i else -1
-        }
+        private fun indexAt(x: Float, y: Float) = EmojiSearchLayout.resultAt(x, y, results.size, density)
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.x
-                    pressed = indexAt(event.x)
-                    if (pressed >= 0 && theme.vibrateEnabled) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    downY = event.y
+                    pressed = indexAt(event.x, event.y)
+                    if (pressed >= 0) haptic()
                     invalidate()
                 }
-                MotionEvent.ACTION_MOVE -> if (pressed >= 0 && abs(event.x - downX) > slop) {
+                MotionEvent.ACTION_MOVE -> if (pressed >= 0 && (abs(event.x - downX) > slop || abs(event.y - downY) > slop)) {
                     pressed = -1
                     invalidate()
                 }
@@ -141,7 +194,7 @@ class EmojiSearchBar(
                     val i = pressed
                     pressed = -1
                     invalidate()
-                    if (i >= 0 && i == indexAt(event.x)) listener.onPickSearchEmoji(results[i])
+                    if (i >= 0 && i == indexAt(event.x, event.y)) listener.onPickSearchEmoji(results[i])
                 }
                 MotionEvent.ACTION_CANCEL -> { pressed = -1; invalidate() }
             }
@@ -149,21 +202,36 @@ class EmojiSearchBar(
         }
     }
 
-    /** ← and the search field with the query, a blinking caret, and ✕. */
+    /** The header, the card under the results, the divider and the search field. */
     @SuppressLint("ViewConstructor")
-    private inner class Field : View(context) {
+    private inner class Chrome : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val textPaint = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = theme.keyMediumFace
+            textSize = theme.sp(20f)
+            textScaleX = EmojiGlyphs.mediumWidth(EmojiGlyphs.SEARCH_TITLE_WIDTH)
+            color = theme.ink
+        }
+        private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = theme.keyFace
             textSize = theme.sp(16f)
+            color = theme.ink
         }
         private val caretPaint = Paint().apply { color = theme.accent }
-        private val pillRect = RectF()
-        private var pressed = 0 // 1 = back, 2 = clear
+        private val card = RectF()
+        private val backCx = dp(EmojiSearchLayout.BACK_CX_DP)
+        private val backCy = dp(EmojiSearchLayout.HEADER_DP) / 2f
+        private val backR = dp(EmojiSearchLayout.BACK_RADIUS_DP)
+        private val fieldCy = EmojiSearchLayout.fieldCenterY(density)
+        private val textX = cardLeft + dp(EmojiSearchLayout.QUERY_X_DP)
+        private val clearR = dp(EmojiSearchLayout.CLEAR_RADIUS_DP)
+        private var pressed = NONE
         private var caretOn = true
         private var shownQuery: String? = null
+        private var shownWidth = -1f
         private var shownText: String = ""
+        private var shownAdvance = 0f
         private val blink = object : Runnable {
             override fun run() {
                 caretOn = !caretOn
@@ -172,19 +240,13 @@ class EmojiSearchBar(
             }
         }
 
-        private val backCx get() = dp(27f)
-        private val pillH get() = dp(36f)
+        private fun clearCx() = width - cardLeft - dp(EmojiSearchLayout.CLEAR_CX_FROM_RIGHT_DP)
 
         fun showCaret() {
             caretOn = true
             removeCallbacks(blink)
-            if (isAttachedToWindow && visibility == VISIBLE) postDelayed(blink, BLINK_MS)
+            if (isAttachedToWindow && isShown) postDelayed(blink, BLINK_MS)
             invalidate()
-        }
-
-        override fun onAttachedToWindow() {
-            super.onAttachedToWindow()
-            showCaret()
         }
 
         override fun onDetachedFromWindow() {
@@ -195,73 +257,84 @@ class EmojiSearchBar(
         override fun onVisibilityAggregated(isVisible: Boolean) {
             super.onVisibilityAggregated(isVisible)
             removeCallbacks(blink)
+            caretOn = true
             if (isVisible) postDelayed(blink, BLINK_MS)
         }
 
         override fun onDraw(canvas: Canvas) {
-            val cy = height / 2f
-            paint.color = if (pressed == 1) theme.pressedKey else theme.key
-            canvas.drawCircle(backCx, cy, dp(17f), paint)
-            Icons.draw(canvas, Icons.Kind.BACK, backCx, cy, dp(26.7f), theme.ink, iconPaint, dp(2f))
+            val w = width.toFloat()
+            // Header: ← and the title.
+            paint.color = if (pressed == BACK) theme.pressedKey else theme.key
+            canvas.drawCircle(backCx, backCy, backR, paint)
+            EmojiGlyphs.drawBack(canvas, backCx, backCy, glyphUnit, theme.ink, iconPaint)
+            canvas.drawText(
+                "Search emoji",
+                dp(EmojiSearchLayout.TITLE_X_DP),
+                dp(EmojiSearchLayout.TITLE_BASELINE_DP),
+                titlePaint,
+            )
 
-            pillRect.set(round(dp(52f)), round(cy - pillH / 2f), round(width - dp(10f)), round(cy + pillH / 2f))
+            // The card, with the divider between the results and the field.
+            val r = dp(EmojiSearchLayout.CARD_RADIUS_DP)
+            card.set(cardLeft, cardTop, EmojiSearchLayout.cardRight(w, density), EmojiSearchLayout.cardBottom(density))
             paint.color = theme.key
-            canvas.drawRoundRect(pillRect, pillH / 2f, pillH / 2f, paint)
-            Icons.draw(canvas, Icons.Kind.SEARCH, pillRect.left + dp(18f), cy, dp(24f), theme.hintInk, iconPaint, dp(2.1f))
+            canvas.drawRoundRect(card, r, r, paint)
+            paint.color = theme.separator
+            val divider = EmojiSearchLayout.dividerTop(density)
+            canvas.drawRect(card.left, divider, card.right, divider + dp(EmojiSearchLayout.DIVIDER_DP), paint)
 
-            val textLeft = pillRect.left + dp(38f)
-            val rightLimit = pillRect.right - if (query.isNotEmpty()) dp(40f) else dp(14f)
-            if (query.isEmpty()) {
-                textPaint.color = theme.hintInk
-                canvas.drawText("Search emoji", textLeft, baseline(textPaint, cy), textPaint)
-            } else {
-                if (shownQuery != query) {
-                    shownQuery = query
-                    shownText = TextUtils.ellipsize(query, textPaint, (rightLimit - textLeft).coerceAtLeast(0f), TextUtils.TruncateAt.START).toString()
-                }
-                textPaint.color = theme.ink
-                canvas.drawText(shownText, textLeft, baseline(textPaint, cy), textPaint)
+            // The field: magnifier, query, caret, clear.
+            EmojiGlyphs.drawMagnifier(
+                canvas, cardLeft + dp(EmojiSearchLayout.MAGNIFIER_CX_DP), fieldCy - glyphUnit, glyphUnit, theme.ink, iconPaint,
+            )
+            val clearCx = clearCx()
+            val room = (clearCx - clearR - dp(8f) - textX).coerceAtLeast(0f)
+            if (shownQuery != query || shownWidth != room) {
+                shownQuery = query
+                shownWidth = room
+                shownText = if (query.isEmpty()) "" else TextUtils.ellipsize(query, textPaint, room, TextUtils.TruncateAt.START).toString()
+                shownAdvance = textPaint.measureText(shownText)
             }
+            val baseline = fieldCy + dp(EmojiSearchLayout.QUERY_BASELINE_DP)
+            if (shownText.isNotEmpty()) canvas.drawText(shownText, textX, baseline, textPaint)
             if (caretOn) {
-                val x = textLeft + (if (query.isEmpty()) 0f else textPaint.measureText(shownText)) + dp(1f)
-                canvas.drawRect(x, cy - dp(10f), x + dp(2f), cy + dp(10f), caretPaint)
+                val x = textX + shownAdvance + dp(1f)
+                val half = dp(EmojiSearchLayout.CARET_HEIGHT_DP) / 2f
+                canvas.drawRect(x, fieldCy - half, x + dp(EmojiSearchLayout.CARET_WIDTH_DP), fieldCy + half, caretPaint)
             }
-
             if (query.isNotEmpty()) {
-                val cx = pillRect.right - dp(20f)
-                if (pressed == 2) {
-                    paint.color = theme.pressedKey
-                    canvas.drawCircle(cx, cy, dp(14f), paint)
+                if (pressed == CLEAR) {
+                    paint.color = pressedTone
+                    canvas.drawCircle(clearCx, fieldCy, dp(18f), paint)
                 }
-                iconPaint.color = theme.hintInk
-                iconPaint.style = Paint.Style.STROKE
-                iconPaint.strokeWidth = dp(2f)
-                iconPaint.strokeCap = Paint.Cap.ROUND
-                val d = dp(5f)
-                canvas.drawLine(cx - d, cy - d, cx + d, cy + d, iconPaint)
-                canvas.drawLine(cx + d, cy - d, cx - d, cy + d, iconPaint)
+                EmojiGlyphs.drawClear(canvas, clearCx, fieldCy, glyphUnit, theme.ink, theme.key, iconPaint)
             }
+        }
+
+        private fun targetAt(x: Float, y: Float): Int = when {
+            y < dp(EmojiSearchLayout.HEADER_DP) && x < backCx + backR + dp(8f) -> BACK
+            query.isNotEmpty() && y > EmojiSearchLayout.dividerTop(density) && y < EmojiSearchLayout.cardBottom(density) &&
+                x > clearCx() - dp(24f) -> CLEAR
+            else -> NONE
         }
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean {
-            fun area(x: Float): Int = when {
-                x < dp(48f) -> 1
-                query.isNotEmpty() && x > pillRect.right - dp(42f) -> 2
-                else -> 0
-            }
             when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { pressed = area(event.x); invalidate() }
-                MotionEvent.ACTION_UP -> {
-                    val a = area(event.x)
-                    if (a != 0 && a == pressed) {
-                        if (theme.vibrateEnabled) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                        if (a == 1) listener.onCloseEmojiSearch() else listener.onClearEmojiSearch()
-                    }
-                    pressed = 0
-                    invalidate()
+                MotionEvent.ACTION_DOWN -> {
+                    pressed = targetAt(event.x, event.y)
+                    if (pressed != NONE) invalidate()
                 }
-                MotionEvent.ACTION_CANCEL -> { pressed = 0; invalidate() }
+                MotionEvent.ACTION_UP -> {
+                    val target = pressed
+                    pressed = NONE
+                    invalidate()
+                    if (target != NONE && target == targetAt(event.x, event.y)) {
+                        haptic()
+                        if (target == BACK) listener.onCloseEmojiSearch() else listener.onClearEmojiSearch()
+                    }
+                }
+                MotionEvent.ACTION_CANCEL -> { pressed = NONE; invalidate() }
             }
             return true
         }
@@ -269,5 +342,8 @@ class EmojiSearchBar(
 
     private companion object {
         const val BLINK_MS = 500L
+        const val NONE = 0
+        const val BACK = 1
+        const val CLEAR = 2
     }
 }
