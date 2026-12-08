@@ -20,11 +20,13 @@ object ToolbarIcons {
         GRID, CLIPBOARD, CLIP_PLAIN, CLIP_LINK, GEAR, PALETTE, ONE_HANDED, TEXT_EDITING, RESIZE, EMOJI,
         UNDO, GLOBE, MAC, BACK, PENCIL, PIN, PIN_FILLED, TRASH, CHECK, CHEVRON_UP, CHEVRON_DOWN,
         CHEVRON_LEFT, CHEVRON_RIGHT, HOME, END, BACKSPACE, EXPAND, COPY, SELECT_ALL, CLOSE, KEYBOARD,
+        FLOATING,
     }
 
     fun forTool(tool: ToolbarTool): Kind = when (tool) {
         ToolbarTool.ONE_HANDED -> Kind.ONE_HANDED
         ToolbarTool.TEXT_EDITING -> Kind.TEXT_EDITING
+        ToolbarTool.FLOATING -> Kind.FLOATING
         ToolbarTool.RESIZE -> Kind.RESIZE
         ToolbarTool.EMOJI -> Kind.EMOJI
         ToolbarTool.UNDO -> Kind.UNDO
@@ -280,6 +282,18 @@ object ToolbarIcons {
                     }
                 }
                 line(8.4f, 15.4f, 15.6f, 15.4f)
+                units = 1.8f
+            }
+            Kind.FLOATING -> {
+                // A small keyboard lifted off its own drag bar: the floating card and its handle.
+                rr(2.6f, 3.2f, 21.4f, 15.6f, 2f)
+                for (row in 0 until 2) {
+                    for (col in 0 until 5) {
+                        fill.addCircle(6.2f + col * 2.9f, 6.6f + row * 2.7f, 0.95f, Path.Direction.CW)
+                    }
+                }
+                line(8.4f, 12.2f, 15.6f, 12.2f)
+                rr(7.4f, 18.9f, 16.6f, 20.9f, 1f, fill)
                 units = 1.8f
             }
         }

@@ -257,6 +257,7 @@ class FrogKeyboardService :
     override fun onCreateInputView(): View {
         theme = buildTheme()
         appliedAppearanceKey = appearanceKey()
+        floating = floatingPrefs.load(landscape())
         val keyboard = KeyboardView(this, theme, this)
         val stripView = Strip(this, theme, this)
         val searchBar = EmojiSearchBar(this, theme, this).apply { visibility = View.GONE }
@@ -313,7 +314,10 @@ class FrogKeyboardService :
             addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         // One-handed mode narrows the whole column (bar, keys, panels) and adds Gboard's control rail.
-        val frame = OneHandedFrame(this, theme, column, this).apply { side = toolbarPrefs.oneHanded }
+        // It never combines with the floating keyboard.
+        val frame = OneHandedFrame(this, theme, column, this).apply {
+            side = if (floating.enabled) OneHandedSide.OFF else toolbarPrefs.oneHanded
+        }
         oneHandedFrame = frame
         // The keyboard itself (the language popup covers only it, never the headroom band over the app).
         val panel = FrameLayout(this).apply {
@@ -321,8 +325,13 @@ class FrogKeyboardService :
             addView(frame, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(popup, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
-        return KeyboardFrame(this, theme, panel, overlay).apply {
+        // Floating: the same keyboard on Gboard's rounded card, with the drag handle under it.
+        val shown: View = if (floating.enabled) FloatingCard(this, theme, panel) else panel
+        return KeyboardFrame(this, theme, shown, overlay, floating.takeIf { it.enabled }).apply {
             keyboardFrame = this
+            floatingListener = floatingCallbacks
+            above = menu
+            menu.aboveHost = this
             fun applyBottomInset(insets: android.view.WindowInsets) {
                 val systemNav = if (Build.VERSION.SDK_INT >= 30) {
                     maxOf(
@@ -332,6 +341,12 @@ class FrogKeyboardService :
                     )
                 } else {
                     @Suppress("DEPRECATION") insets.systemWindowInsetBottom
+                }
+                if (isFloating) {
+                    // The card floats above the navigation bar instead of padding the keyboard down to it.
+                    bottomInset = maxOf(systemNav, theme.dp(48f).toInt())
+                    if (panel.paddingBottom != 0) panel.setPadding(0, 0, 0, 0)
+                    return
                 }
                 // OEM ROMs (e.g. OxygenOS/ColorOS Android 17) place the IME collapse chevron & keyboard
                 // switcher in a ~48dp bar even when navigationBars inset only reports 16dp.
@@ -351,6 +366,7 @@ class FrogKeyboardService :
                 override fun onViewDetachedFromWindow(v: View) = Unit
             })
             post { applySystemBarsAppearance() }
+            applyFloatingWindow()
         }
     }
 
@@ -361,12 +377,14 @@ class FrogKeyboardService :
 
     private fun applySystemBarsAppearance() {
         val w = window?.window ?: return
+        // Floating, the window spans the screen: its bar must not paint a keyboard band over the app.
+        val bars = NavBarLook.of(keyboardFrame?.isFloating == true, theme.background, theme.dark, systemDark())
         @Suppress("DEPRECATION")
-        w.navigationBarColor = theme.background
+        w.navigationBarColor = bars.color
         if (Build.VERSION.SDK_INT >= 29) {
             w.isNavigationBarContrastEnforced = false
         }
-        WindowInsetsControllerCompat(w, w.decorView).isAppearanceLightNavigationBars = !theme.dark
+        WindowInsetsControllerCompat(w, w.decorView).isAppearanceLightNavigationBars = bars.lightIcons
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -403,17 +421,48 @@ class FrogKeyboardService :
 
     override fun onEvaluateFullscreenMode() = false
 
+    /** The floating keyboard needs a window as tall as the screen; the docked one wraps the keyboard. */
+    override fun onConfigureWindow(win: android.view.Window, isFullscreen: Boolean, isCandidatesOnly: Boolean) {
+        super.onConfigureWindow(win, isFullscreen, isCandidatesOnly)
+        if (floating.enabled && !isFullscreen) win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+    }
+
     /**
      * The input view is taller than the keyboard (see [KeyboardFrame]): report the keyboard's own top
-     * edge, so apps resize to it and taps in the transparent band above it reach the app.
+     * edge, so apps resize to it and taps in the transparent band above it reach the app. Floating,
+     * the app keeps its whole window and only the card (and a popup outside it) takes touches.
      */
     override fun onComputeInsets(outInsets: InputMethodService.Insets) {
         super.onComputeInsets(outInsets)
         if (isFullscreenMode) return
-        val top = keyboardFrame?.keyboardTopInWindow() ?: -1
+        val frame = keyboardFrame ?: return
+        if (frame.isFloating) {
+            computeFloatingInsets(frame, outInsets)
+            return
+        }
+        val top = frame.keyboardTopInWindow()
         if (top < 0) return
         outInsets.contentTopInsets = top
         outInsets.visibleTopInsets = top
+    }
+
+    private fun computeFloatingInsets(frame: KeyboardFrame, outInsets: InputMethodService.Insets) {
+        val windowBottom = if (frame.height > 0) frame.bottomInWindow() else window?.window?.decorView?.height ?: return
+        val plan = floatingInsets
+        plan.reset(windowBottom)
+        if (frame.cardBoundsInWindow(floatingBox)) plan.addTouchable(floatingBox[0], floatingBox[1], floatingBox[2], floatingBox[3])
+        val popup = languagePopup
+        if (popup != null && popup.showing && popup.isShown) {
+            popup.getLocationInWindow(floatingBox)
+            plan.addTouchable(floatingBox[0], floatingBox[1], floatingBox[0] + popup.width, floatingBox[1] + popup.height)
+        }
+        outInsets.contentTopInsets = plan.contentTop
+        outInsets.visibleTopInsets = plan.visibleTop
+        outInsets.touchableInsets = InputMethodService.Insets.TOUCHABLE_INSETS_REGION
+        outInsets.touchableRegion.setEmpty()
+        for (i in 0 until plan.count) {
+            outInsets.touchableRegion.op(plan.left(i), plan.top(i), plan.right(i), plan.bottom(i), android.graphics.Region.Op.UNION)
+        }
     }
 
     /** Number and phone fields show only the pad, like Gboard, unless a clip or login is waiting. */
@@ -1550,6 +1599,9 @@ class FrogKeyboardService :
         toolbarConfig = config
         toolbarPrefs.toolbar = config
         strip?.tools = config.visibleIn(field)
+        // Customised once: the menu stops showing its "Drag here to replace" tip.
+        if (!toolbarPrefs.toolbarCustomized) toolbarPrefs.toolbarCustomized = true
+        featuresMenu?.tipEnabled = false
     }
 
     private fun runTool(tool: ToolbarTool) {
@@ -1559,6 +1611,7 @@ class FrogKeyboardService :
                 if (strip?.activePanel == Strip.ActivePanel.MENU) onBackFromPanel()
             }
             ToolbarTool.TEXT_EDITING -> openTextEdit()
+            ToolbarTool.FLOATING -> setFloating(!floating.enabled)
             ToolbarTool.RESIZE -> openResize()
             ToolbarTool.EMOJI -> openEmoji()
             ToolbarTool.UNDO -> {
@@ -1609,9 +1662,11 @@ class FrogKeyboardService :
     // One-handed mode -------------------------------------------------------------------------------
 
     private fun setOneHanded(side: OneHandedSide) {
+        val mode = KeyboardMode(floating.enabled, toolbarPrefs.oneHanded).withOneHanded(side)
         toolbarPrefs.oneHanded = side
         toolbarPrefs.oneHandedLastSide = side
-        oneHandedFrame?.side = side
+        // One-handed docks a floating keyboard; the rebuild picks up the side.
+        if (floating.enabled && !mode.floating) setFloating(false) else oneHandedFrame?.side = side
     }
 
     override fun onOneHandedExpand() = setOneHanded(OneHandedSide.OFF)
@@ -1619,6 +1674,50 @@ class FrogKeyboardService :
     override fun onOneHandedSwitchSide() = setOneHanded(toolbarPrefs.oneHanded.other)
 
     override fun onOneHandedResize() = openResize()
+
+    // Floating keyboard ------------------------------------------------------------------------------
+
+    private val floatingPrefs by lazy { FloatingPrefs(this) }
+
+    /** The floating keyboard's state for the current orientation, loaded by [onCreateInputView]. */
+    private var floating = FloatingState()
+    private val floatingInsets = FloatingInsets()
+    private val floatingBox = IntArray(4)
+
+    private val floatingCallbacks = object : KeyboardFrame.FloatingListener {
+        override fun onFloatingMoved() = saveFloating()
+
+        override fun onFloatingDock() {
+            // Gboard docks a card dropped on the bottom edge; floating again starts from the default spot.
+            floating.y = FloatingState.UNSET
+            setFloating(false)
+        }
+    }
+
+    private fun landscape() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    private fun systemDark() =
+        (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+
+    private fun saveFloating() = floatingPrefs.save(floating, landscape())
+
+    /** Turns the floating keyboard on or off (which turns one-handed off), rebuilding the keyboard. */
+    private fun setFloating(on: Boolean) {
+        val mode = KeyboardMode(floating.enabled, toolbarPrefs.oneHanded).withFloating(on)
+        if (mode.oneHanded != toolbarPrefs.oneHanded) toolbarPrefs.oneHanded = mode.oneHanded
+        if (mode.floating == floating.enabled) return
+        floating.enabled = mode.floating
+        saveFloating()
+        if (strip?.activePanel != Strip.ActivePanel.NONE) closePanel(animate = false)
+        rebuildInputView()
+    }
+
+    /** Sizes the IME window for the current mode: the whole screen while floating. */
+    private fun applyFloatingWindow() {
+        val w = window?.window ?: return
+        val height = if (floating.enabled && !isFullscreenMode) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT
+        if (w.attributes.height != height) w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, height)
+    }
 
     // Features menu, Text editing and Resize ----------------------------------------------------------
 
@@ -1642,6 +1741,7 @@ class FrogKeyboardService :
         m.config = toolbarConfig
         m.field = field
         m.linkTone = linkTone()
+        m.tipEnabled = !toolbarPrefs.toolbarCustomized
         m.reset()
         k.visibility = View.INVISIBLE
         showPanelAnimated(m, animate)
@@ -1701,7 +1801,12 @@ class FrogKeyboardService :
         hideSubPanels()
         stripBoxRef?.visibility = View.VISIBLE
         finishComposingForPanel()
-        p.start(keysHeight, toolbarPrefs.heightScale)
+        if (floating.enabled) {
+            // Floating, Resize also sets the card's width, from handles on its side edges.
+            p.start(keysHeight, toolbarPrefs.heightScale, floating.widthFraction, keyboardFrame?.width ?: 0)
+        } else {
+            p.start(keysHeight, toolbarPrefs.heightScale)
+        }
         // GONE, not INVISIBLE: the panel may be shorter than the keys while shrinking.
         k.visibility = View.GONE
         showPanelAnimated(p, animate)
@@ -1711,9 +1816,18 @@ class FrogKeyboardService :
     }
 
     override fun onResizeDone(scale: Float) {
+        if (floating.enabled) saveFloating()
         val changed = KeyboardResize.clamp(scale) != toolbarPrefs.heightScale
         toolbarPrefs.heightScale = scale
         if (changed) rebuildInputView() else onBackFromPanel()
+    }
+
+    override fun onResizeWidth(fraction: Float, settled: Boolean) {
+        val frame = keyboardFrame ?: return
+        if (!floating.enabled) return
+        floating.resize(fraction, frame.width)
+        frame.requestLayout()
+        if (settled) saveFloating()
     }
 
     // Language switcher (long-press space) ----------------------------------------------------------
@@ -1753,16 +1867,11 @@ class FrogKeyboardService :
         if (strip?.activePanel == Strip.ActivePanel.APPEARANCE) onBackFromPanel() else openQuickPanel(QuickPanel.Mode.APPEARANCE)
     }
 
+    /** Shows [target] in one frame: Gboard swaps panels without any fade, whatever [animate] asks. */
+    @Suppress("UNUSED_PARAMETER")
     private fun showPanelAnimated(target: View, animate: Boolean) {
-        if (animate) {
-            target.alpha = 0f
-            target.visibility = View.VISIBLE
-            target.animate().alpha(1f).setDuration(110L).start()
-        } else {
-            target.animate().cancel()
-            target.alpha = 1f
-            target.visibility = View.VISIBLE
-        }
+        target.alpha = 1f
+        target.visibility = View.VISIBLE
     }
 
     private fun openClipPanel(animate: Boolean = true) {
@@ -2033,27 +2142,21 @@ class FrogKeyboardService :
     }
 
     private fun hideSubPanels() {
-        clipPanel?.apply { animate().cancel(); visibility = View.GONE }
-        quickPanel?.apply { animate().cancel(); visibility = View.GONE }
-        emoji?.apply { animate().cancel(); visibility = View.GONE }
-        featuresMenu?.apply { animate().cancel(); visibility = View.GONE }
-        textEditPanel?.apply { animate().cancel(); visibility = View.GONE }
-        resizePanel?.apply { animate().cancel(); visibility = View.GONE }
+        clipPanel?.visibility = View.GONE
+        quickPanel?.visibility = View.GONE
+        emoji?.visibility = View.GONE
+        featuresMenu?.visibility = View.GONE
+        textEditPanel?.visibility = View.GONE
+        resizePanel?.visibility = View.GONE
     }
 
+    /** Back to the keys in one frame, as Gboard does ([animate] is kept for callers, no fade runs). */
+    @Suppress("UNUSED_PARAMETER")
     private fun closePanel(animate: Boolean = true) {
         hideSubPanels()
-        val k = keys
-        if (k != null) {
-            if (animate && k.visibility != View.VISIBLE) {
-                k.alpha = 0f
-                k.visibility = View.VISIBLE
-                k.animate().alpha(1f).setDuration(100L).start()
-            } else {
-                k.animate().cancel()
-                k.alpha = 1f
-                k.visibility = View.VISIBLE
-            }
+        keys?.apply {
+            alpha = 1f
+            visibility = View.VISIBLE
         }
         strip?.activePanel = Strip.ActivePanel.NONE
         strip?.toolbarForced = false
