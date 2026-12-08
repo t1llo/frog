@@ -1,5 +1,6 @@
 package xyz.beffa.frog.companion.keyboard
 
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -112,6 +113,87 @@ object EmojiPanelLayout {
         return centers.size - 1
     }
 
+    // Grid ---------------------------------------------------------------------------------------------
+
+    /** Header 44 dp, then the grid, then the bar: 134 px at 1080, so the grid ends at y 2133 like Gboard's. */
+    const val BAR_HEIGHT_DP = 134f / 3f
+    /** A section's label band: 77 px, so labels and rows land where Gboard's do (rows 45 dp below it). */
+    const val SECTION_HEIGHT_DP = 77f / 3f
+    const val ROW_HEIGHT_DP = 45f
+    /** Section label: cap tops 25 px below the section top, glyphs from x 38 (1.5 px of tracking per letter). */
+    const val LABEL_X_DP = 12.3f
+    const val LABEL_BASELINE_DP = 17.17f
+    const val LABEL_TRACKING_EM = 0.102f
+    /** Emoji sit 1 px lower than their row's centre by font metrics, as Gboard's do (21 px under a 135 px row's top). */
+    const val EMOJI_DROP_DP = 1f / 3f
+
+    // Skin tone and gender popup ---------------------------------------------------------------------------
+
+    /**
+     * Gboard's popup over a long-pressed emoji: 14 dp of padding round cells the size of a grid cell (116 x
+     * 135 px), 2 dp from the screen edges, its bottom on the cell's top. At 1080 px a cell in the top row
+     * gives (6, 863)-(786, 1352): 489 px tall, rising 280 px above the panel into the 288 px headroom band.
+     */
+    const val POPUP_PAD_DP = 14f
+    const val POPUP_MARGIN_DP = 2f
+    const val POPUP_RADIUS_DP = 36f
+    /** The pressed cell (in the grid and the popup): a rounded rect the size of the cell. */
+    const val PRESSED_RADIUS_DP = 11.5f
+    /** The pressed cell's tone: Gboard's state layer, a quarter of the ink over the surface. */
+    const val PRESSED_INK = 0.25f
+
+    /** Popup cells are a whole number of pixels wide: 116 px at 1080 for the grid's 116.7 px cells. */
+    fun popupCellWidth(gridCellW: Float): Float = floor(gridCellW)
+
+    /** Where the popup goes and how big its cells are; [scale] < 1 when it had to shrink to fit. */
+    class PopupBox(
+        val left: Float,
+        val top: Float,
+        val right: Float,
+        val bottom: Float,
+        val cellW: Float,
+        val cellH: Float,
+        val pad: Float,
+        val scale: Float,
+    ) {
+        /** Centre of cell ([row], [col]) for a row of [rowSize] cells in a popup [cols] wide (short rows are centred). */
+        fun cellCenterX(col: Int, rowSize: Int, cols: Int) = left + pad + (cols - rowSize) * cellW / 2f + (col + 0.5f) * cellW
+        fun cellCenterY(row: Int) = top + pad + (row + 0.5f) * cellH
+    }
+
+    /**
+     * The popup for a cell centred at [anchorCx] whose top is [anchorTop]: [rows] x [cols] cells of
+     * [cellW] x [cellH] with [pad] round them, above the cell and centred on it, kept [margin] inside
+     * [width] and within [minTop]..[maxBottom] (the window). Nothing is preselected, so it covers the
+     * cell only when there is no room above it; one too big for the window shrinks.
+     */
+    fun variantPopup(
+        anchorCx: Float,
+        anchorTop: Float,
+        rows: Int,
+        cols: Int,
+        cellW: Float,
+        cellH: Float,
+        pad: Float,
+        margin: Float,
+        width: Float,
+        minTop: Float,
+        maxBottom: Float,
+    ): PopupBox {
+        val r = rows.coerceAtLeast(1)
+        val c = cols.coerceAtLeast(1)
+        val fitW = (width - 2f * margin - 2f * pad) / (c * cellW)
+        val fitH = (maxBottom - minTop - 2f * pad) / (r * cellH)
+        val scale = minOf(1f, fitW, fitH).coerceAtLeast(0.1f)
+        val cw = cellW * scale
+        val ch = cellH * scale
+        val w = c * cw + 2f * pad
+        val h = r * ch + 2f * pad
+        val left = (anchorCx - w / 2f).coerceIn(margin, max(margin, width - margin - w))
+        val top = (anchorTop - h).coerceIn(minTop, max(minTop, maxBottom - h))
+        return PopupBox(left, top, left + w, top + h, cw, ch, pad, scale)
+    }
+
     // Opening tab --------------------------------------------------------------------------------------
 
     const val TAB_RECENT = 0
@@ -130,5 +212,108 @@ object EmojiPanelLayout {
         for (i in 0 until n) if (sectionTabs[i] == TAB_RECENT && sectionSizes[i] > 0) return Opening(TAB_RECENT, i)
         for (i in 0 until n) if (sectionTabs[i] != TAB_RECENT && sectionSizes[i] > 0) return Opening(sectionTabs[i], i)
         return Opening(TAB_SMILEYS, -1)
+    }
+}
+
+/**
+ * Gboard's emoji search, measured on its captures (1080 px wide, density 3, the window from y 912):
+ * above the letters and the suggestion strip, a header (← in a 34 dp circle and "Search emoji") and a
+ * card 8 dp in from the sides holding two rows of results that scroll sideways, a divider and the
+ * search field. Everything is in dp from the top of the search area, which ends at the keyboard's top.
+ */
+object EmojiSearchLayout {
+    /** Header 54 dp + card 143 dp + 4 dp to the keyboard (y 912 to 1515 at 1080 px). */
+    const val HEIGHT_DP = 201f
+    const val HEADER_DP = 54f
+    const val BACK_CX_DP = 25f
+    const val BACK_RADIUS_DP = 17f
+    /** "Search emoji": its S from x 158, its baseline 101.5 px below the top. */
+    const val TITLE_X_DP = 52f
+    const val TITLE_BASELINE_DP = 101.5f / 3f
+
+    const val CARD_MARGIN_DP = 8f
+    const val CARD_TOP_DP = HEADER_DP
+    const val CARD_RADIUS_DP = 16f
+    const val RESULT_ROWS = 2
+    const val RESULT_ROW_DP = 53f
+    /**
+     * Result columns: 137 px apart from the card's left edge (7.5 of them show, hinting at the scroll).
+     * Measured on both captures: ink centres at x 92.5, 229, 366.5, 503, 640.5, 776 and 914.5, so
+     * (914.5 - 92.5) / 6 = 137.0, not 137.5.
+     */
+    const val RESULT_PITCH_DP = 137f / 3f
+    const val RESULTS_DP = RESULT_ROWS * RESULT_ROW_DP
+    const val DIVIDER_DP = 1f
+    const val FIELD_DP = 36f
+    const val CARD_HEIGHT_DP = RESULTS_DP + DIVIDER_DP + FIELD_DP
+
+    /** Field row, from the card's left edge: the magnifier's centre, the query's text origin; the clear button from the right. */
+    const val MAGNIFIER_CX_DP = 62f / 3f
+    const val QUERY_X_DP = 40f
+    /** The query's baseline below the field's centre. */
+    const val QUERY_BASELINE_DP = 17f / 3f
+    const val CARET_WIDTH_DP = 2f
+    const val CARET_HEIGHT_DP = 70f / 3f
+    const val CLEAR_CX_FROM_RIGHT_DP = 19f
+    const val CLEAR_RADIUS_DP = 23f / 3f
+
+    /** Room between the card and the keyboard's top. */
+    const val BOTTOM_GAP_DP = HEIGHT_DP - HEADER_DP - CARD_HEIGHT_DP
+    /** Without the header, the card's top below the search area's top. */
+    const val COMPACT_TOP_DP = 4f
+
+    /**
+     * How much of the search fits above the keyboard: all of it, the card alone (the back arrow then
+     * takes the magnifier's place in the field), or the card with one row of results. A landscape
+     * phone or a floating keyboard high on the screen has less room than the 201 dp of [FULL].
+     */
+    enum class Fit(val header: Boolean, val rows: Int) {
+        FULL(true, RESULT_ROWS),
+        CARD(false, RESULT_ROWS),
+        ROW(false, 1),
+    }
+
+    fun heightDp(fit: Fit): Float =
+        if (fit.header) HEIGHT_DP else COMPACT_TOP_DP + cardHeightDp(fit.rows) + BOTTOM_GAP_DP
+
+    /** The fullest search that fits in [roomPx] above the keyboard; [Fit.ROW] when nothing does. */
+    fun fit(roomPx: Int, density: Float): Fit =
+        Fit.entries.firstOrNull { Math.round(heightDp(it) * density) <= roomPx } ?: Fit.ROW
+
+    fun resultsDp(rows: Int) = rows * RESULT_ROW_DP
+    fun cardHeightDp(rows: Int) = resultsDp(rows) + DIVIDER_DP + FIELD_DP
+
+    fun cardLeft(density: Float) = CARD_MARGIN_DP * density
+    fun cardRight(width: Float, density: Float) = width - CARD_MARGIN_DP * density
+    fun cardTop(density: Float, fit: Fit = Fit.FULL) = (if (fit.header) CARD_TOP_DP else COMPACT_TOP_DP) * density
+    fun cardBottom(density: Float, fit: Fit = Fit.FULL) = cardTop(density, fit) + cardHeightDp(fit.rows) * density
+    fun dividerTop(density: Float, fit: Fit = Fit.FULL) = cardTop(density, fit) + resultsDp(fit.rows) * density
+    fun fieldCenterY(density: Float, fit: Fit = Fit.FULL) =
+        cardTop(density, fit) + (resultsDp(fit.rows) + DIVIDER_DP + FIELD_DP / 2f) * density
+
+    /** Results fill columns top to bottom, like a sideways grid of [rows]: result [index] is in this column... */
+    fun resultColumn(index: Int, rows: Int = RESULT_ROWS) = index / rows
+
+    /** ...and this row. */
+    fun resultRow(index: Int, rows: Int = RESULT_ROWS) = index % rows
+
+    fun columns(count: Int, rows: Int = RESULT_ROWS) = (count + rows - 1) / rows
+
+    /** Centre of result [index] in the results strip (x from the card's left edge, y from the card's top). */
+    fun resultCenterX(index: Int, density: Float, rows: Int = RESULT_ROWS) =
+        (resultColumn(index, rows) + 0.5f) * RESULT_PITCH_DP * density
+    fun resultCenterY(index: Int, density: Float, rows: Int = RESULT_ROWS) =
+        (resultRow(index, rows) + 0.5f) * RESULT_ROW_DP * density
+
+    /** Width of the scrolling strip for [count] results. */
+    fun contentWidth(count: Int, density: Float, rows: Int = RESULT_ROWS) = columns(count, rows) * RESULT_PITCH_DP * density
+
+    /** The result under ([x], [y]) in the strip's coordinates, or -1. */
+    fun resultAt(x: Float, y: Float, count: Int, density: Float, rows: Int = RESULT_ROWS): Int {
+        if (x < 0f || y < 0f || y >= resultsDp(rows) * density) return -1
+        val col = (x / (RESULT_PITCH_DP * density)).toInt()
+        val row = (y / (RESULT_ROW_DP * density)).toInt().coerceAtMost(rows - 1)
+        val i = col * rows + row
+        return if (i < count) i else -1
     }
 }

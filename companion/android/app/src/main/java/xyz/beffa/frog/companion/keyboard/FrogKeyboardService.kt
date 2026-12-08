@@ -100,13 +100,17 @@ class FrogKeyboardService :
     private var languagePopup: LanguagePopup? = null
     private val textEditState = TextEditState()
 
-    private var emojiSearchActive = false
+    /** Emoji search's state: whether it runs, the field's Enter look it replaces, which keys show. */
+    private val emojiSearch = EmojiSearchSession()
+    private val emojiSearchActive: Boolean get() = emojiSearch.active
     private val emojiQuery = StringBuilder()
     /** Snapshot taken when emoji search starts, so each keystroke only runs the search itself. */
     private var emojiSearchUsage: EmojiUsage = EmojiUsage()
     private var emojiSearchCounts: Map<String, Int> = emptyMap()
     private var emojiSearchChoices: EmojiVariantChoices = EmojiVariantChoices()
     private var emojiSearchTone = SkinTone.NONE
+    /** Where the emoji panel's skin-tone popup takes touches, for [onComputeInsets]. */
+    private val emojiPopupBounds = android.graphics.Rect()
 
     // Editor state ---------------------------------------------------------------------------------
     private var field = FieldKind.TEXT
@@ -264,6 +268,9 @@ class FrogKeyboardService :
     }
 
     override fun onCreateInputView(): View {
+        // A new input view starts on the keys: a search in progress ends (and restores the old keys'
+        // Enter, which rebuildInputView carries over; a system rebuild restarts the input anyway).
+        exitEmojiSearch(restoreEmojiPanel = false)
         theme = buildTheme()
         appliedAppearanceKey = appearanceKey()
         floating = floatingPrefs.load(landscape())
@@ -319,7 +326,6 @@ class FrogKeyboardService :
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(stripBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            addView(searchBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         // One-handed mode narrows the whole column (bar, keys, panels) and adds Gboard's control rail.
@@ -339,6 +345,7 @@ class FrogKeyboardService :
         return KeyboardFrame(this, theme, shown, overlay, floating.takeIf { it.enabled }).apply {
             keyboardFrame = this
             floatingListener = floatingCallbacks
+            searchView = searchBar
             above = menu
             menu.aboveHost = this
             fun applyBottomInset(insets: android.view.WindowInsets) {
@@ -404,6 +411,8 @@ class FrogKeyboardService :
     }
 
     private fun rebuildInputView(reopenPanel: Strip.ActivePanel = Strip.ActivePanel.NONE) {
+        // End an emoji search first, so the field's Enter look (not the search key's) carries over.
+        exitEmojiSearch(restoreEmojiPanel = false)
         val prevLayoutName = keys?.layout?.name ?: "letters"
         val prevEnter = keys?.enterLook ?: EnterLook.NEWLINE
         val prevShift = keys?.shift ?: ShiftState.OFF
@@ -429,29 +438,49 @@ class FrogKeyboardService :
 
     override fun onEvaluateFullscreenMode() = false
 
-    /** The floating keyboard needs a window as tall as the screen; the docked one wraps the keyboard. */
+    /**
+     * The floating keyboard needs a window as tall as the screen, and so does emoji search (its scrim
+     * dims the app); the docked one wraps the keyboard.
+     */
     override fun onConfigureWindow(win: android.view.Window, isFullscreen: Boolean, isCandidatesOnly: Boolean) {
         super.onConfigureWindow(win, isFullscreen, isCandidatesOnly)
-        if (floating.enabled && !isFullscreen) win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        if ((floating.enabled || emojiSearchActive) && !isFullscreen) {
+            win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+    }
+
+    /** Emoji search starts or ends: the window spans the screen while it shows (see [onConfigureWindow]). */
+    private fun applyEmojiSearchWindow() {
+        val w = window?.window ?: return
+        val tall = (floating.enabled || emojiSearchActive) && !isFullscreenMode
+        val height = if (tall) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT
+        if (w.attributes.height != height) w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, height)
     }
 
     /**
      * The input view is taller than the keyboard (see [KeyboardFrame]): report the keyboard's own top
      * edge, so apps resize to it and taps in the transparent band above it reach the app. Floating,
      * the app keeps its whole window and only the card (and a popup outside it) takes touches.
+     * The emoji panel's skin-tone popup takes touches where it rises over the app, and emoji search
+     * takes the whole window (a tap on its scrim ends it), while apps keep laying out to the keyboard.
      */
     override fun onComputeInsets(outInsets: InputMethodService.Insets) {
         super.onComputeInsets(outInsets)
         if (isFullscreenMode) return
         val frame = keyboardFrame ?: return
+        // While the search or the skin-tone popup shows, the whole window takes touches: a tap on the
+        // scrim ends the search, and one anywhere off the popup (also over the app) only closes it.
+        val modal = frame.searching || frame.popupBoundsInWindow(emojiPopupBounds)
         if (frame.isFloating) {
             computeFloatingInsets(frame, outInsets)
+            if (modal) outInsets.touchableInsets = InputMethodService.Insets.TOUCHABLE_INSETS_FRAME
             return
         }
         val top = frame.keyboardTopInWindow()
         if (top < 0) return
         outInsets.contentTopInsets = top
         outInsets.visibleTopInsets = top
+        if (modal) outInsets.touchableInsets = InputMethodService.Insets.TOUCHABLE_INSETS_FRAME
     }
 
     private fun computeFloatingInsets(frame: KeyboardFrame, outInsets: InputMethodService.Insets) {
@@ -570,15 +599,15 @@ class FrogKeyboardService :
         keys?.apply {
             this.locale = primaryLanguage.locale
             this.vibrateEnabled = prefs.vibrate
-            lettersLayout = Layouts.letters(field, prefs.numberRow, keyLayout, suggestionLanguages, showLanguageKey)
+            lettersLayout = lettersPage()
             layout = when (field) {
                 FieldKind.NUMBER -> Layouts.numbers(phone = false)
                 FieldKind.PHONE -> Layouts.numbers(phone = true)
                 else -> when (layoutName) {
-                    "symbols" -> Layouts.symbols(field, showLanguageKey)
-                    "more" -> Layouts.moreSymbols(field, showLanguageKey)
+                    "symbols" -> emojiSearch.symbols(field, showLanguageKey)
+                    "more" -> emojiSearch.moreSymbols(field, showLanguageKey)
                     "numbers" -> Layouts.numbers(phone = false, allowReturnToLetters = true)
-                    else -> Layouts.letters(field, prefs.numberRow, keyLayout, suggestionLanguages, showLanguageKey)
+                    else -> lettersPage()
                 }
             }
             this.enterLook = enterLook
@@ -1036,8 +1065,8 @@ class FrogKeyboardService :
 
     override fun onEnter() {
         if (emojiSearchActive) {
-            // Like Gboard's search key: leave the letters and go back to the emoji panel.
-            exitEmojiSearch(restoreEmojiPanel = true)
+            // Gboard's search key inserts the best match and stays in the search.
+            emojiSearchBar?.topResult?.let(::onPickSearchEmoji)
             return
         }
         val ic = currentInputConnection ?: return
@@ -1076,6 +1105,10 @@ class FrogKeyboardService :
         if (onSymbols) updateAutoShift()
     }
 
+    /** The letters page: the field's, or the search keyboard while searching emoji ([EmojiSearchSession]). */
+    private fun lettersPage(): KeyboardLayout =
+        emojiSearch.letters(field, prefs.numberRow, keyLayout, suggestionLanguages, showLanguageKey)
+
     /** Space and Enter return from a symbols page only once a symbol was typed there (LatinIME's switch states). */
     private val symbolReturn = SymbolReturn(
         chordHeld = { keys?.isSymbolKeyHeld == true },
@@ -1087,7 +1120,7 @@ class FrogKeyboardService :
         symbolReturn.onLeaveSymbols()
         val k = keys ?: return
         if (k.layout.name == "symbols" || k.layout.name == "more") {
-            k.layout = Layouts.letters(field, prefs.numberRow, keyLayout, suggestionLanguages, showLanguageKey)
+            k.layout = lettersPage()
         }
     }
 
@@ -1102,10 +1135,10 @@ class FrogKeyboardService :
             return
         }
         when (type) {
-            KeyType.TO_SYMBOLS -> k.setLayoutPreservingTouches(Layouts.symbols(field, showLanguageKey))
-            KeyType.TO_MORE_SYMBOLS -> k.layout = Layouts.moreSymbols(field, showLanguageKey)
+            KeyType.TO_SYMBOLS -> k.setLayoutPreservingTouches(emojiSearch.symbols(field, showLanguageKey))
+            KeyType.TO_MORE_SYMBOLS -> k.layout = emojiSearch.moreSymbols(field, showLanguageKey)
             KeyType.TO_NUMBERS -> k.layout = Layouts.numbers(phone = false, allowReturnToLetters = true)
-            else -> k.layout = Layouts.letters(field, prefs.numberRow, keyLayout, suggestionLanguages, showLanguageKey)
+            else -> k.layout = lettersPage()
         }
         if (type == KeyType.TO_SYMBOLS || type == KeyType.TO_MORE_SYMBOLS) symbolReturn.onEnterSymbols() else symbolReturn.onLeaveSymbols()
         if (type == KeyType.TO_LETTERS) updateAutoShift()
@@ -1135,7 +1168,7 @@ class FrogKeyboardService :
             locale = primaryLanguage.locale
             spaceLabel = SuggestionLanguage.spaceLabel(suggestionLanguages)
             if (layout.name == "letters") {
-                layout = Layouts.letters(field, prefs.numberRow, keyLayout, suggestionLanguages, showLanguageKey)
+                layout = lettersPage()
             }
         }
         refreshStrip()
@@ -1389,6 +1422,10 @@ class FrogKeyboardService :
     }
 
     override fun onPick(index: Int, word: String) {
+        if (emojiSearchActive) {
+            pickEmojiSearchWord(word)
+            return
+        }
         val ic = currentInputConnection ?: return
         clipChip.endDeleteRun()
         if (pickGlideAlternative(word)) return
@@ -1415,6 +1452,10 @@ class FrogKeyboardService :
 
     /** An emoji from the strip follows the word being typed (corrected as on Space): "pizza 🍕". */
     override fun onPickEmojiSuggestion(emoji: String) {
+        if (emojiSearchActive) {
+            onPickSearchEmoji(emoji)
+            return
+        }
         val ic = currentInputConnection ?: return
         clipChip.endDeleteRun()
         // After a glide the emoji takes the pending space too: "world 🌎".
@@ -1469,6 +1510,10 @@ class FrogKeyboardService :
         if (!s.live) return
         val undoShown = refreshToolbar(s)
         updatePadStrip()
+        if (emojiSearchActive) {
+            showEmojiSearchSuggestions()
+            return
+        }
 
         val typed = composing.toString()
         if (typed.isEmpty()) composingContext = null
@@ -1874,7 +1919,8 @@ class FrogKeyboardService :
 
     // Password-manager chips never cover an open panel; they come back when it closes.
     private fun syncAutofillVisibility() {
-        val show = autofillCount > 0 && strip?.activePanel == Strip.ActivePanel.NONE
+        // Nor emoji search: a chip there would fill the host field, not the query.
+        val show = autofillCount > 0 && strip?.activePanel == Strip.ActivePanel.NONE && !emojiSearchActive
         autofill?.visibility = if (show) View.VISIBLE else View.GONE
         strip?.autofillShowing = show
     }
@@ -2026,7 +2072,7 @@ class FrogKeyboardService :
         updateGlide()
         keys?.apply {
             if (this.layout.name == "letters") {
-                this.layout = Layouts.letters(field, prefs.numberRow, keyLayout, suggestionLanguages, showLanguageKey)
+                this.layout = lettersPage()
             }
         }
         quickPanel?.showLanguage(keyLayout, suggestionLanguages)
@@ -2046,7 +2092,7 @@ class FrogKeyboardService :
             locale = primaryLanguage.locale
             spaceLabel = SuggestionLanguage.spaceLabel(suggestionLanguages)
             if (layout.name == "letters") {
-                layout = Layouts.letters(field, prefs.numberRow, keyLayout, suggestionLanguages, showLanguageKey)
+                layout = lettersPage()
             }
         }
         quickPanel?.showLanguage(keyLayout, suggestionLanguages)
@@ -2146,6 +2192,8 @@ class FrogKeyboardService :
     }
 
     private fun hideSubPanels() {
+        // Opening a panel from the strip (menu, clipboard, Mac) ends an emoji search.
+        if (emojiSearchActive) exitEmojiSearch(restoreEmojiPanel = false)
         clipPanel?.visibility = View.GONE
         quickPanel?.visibility = View.GONE
         emoji?.visibility = View.GONE
@@ -2209,22 +2257,33 @@ class FrogKeyboardService :
 
     override fun onEmojiClose() = onBackFromPanel()
 
+    /**
+     * Gboard's emoji search: the header and results card over the keyboard's top edge, the app dimmed
+     * above, and under it the strip (completing the query's words) and the letters, without the emoji
+     * key and with Enter as the search key.
+     */
     override fun onEmojiSearchStart() {
-        emojiSearchActive = true
+        closePanel(animate = false)
         emojiQuery.clear()
         emojiSearchUsage = prefs.loadEmojiUsage()
         emojiSearchCounts = emojiSearchUsage.countsByBase()
         emojiSearchChoices = prefs.loadEmojiChoices()
         emojiSearchTone = prefs.emojiSkinTone
-        closePanel(animate = false)
+        // The search field is a plain text field of its own: its strip offers words even where the
+        // host field turns suggestions off, so the dictionaries load if that field skipped them.
+        if (suggestionsOff) suggestionEngine.prepare(suggestionLanguages.map { it.id }, keyLayout)
+        val searchKey = EmojiSearchBar.searchKeyColors(this, theme)
         keys?.apply {
-            if (layout.name != "letters") {
-                layout = Layouts.letters(field, prefs.numberRow, keyLayout, suggestionLanguages, showLanguageKey)
-            }
+            enterLook = emojiSearch.start(enterLook)
+            actionEnter = searchKey
+            layout = lettersPage()
             shift = ShiftState.OFF
         }
-        stripBoxRef?.visibility = View.GONE
+        symbolReturn.onLeaveSymbols()
+        stripBoxRef?.visibility = View.VISIBLE
         emojiSearchBar?.visibility = View.VISIBLE
+        syncAutofillVisibility()
+        applyEmojiSearchWindow()
         refreshEmojiSearch()
     }
 
@@ -2242,14 +2301,56 @@ class FrogKeyboardService :
 
     private fun exitEmojiSearch(restoreEmojiPanel: Boolean) {
         if (!emojiSearchActive && emojiSearchBar?.visibility != View.VISIBLE) return
-        emojiSearchActive = false
+        val restoreEnter = emojiSearch.end()
         emojiQuery.clear()
         emojiSearchBar?.visibility = View.GONE
         stripBoxRef?.visibility = View.VISIBLE
+        if (restoreEnter != null) {
+            keys?.apply {
+                // The field's own keys again: its letters (emoji key, globe) or symbol page, and Enter.
+                when (layout.name) {
+                    "letters" -> layout = lettersPage()
+                    "symbols" -> layout = Layouts.symbols(field, showLanguageKey)
+                    "more" -> layout = Layouts.moreSymbols(field, showLanguageKey)
+                }
+                enterLook = restoreEnter
+                actionEnter = null
+            }
+        }
+        syncAutofillVisibility()
+        applyEmojiSearchWindow()
         if (restoreEmojiPanel) openEmoji(animate = true) else refreshStrip()
     }
 
+    /** The strip while searching: completions of the query's last word, as Gboard's. */
+    private fun showEmojiSearchSuggestions() {
+        val word = TextRules.wordBefore(emojiQuery)
+        val query = if (word.isEmpty()) {
+            null
+        } else {
+            SuggestionEngine.Query(word, TypingContext.NONE, suggestionLanguages.map { it.id }, keyLayout, autoCorrect = false)
+        }
+        stripQuery = query
+        if (query == null) {
+            showSlots(TextRules.StripSlots.EMPTY)
+            return
+        }
+        val ready = suggestionEngine.latest(query)
+        if (ready != null) showAnswer(ready) else suggestionEngine.request(query) { if (it.query == stripQuery) showAnswer(it) }
+    }
+
+    /** A word picked from the strip while searching replaces the query's last word. */
+    private fun pickEmojiSearchWord(word: String) {
+        var start = emojiQuery.length
+        while (start > 0 && TextRules.isWordChar(emojiQuery[start - 1])) start--
+        emojiQuery.setLength(start)
+        emojiQuery.append(word).append(' ')
+        refreshEmojiSearch()
+    }
+
     private fun refreshEmojiSearch() {
+        // The strip follows the query too (coalesced to one rebuild per frame).
+        refreshStrip()
         val q = emojiQuery.toString()
         val catalog = EmojiData.catalogOrNull()
         val index = EmojiData.searchOrNull(suggestionLanguages)
