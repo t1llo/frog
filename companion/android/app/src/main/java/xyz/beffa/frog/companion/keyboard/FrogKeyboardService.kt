@@ -324,7 +324,7 @@ class FrogKeyboardService :
             addView(stripView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(
                 autofillRow,
-                FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (theme.stripRowCenter * 2f).toInt()).apply {
+                FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (OneHandedGeometry.barRowCenter(theme.stripRowCenter, theme.widthDpOverride != null) * 2f).toInt()).apply {
                     marginStart = theme.dp(46f).toInt()
                     marginEnd = theme.dp(46f).toInt()
                 },

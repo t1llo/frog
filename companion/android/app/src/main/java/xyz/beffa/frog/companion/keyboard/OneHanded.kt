@@ -25,7 +25,7 @@ enum class OneHandedSide(val id: String) {
  * included, shrinks and hugs one side, with a column of three round controls (expand, switch side,
  * resize) on the other. Pure so it is tested on the JVM.
  *
- * Measured with the keyboard on the right: keys 81-82 px wide at a 93.5 px pitch spanning x 138-1061,
+ * Measured with the keyboard on the right: keys 81.5 px wide at a 93.6 px pitch spanning x 138-1061,
  * rows 105 px tall at a 131 px pitch from y 1751, the bar 143 px tall from y 1608 (the full keyboard:
  * 121 px rows at 151.3 px from y 1671, a 156 px bar from y 1515). The controls are 90 px circles
  * centred 66 px from the screen edge.
@@ -62,6 +62,29 @@ object OneHandedGeometry {
 
     /** [screenWidthDp] narrowed for the one-handed layout. */
     fun layoutWidthDp(screenWidthDp: Int): Float = screenWidthDp * LAYOUT_WIDTH_FRACTION
+
+    /**
+     * The key area's side padding one-handed, for a layout narrowed to [narrowedWidthDp]: Gboard keeps
+     * the full keyboard's (6 px at 1080 px), which with [halfGap] puts its keys at a 93.6 px pitch,
+     * 81.5 px wide, centred on the keyboard (x 138-1062 on the right). Worked out from the full
+     * window width, so it is the full keyboard's [KeyboardMetrics.sidePad] even where the width clamp
+     * (320-440 dp) applies to only one of the two widths.
+     */
+    fun sidePad(density: Float, narrowedWidthDp: Float): Float =
+        KeyboardGeometry.SIDE_PAD_DP * density *
+            (narrowedWidthDp / LAYOUT_WIDTH_FRACTION).coerceIn(KeyboardGeometry.MIN_WIDTH_DP, KeyboardGeometry.MAX_WIDTH_DP) /
+            KeyboardGeometry.REF_WIDTH_DP
+
+    /**
+     * Centre of the bar's content row below its top, from the narrowed layout's
+     * [KeyboardTheme.stripRowCenter]: one-handed, Gboard's row drops like its round buttons
+     * ([STRIP_CONTROL_SCALE], 61.5 of 143 px) rather than like the layout width (60 px).
+     */
+    fun barRowCenter(stripRowCenter: Float, oneHanded: Boolean): Float =
+        if (oneHanded) stripRowCenter * STRIP_CONTROL_SCALE / LAYOUT_WIDTH_FRACTION else stripRowCenter
+
+    /** Half the gap between keys one-handed, from the narrowed layout's [narrowedPx]: it shrinks like the rows (6.05 px). */
+    fun halfGap(narrowedPx: Float): Float = narrowedPx * ROW_SCALE
 
     data class Spans(val keysLeft: Int, val keysWidth: Int, val railLeft: Int, val railWidth: Int) {
         val keysRight: Int get() = keysLeft + keysWidth

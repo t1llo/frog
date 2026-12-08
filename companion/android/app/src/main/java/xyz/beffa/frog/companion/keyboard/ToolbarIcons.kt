@@ -83,19 +83,27 @@ object ToolbarIcons {
         }
         when (kind) {
             Kind.GRID -> {
-                val a = 2f
-                val b = 10.93f
-                val c = 13.07f
-                val d = 22f
-                rr(a, a, b, b, 2.2f, fill); rr(c, a, d, b, 2.2f, fill)
-                rr(a, c, b, d, 2.2f, fill); rr(c, c, d, d, 2.2f, fill)
+                // Four outlined rounded squares 17.1 units across: on Gboard's 34 dp disc a 48 px
+                // glyph at 3x, each square 21 px with a 5 px outline and 6 px between them.
+                val half = GRID_STROKE / 2f
+                val a = 3.43f + half
+                val b = 10.93f - half
+                val c = 13.07f + half
+                val d = 20.57f - half
+                rr(a, a, b, b, GRID_RADIUS); rr(c, a, d, b, GRID_RADIUS)
+                rr(a, c, b, d, GRID_RADIUS); rr(c, c, d, d, GRID_RADIUS)
+                units = GRID_STROKE
             }
             Kind.CLIPBOARD -> {
-                rr(4f, 4.4f, 20f, 21f, 1.6f)
-                clipTab(fill, r)
-                line(8.6f, 10.6f, 15.4f, 10.6f)
-                line(8.6f, 14f, 15.4f, 14f)
-                line(8.6f, 17.4f, 12.6f, 17.4f)
+                // Gboard's board is 48 x 56 px at 3x: a 1.75 unit outline, the clasp on top and three
+                // square-ended lines, the last one short.
+                rr(4.68f, 5.02f, 19.32f, 20.88f, 1.3f)
+                units = 1.75f
+                rr(8.25f, 4.6f, 15.85f, 8.05f, 0.5f, fill)
+                fill.addCircle(12f, 4.4f, 2.35f, Path.Direction.CW)
+                rr(8.25f, 10.38f, 15.85f, 11.98f, 0f, fill)
+                rr(8.25f, 13.45f, 15.85f, 15.05f, 0f, fill)
+                rr(8.25f, 16.62f, 13.75f, 18.22f, 0f, fill)
             }
             Kind.CLIP_PLAIN -> {
                 rr(4f, 4.4f, 20f, 21f, 1.6f)
@@ -109,32 +117,34 @@ object ToolbarIcons {
                 units = 1.8f
             }
             Kind.GEAR -> {
-                // Six rounded teeth around a disc with a round hole, like the Material cog.
-                val body = Path().apply { addCircle(12f, 12f, 7.4f, Path.Direction.CW) }
+                // Six short rounded teeth around a disc with a round hole, 48 x 50 px at 3x like
+                // Gboard's cog.
+                val body = Path().apply { addCircle(12f, 12f, 6.95f, Path.Direction.CW) }
                 val tooth = Path()
                 val m = Matrix()
                 for (i in 0 until 6) {
                     tooth.reset()
-                    r.set(9.5f, 1.6f, 14.5f, 7f)
-                    tooth.addRoundRect(r, 1.5f, 1.5f, Path.Direction.CW)
+                    r.set(9.5f, 3.07f, 14.5f, 7.5f)
+                    tooth.addRoundRect(r, 1f, 1f, Path.Direction.CW)
                     m.setRotate(i * 60f, 12f, 12f)
                     tooth.transform(m)
                     body.op(tooth, Path.Op.UNION)
                 }
-                val hole = Path().apply { addCircle(12f, 12f, 3.3f, Path.Direction.CW) }
+                val hole = Path().apply { addCircle(12f, 12f, 3.5f, Path.Direction.CW) }
                 body.op(hole, Path.Op.DIFFERENCE)
                 fill.set(body)
                 return Glyph(fill, null, units)
             }
             Kind.PALETTE -> {
-                val body = Path().apply { addCircle(12f, 12f, 10f, Path.Direction.CW) }
-                val notch = Path().apply { addCircle(19.4f, 18.6f, 4.6f, Path.Direction.CW) }
+                // A disc 50 px across at 3x (Gboard's palette size) with a bite and four wells.
+                val body = Path().apply { addCircle(12f, 12f, 8.93f, Path.Direction.CW) }
+                val notch = Path().apply { addCircle(18.6f, 17.9f, 4.1f, Path.Direction.CW) }
                 body.op(notch, Path.Op.DIFFERENCE)
                 val wells = Path().apply {
-                    addCircle(6.9f, 11.9f, 1.65f, Path.Direction.CW)
-                    addCircle(9.3f, 7.3f, 1.65f, Path.Direction.CW)
-                    addCircle(14.7f, 7.3f, 1.65f, Path.Direction.CW)
-                    addCircle(17.3f, 11.6f, 1.65f, Path.Direction.CW)
+                    addCircle(7.62f, 11.91f, 1.5f, Path.Direction.CW)
+                    addCircle(9.77f, 7.8f, 1.5f, Path.Direction.CW)
+                    addCircle(14.59f, 7.8f, 1.5f, Path.Direction.CW)
+                    addCircle(16.91f, 11.64f, 1.5f, Path.Direction.CW)
                 }
                 body.op(wells, Path.Op.DIFFERENCE)
                 fill.set(body)
@@ -163,11 +173,13 @@ object ToolbarIcons {
                 fill.moveTo(21.8f, 12f); fill.lineTo(17.8f, 8.4f); fill.lineTo(17.8f, 15.6f); fill.close()
             }
             Kind.RESIZE -> {
-                corners(stroke)
-                fill.addCircle(12f, 4f, 1.1f, Path.Direction.CW)
-                fill.addCircle(12f, 20f, 1.1f, Path.Direction.CW)
-                fill.addCircle(4f, 12f, 1.1f, Path.Direction.CW)
-                fill.addCircle(20f, 12f, 1.1f, Path.Direction.CW)
+                // A wide rounded frame with L marks in two opposite corners: the keyboard's edges
+                // moving. 60 x 50 px on the menu's 20 dp tile at 3x, like Gboard's Resize tile.
+                rr(1f, 3f, 23f, 21f, 1.4f)
+                fill.addRect(4.6f, 6.6f, 10f, 8.6f, Path.Direction.CW)
+                fill.addRect(4.6f, 8.6f, 6.6f, 12f, Path.Direction.CW)
+                fill.addRect(14f, 15.4f, 19.4f, 17.4f, Path.Direction.CW)
+                fill.addRect(17.4f, 12f, 19.4f, 15.4f, Path.Direction.CW)
             }
             Kind.SELECT_ALL -> {
                 corners(stroke)
@@ -344,6 +356,13 @@ object ToolbarIcons {
         }
         return Glyph(fill.takeUnless { it.isEmpty }, stroke.takeUnless { it.isEmpty }, units)
     }
+
+    /**
+     * Outline of the ⊞ grid's squares (4.8 px at 3x in the 22.4 dp box, which gives Gboard's ink for
+     * its 5 px outline once anti-aliased) and their corner radius.
+     */
+    private const val GRID_STROKE = 1.72f
+    private const val GRID_RADIUS = 0.95f
 
     /** Gboard's clipboard clasp: a filled tab with a ring on top. */
     private fun clipTab(fill: Path, r: RectF) {

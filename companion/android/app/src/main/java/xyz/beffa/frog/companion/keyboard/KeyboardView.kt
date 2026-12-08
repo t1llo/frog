@@ -193,7 +193,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         // Letters set directly (not via the service's config) still become the reference for later pages.
         if (layout.name == "letters") lettersLayout = layout
         if (width == 0) return
-        val grid = KeyboardGeometry.layout(layout, width, theme.metrics, referenceWeightsFor(layout))
+        val grid = KeyboardGeometry.layout(layout, width, theme.metrics, referenceWeightsFor(layout), oneHanded = theme.widthDpOverride != null)
         slots = grid.rows.mapIndexed { r, row ->
             row.mapIndexed { i, box ->
                 val f = box.face

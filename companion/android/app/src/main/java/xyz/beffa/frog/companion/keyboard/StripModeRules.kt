@@ -195,6 +195,12 @@ class StripGeometry(
     val rightAnchorX: Float get() = width - dp(23.17f) * controlScale
     val sideHit: Float get() = dp(46f * widthScale)
 
+    // Features (⊞) button ----------------------------------------------------------------------------
+
+    /** Gboard's accent disc behind the ⊞ glyph: 102 px (x 18-119) at 3x, 96 px one-handed. */
+    val menuDiscRadius: Float get() = dp(MENU_DISC_DP) * controlScale
+    val menuDiscCenterX: Float get() = leftAnchorX
+
     // Chip ------------------------------------------------------------------------------------------
 
     val chipHeight: Float get() = dp(CHIP_HEIGHT_DP)
@@ -272,6 +278,10 @@ class StripGeometry(
     }
 
     companion object {
+        const val MENU_DISC_DP = 17f
+        /** How far a pressed ⊞ disc is blended toward the ink. */
+        const val MENU_DISC_PRESSED_TINT = 0.12f
+
         const val CHIP_HEIGHT_DP = 32f
         /** Gboard's widest chip: 389 px (x 345..733) at 3 px per dp. */
         const val CHIP_MAX_DP = 389f / 3f

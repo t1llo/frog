@@ -163,7 +163,7 @@ An emulator has no paired Mac and no password manager, so the debug build can pr
 | C127 | Light-mode top shadow on the strip | different | P3 | Remove the gradient, or make it an option, to match Gboard's flat edge. | |
 | C128 | Key borders on/off toggle | missing | P3 | Add a key-borders preference. When off, skip drawRoundRect for rest-state keys but keep the pressed highlight and the Enter/pill accents. | |
 | C129 | Theme gallery | different | P3 | Optional: add a few solid-colour Gboard-like presets. Frog's own styles can stay. Image themes are low value. | |
-| C130 | One-handed and floating keyboard geometry | missing | P3 | Add one-handed mode: keys at about 0.8 of the width, plus a 0.2-width side column with expand and switch-side buttons. | |
+| C130 | One-handed and floating keyboard geometry | different | P3 | One-handed matches Gboard at 360 dp: keys 81.5 px wide at a 93.6 px pitch (full-width side margin, gaps shrunk like the rows), edges rounded rather than floored, so every key edge at y 2040 and 2200 is within 1 px in both themes. The side margin is the full keyboard's on every width, outside the 320-440 dp clamp too. The bar's content row drops like its round buttons, 61.5 px below the bar top as Gboard's (it sat 1.5 px high), and the features menu header and autofill chips follow it. | r4 |
 | C131 | Tablet / foldable / wide-screen geometry | different | P3 | When screenWidthDp is 600 or more, add horizontal side padding so the key area is at most about 700dp, or offer split mode. | |
 | C132 | Key row pitch (row height) at default height, portrait phone | same | P0 | None in portrait. The scaling is based on width only and is an empirical fit, so it holds only while width and height scale together (see the screen-height and landscape rows). | |
 | C133 | Letter label size, weight and centring | same | P0 | None. | |
@@ -411,16 +411,16 @@ An emulator has no paired Mac and no password manager, so the debug build can pr
 | V111 | clip_strip (keyboard) / Enter icon | minor | Widen enter arrow to 65 px (longer horizontal arm) at same height | |
 | V112 | clip_strip / Clip chip text | minor | Cap chip width and ellipsize text at ~253 px; start text 22 px after icon (x 431 relative to chip x 345) | |
 | V113 | clip_strip / Clip chip icon | minor | Use outline clipboard glyph 46x51 px in on-surface colour (#1a1b20/#e2e2e9), and a link variant for URLs | |
-| V114 | clip_strip / clipboard / Grid (menu) icon in strip | minor | Enlarge grid icon to 56x56 px and centre it at (68,1581) | |
+| V114 | clip_strip / clipboard / Grid (menu) icon in strip | minor | Done: in every bar state except a password field's number row (Gboard draws no side buttons there either, checked against rest_password) the ⊞ sits on Gboard's 102 px accent disc (Enter colour, x 18-119, 96 px one-handed), drawn as four outlined squares in the on-accent colour, 48 px, centre (68.5, 1580.5). Pressed, the disc blends 12% toward the ink. Panel headers keep the key-coloured back circle there. | r4 |
 | V115 | clip_strip / Strip vertical centre | minor | Centre strip contents 66 px below the keyboard top (after fixing top at 1515 -> y 1581) | |
 | V116 | menu / Scrollbar | minor | Show a thin scrollbar on the scrollable menu content | |
 | V117 | menu / Bottom action bar | minor | Remove the ABC/Switch keyboard bar from the menu (Gboard returns via the back circle) | |
-| V118 | menu / Settings gear glyph | minor | Use the Material 'settings' cog glyph with the centre hole | |
+| V118 | menu / Settings gear glyph | minor | Done: a six-tooth cog with its centre hole, 48x50 px like Gboard's. The Mac page header draws it on a key-coloured circle like the clipboard header's pencil. The Resize tile is Frog's own rounded frame with L marks in two opposite corners, in the toolbar stroke weight: 60x50 px (Gboard 60-62 x 50). | r4 |
 | V119 | clipboard / Clipboard panel (Frog only, no Gboard reference captured) | minor | Re-capture Gboard's clipboard panel and match: Gboard uses a header row with back/clipboard toggle and edit icons, 2-column tiles, no ABC/Clear/Manage bottom bar; '0 min. ago' timestamp is not shown on Gboard tiles | |
 | V120 | clipboard / Keyboard top / strip under panel | minor | Same fix as keyboard top (1515) | |
 | V121 | all (shift, capslock, symbols, symbols2) / Keyboard top edge and shadow | minor | Make the keyboard 12 px (4 dp) taller so the top sits at y=1515. Replace the inner top shadow with an outer 4 dp shadow above the edge (light max #e5e4eb, dark max about #1d1e23) | |
-| V122 | all / Strip apps-grid icon | minor | Draw the grid at 56 px (about 19 dp) with its centre at x=68 | |
-| V123 | all / Strip icon glyph shapes | minor | Use the Material outlined 'settings' gear and outlined 'content_paste' or 'assignment' icons at about 56 px | |
+| V122 | all / Strip apps-grid icon | minor | Done with V114: a 48 px outlined grid on the 34 dp accent disc. | r4 |
+| V123 | all / Strip icon glyph shapes | minor | Done: Frog's own clipboard (outlined board, clasp, three square-ended lines), six-tooth gear with its hole and palette, at Gboard's sizes (48x56, 48x50, 50x50 px; ink within 2% on rest_text). | r4 |
 | V124 | all / Key row vertical geometry | minor | Once the strip is the right height, make letter keys about 40 dp tall (119-122 px) with 10-11 dp gaps, so the rows centre at 1731, 1882, 2033, 2187 | |
 | V125 | shift / capslock / Number hint glyphs on top row | minor | Reduce the hint text size about 18% (to cap height 18 px) and place it 10 px from the top and 7 px from the right edge (right-aligned glyph bounds). r4: within 1 px of r03 on shift and caps lock. | r4 |
 | V126 | shift / Shift icon (one-shot shifted) | minor | Scale the shift icon up about 20% (to about 21x19 dp) | |
@@ -440,11 +440,11 @@ An emulator has no paired Mac and no password manager, so the debug build can pr
 | V140 | all 6 scenes / Backspace icon | minor | Scale the backspace icon about 1.28x (about 26x21 dp) and centre it. r4: 76x60, ink +1.5%. | r4 |
 | V141 | all 6 scenes / Enter icon shape and size | minor | Use the keyboard_return glyph and widen it to about 65x42 px (about 22x14 dp). r4: 57x36 with square ends, as r03 measures it. | r4 |
 | V142 | all 6 scenes / Emoji key icon | minor | Make the emoji key smiley about 20 dp (60 px). | |
-| V143 | all 6 scenes / Strip left grid (menu) icon | minor | Make the grid icon 56 px (about 18.7 dp) and centre it at x=68 (10 px to the right). | |
+| V143 | all 6 scenes / Strip left grid (menu) icon | minor | Done with V114 (accent disc and outlined grid). | r4 |
 | V144 | all 6 scenes / Suggestion text size and slot centres | minor | Make the strip text about 7% larger. Lay the slots out between the grid icon and the mic like Gboard (dividers at x=391 and 684), so the outer slot centres land at 259 and 813. | |
 | V145 | nextword / Prediction content after 'how are ' | minor | Use bigram/trigram context ('how are') for predictions. 'you' and 'things' should rank high; Frog's list looks like unigram-after-'are'. Put the best prediction in the middle slot ('you'). | |
 | V146 | all (preview_g) / Top-edge shadow | minor | Remove the inner top gradient. If a shadow is kept, draw it above the edge (about 12 px), fading upward | |
-| V147 | all (preview_g) / Toolbar icon size | minor | Draw toolbar icons at 56 px (about 18.7 dp, effectively 19 dp) | |
+| V147 | all (preview_g) / Toolbar icon size | minor | Done: clipboard 47x55 px (Gboard 48x56), gear 49x51 (48x50), palette 51x51 (50x50), centres unchanged. The one-handed and text-editing tools keep their 55 px, where Gboard's sticker is 56. | r4 |
 | V148 | all (preview_g) / Right circular toolbar button | minor | Use diameter 102 px (34 dp), centre x=1010, and show the mic glyph | |
 | V149 | all (preview_g) / Key row y-centres and heights | minor | After the toolbar fix, start row 1 at 1671 and end row 4 at 2249: keys about 121 px with 30 px gaps | |
 | V150 | all (preview_g) / Enter icon shape | minor | Use a wider return arrow (64x40 px), or widen the path's shaft. r4: 57x36 with square ends, as r03 measures it. | r4 |

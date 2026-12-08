@@ -19,7 +19,7 @@ import kotlin.math.round
 
 /**
  * 1:1 Gboard-style top bar. What it shows comes from [StripModeRules] ([mode]):
- * - Toolbar: Gboard's ⊞ apps grid (18.7 dp glyph centred 22.8 dp from the edge), the pinned [tools] on
+ * - Toolbar: Gboard's ⊞ button (a 34 dp accent disc centred 22.8 dp from the edge), the pinned [tools] on
  *   Gboard's 7-slot pitch, and a 34 dp round tonal button where Gboard has its mic. In Frog it is the
  *   Mac button, green while a Mac is connected; it stays in place while typing.
  * - Suggestions: Gboard's 3 slots (48.3dp..width-52.5dp, the centre one 36% wide; the typed word left,
@@ -256,6 +256,8 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     private val iconBox get() = theme.dp(22.4f) * theme.stripControlScale
     // The round buttons' radii, smaller one-handed ([KeyboardTheme.stripControlScale]).
     private val buttonR get() = theme.dp(17f) * theme.stripControlScale
+    /** The content row's centre below the strip top, a little lower one-handed ([OneHandedGeometry.barRowCenter]). */
+    private val rowCenter get() = OneHandedGeometry.barRowCenter(theme.stripRowCenter, theme.widthDpOverride != null)
     private val toolR get() = theme.dp(18f) * theme.stripControlScale
 
     // The pointer joining the clipboard's "turn on" card to the switch, rebuilt only when the size changes.
@@ -273,7 +275,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         height = theme.stripHeight,
         density = theme.density,
         widthScale = theme.widthScale,
-        rowCenter = theme.stripRowCenter,
+        rowCenter = rowCenter,
         keySidePad = theme.metrics.sidePad,
         controlScale = theme.stripControlScale,
     )
@@ -295,7 +297,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         val h = theme.dp(34f * s)
         val w = minOf(theme.dp(220f * s), sugRight - sugLeft)
         val cx = (sugLeft + sugRight) / 2f
-        val cy = theme.stripRowCenter
+        val cy = rowCenter
         out.set(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f)
     }
 
@@ -502,7 +504,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         // Gboard's top-edge shadow is drawn above the keyboard by KeyboardFrame, not inside the strip.
         // Gboard's strip content sits above the strip's middle (65.5 of 156 px), leaving more air
         // between the icons and the first key row.
-        val cy = theme.stripRowCenter
+        val cy = rowCenter
         val mode = mode
         if (mode == StripMode.PANEL_HEADER) {
             drawPanelHeader(canvas, cy)
@@ -586,7 +588,10 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
                     val toggle = if (macSendCopies) ChipGlyphs.Kind.TOGGLE_ON else ChipGlyphs.Kind.TOGGLE_OFF
                     ChipGlyphs.draw(canvas, toggle, tx, cy, theme.dp(24f), theme.ink, iconPaint)
                 }
-                drawIcon(canvas, Area.GEAR, ToolbarIcons.Kind.GEAR, rightAnchorX, cy, theme.ink)
+                // Settings on a key-coloured circle, like the clipboard header's pencil.
+                paint.color = if (pressedArea == Area.GEAR) theme.pressedKey else theme.key
+                canvas.drawCircle(rightAnchorX, cy, buttonR, paint)
+                ToolbarIcons.draw(canvas, ToolbarIcons.Kind.GEAR, rightAnchorX, cy, iconBox, theme.ink, iconPaint)
             }
             ActivePanel.LANGUAGE ->
                 drawIcon(canvas, Area.GEAR, ToolbarIcons.Kind.GEAR, rightAnchorX, cy, theme.ink)
@@ -618,13 +623,19 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         canvas.drawPath(pointer, paint)
     }
 
+    /**
+     * Gboard's ⊞ features button: in every bar state an accent disc (the Enter key's colour) with the
+     * outlined grid in the on-accent colour; pressed, the disc darkens toward the ink.
+     */
     private fun drawLeftMenuButton(canvas: Canvas, cy: Float) {
-        val cx = leftAnchorX
-        if (pressedArea == Area.MENU) {
-            paint.color = theme.pressedKey
-            canvas.drawCircle(cx, cy, toolR, paint)
+        val cx = geometry.menuDiscCenterX
+        paint.color = if (pressedArea == Area.MENU) {
+            ColorUtils.blendARGB(theme.enterKey, theme.ink, StripGeometry.MENU_DISC_PRESSED_TINT)
+        } else {
+            theme.enterKey
         }
-        ToolbarIcons.draw(canvas, ToolbarIcons.Kind.GRID, cx, cy, iconBox, theme.ink, iconPaint)
+        canvas.drawCircle(cx, cy, geometry.menuDiscRadius, paint)
+        ToolbarIcons.draw(canvas, ToolbarIcons.Kind.GRID, cx, cy, iconBox, theme.onEnterKey, iconPaint)
     }
 
     private fun drawMacButton(canvas: Canvas, cy: Float) {
@@ -760,7 +771,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
 
     private fun drawPressed(canvas: Canvas, left: Float, right: Float) {
         paint.color = theme.pressedKey
-        slotRect.set(round(left + theme.dp(3f)), round(theme.dp(5f)), round(right - theme.dp(3f)), round(theme.stripRowCenter * 2f - theme.dp(5f)))
+        slotRect.set(round(left + theme.dp(3f)), round(theme.dp(5f)), round(right - theme.dp(3f)), round(rowCenter * 2f - theme.dp(5f)))
         canvas.drawRoundRect(slotRect, theme.dp(14f), theme.dp(14f), paint)
     }
 

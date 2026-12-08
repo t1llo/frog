@@ -2,6 +2,7 @@ package xyz.beffa.frog.companion.keyboard
 
 import kotlin.math.floor
 import kotlin.math.min
+import kotlin.math.round
 
 /** A rectangle in view pixels. Plain Kotlin so the geometry can be unit-tested on the JVM. */
 data class PxRect(val left: Float, val top: Float, val right: Float, val bottom: Float) {
@@ -98,8 +99,18 @@ object KeyboardGeometry {
      * switching pages never changes the keyboard height. Stand-alone pads use their own, taller-key
      * geometry. Rows shrink further when strip + rows would exceed [KeyboardMetrics.maxBodyPx] (a
      * number row on a landscape or short window).
+     *
+     * [oneHanded]: [m] is the narrowed one-handed layout ([OneHandedGeometry]). Gboard keeps the full
+     * keyboard's side margin there, narrows the gaps between keys like the rows ([OneHandedGeometry.ROW_SCALE])
+     * and draws the edges where they fall instead of flooring them, so they are rounded to the nearest pixel.
      */
-    fun layout(layout: KeyboardLayout, widthPx: Int, m: KeyboardMetrics, referenceWeights: FloatArray? = null): KeyGrid {
+    fun layout(
+        layout: KeyboardLayout,
+        widthPx: Int,
+        m: KeyboardMetrics,
+        referenceWeights: FloatArray? = null,
+        oneHanded: Boolean = false,
+    ): KeyGrid {
         val weights = rowWeights(layout)
         val refWeights = if (layout.standalonePad) weights else referenceWeights ?: weights
         val base = if (layout.standalonePad) m.padRows else m.keyRows
@@ -110,17 +121,22 @@ object KeyboardGeometry {
         val bands = spec.bands(weights, target)
         val height = floor((target ?: spec.heightFor(weights)) + 0.5f).toInt()
 
-        val halfGap = if (layout.units > 10.5f) m.halfGapDense else m.halfGap
-        val usable = (widthPx - m.sidePad * 2f).coerceAtLeast(1f)
+        val sidePad = if (oneHanded) OneHandedGeometry.sidePad(m.density, m.widthDp) else m.sidePad
+        val halfGap = (if (layout.units > 10.5f) m.halfGapDense else m.halfGap).let { if (oneHanded) OneHandedGeometry.halfGap(it) else it }
+        val usable = (widthPx - sidePad * 2f).coerceAtLeast(1f)
         val unit = usable / layout.units
         val rows = layout.rows.mapIndexed { r, row ->
             val (faceTop, faceBottom) = bands[r]
             val hitTop = if (r == 0) 0f else (bands[r - 1].second + faceTop) / 2f
             val hitBottom = if (r == layout.rows.lastIndex) height.toFloat() else (faceBottom + bands[r + 1].first) / 2f
-            var x = m.sidePad + layout.indent[r] * unit
+            var x = sidePad + layout.indent[r] * unit
             row.mapIndexed { i, key ->
                 val w = key.width * unit
-                val face = PxRect(snap(x + halfGap), snap(faceTop), snap(x + w - halfGap), snap(faceBottom))
+                val face = if (oneHanded) {
+                    PxRect(round(x + halfGap), round(faceTop), round(x + w - halfGap), round(faceBottom))
+                } else {
+                    PxRect(snap(x + halfGap), snap(faceTop), snap(x + w - halfGap), snap(faceBottom))
+                }
                 // Hit areas reach the screen edges and cover indents, so a touch never falls between keys.
                 val hit = PxRect(
                     if (i == 0) 0f else x,
@@ -480,7 +496,8 @@ data class RowSpec(val topPad: Float, val face: Float, val gap: Float, val botto
  */
 class KeyboardMetrics(
     val density: Float,
-    widthDp: Float,
+    /** The window width these metrics were made for, before [scale]'s clamp. */
+    val widthDp: Float,
     heightDp: Float,
     heightFactor: Float = 1f,
 ) {
