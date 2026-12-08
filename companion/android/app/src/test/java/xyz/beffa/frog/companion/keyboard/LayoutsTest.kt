@@ -168,6 +168,7 @@ class LayoutsTest {
         override fun switchKey(type: KeyType) = Unit
         override fun symbolChordEnd() = Unit
         override fun spaceLongPress() = Unit
+        override fun spaceLongPressCancelled() = Unit
         override fun trackpad(active: Boolean) = Unit
         override fun cursor(steps: Int) = Unit
         override fun selectMoreKey(index: Int) = Unit

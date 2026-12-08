@@ -119,7 +119,6 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
 
     private var slots: List<List<Slot>> = emptyList()
     private var preserveTouchesOnLayoutSwap = false
-    private var spaceTrackpadActive = false
 
     /**
      * The current field's letters page. Symbol and number pages fill its height, so the keyboard never
@@ -629,7 +628,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         override fun spaceLongPressCancelled() = listener.onSpaceLongPressCancelled()
         override fun trackpad(active: Boolean) {
             // Gboard keeps every key label at full strength during the cursor drag (only space shows
-            // pressed), so spaceTrackpadActive stays off and drawKey dims nothing.
+            // pressed), so nothing is dimmed here.
             if (active) {
                 listener.onCursorDragStart()
             } else {
@@ -808,7 +807,6 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             slot.pressed = false
             slot.releasedAt = 0L
         }
-        spaceTrackpadActive = false
         if (keepLingeringPreviews) overlay?.hideChoices() else overlay?.clearAll()
         handler.removeCallbacks(timerTick)
         scheduledAt = KeyTouchMachine.NO_DEADLINE
