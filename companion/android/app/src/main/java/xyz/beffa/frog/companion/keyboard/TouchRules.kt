@@ -102,15 +102,122 @@ object TouchRules {
 }
 
 /**
- * Key preview timing, as AOSP LatinIME (and Gboard) animate it: a 17 ms pop from 98% to full size,
- * then after release a 70 ms linger and a 53 ms shrink to 94% while fading out.
+ * Key preview timing, as Gboard shows it: a 17 ms pop from 98% to full size; after release the
+ * bubble stays fully opaque for 70 ms, then shrinks to 94% and goes within 30 ms. The next key going
+ * down removes every released bubble at once ([Pool.show]), so fast typing never stacks translucent
+ * ghosts, and a key whose letter showed in a bubble is drawn normally again the moment it is let go
+ * ([pressAmount]).
  */
 object PreviewTiming {
     const val SHOW_MS = 17L
     const val LINGER_MS = 70L
-    const val DISMISS_MS = 53L
+    const val DISMISS_MS = 30L
+
+    /** A key without a preview bubble fades its pressed colour back over this long after release. */
+    const val PRESS_FADE_MS = 75L
+
+    /** A key held under its preview bubble keeps 30% of its label contrast (Gboard). */
+    const val PRESSED_LABEL_FADE = 0.7f
+
     private const val SHOW_FROM_SCALE = 0.98f
     private const val DISMISS_TO_SCALE = 0.94f
+
+    /**
+     * How pressed a key looks at [now]: 1 while [pressed], then for a key without a preview a fade
+     * to 0 over [PRESS_FADE_MS] after [releasedAt]; -1 once idle. A key that showed a preview
+     * ([previewed]) is idle the moment it is released: its face and label come back at full strength.
+     */
+    fun pressAmount(pressed: Boolean, releasedAt: Long, now: Long, previewed: Boolean): Float {
+        if (pressed) return 1f
+        if (releasedAt == 0L || previewed) return -1f
+        val elapsed = now - releasedAt
+        return if (elapsed in 0 until PRESS_FADE_MS) 1f - elapsed.toFloat() / PRESS_FADE_MS else -1f
+    }
+
+    /**
+     * Label alpha (0..255) of a key at [press] ([pressAmount]). Only a key held under its own preview
+     * bubble is faded; nothing else dims, also not while the space bar is a cursor trackpad.
+     */
+    fun labelAlpha(press: Float, underPreview: Boolean): Int =
+        if (press > 0f && underPreview) (255f * (1f - PRESSED_LABEL_FADE * press)).toInt() else 255
+
+    /**
+     * The bubbles on screen, as plain bookkeeping (the overlay keeps their rects and labels in arrays
+     * of the same [capacity]). Nothing is allocated after construction.
+     */
+    class Pool(val capacity: Int) {
+        private val pointer = IntArray(capacity) { -1 }
+        private val shownAt = LongArray(capacity)
+        private val releasedAt = LongArray(capacity)
+        private val active = BooleanArray(capacity)
+
+        /**
+         * A finger's bubble shows (key down, or the finger slid onto another key) at [now]: its own
+         * bubble is reused, every released bubble disappears at once, and the index to draw into is
+         * returned.
+         */
+        fun show(pointerId: Int, now: Long): Int {
+            var slot = held(pointerId)
+            for (i in 0 until capacity) {
+                if (active[i] && releasedAt[i] != 0L) active[i] = false
+            }
+            if (slot < 0) slot = firstFree()
+            pointer[slot] = pointerId
+            shownAt[slot] = now
+            releasedAt[slot] = 0L
+            active[slot] = true
+            return slot
+        }
+
+        /** The finger lifted at [now]: its bubble lingers, or with [linger] false goes at once. Returns its index or -1. */
+        fun release(pointerId: Int, now: Long, linger: Boolean): Int {
+            val i = held(pointerId)
+            if (i < 0) return -1
+            if (linger) releasedAt[i] = now.coerceAtLeast(1L) else active[i] = false
+            return i
+        }
+
+        fun clear() {
+            for (i in 0 until capacity) active[i] = false
+        }
+
+        /** Whether bubble [i] is still on screen at [now]; a bubble that has finished dismissing is freed. */
+        fun isVisible(i: Int, now: Long): Boolean {
+            if (!active[i]) return false
+            if (PreviewTiming.isGone(now, releasedAt[i])) {
+                active[i] = false
+                return false
+            }
+            return true
+        }
+
+        fun visibleCount(now: Long): Int {
+            var n = 0
+            for (i in 0 until capacity) if (isVisible(i, now)) n++
+            return n
+        }
+
+        fun isAnimating(i: Int, now: Long): Boolean = active[i] && PreviewTiming.isAnimating(now, shownAt[i], releasedAt[i])
+
+        fun alpha(i: Int, now: Long): Float = PreviewTiming.alpha(now, releasedAt[i])
+
+        fun scale(i: Int, now: Long): Float = PreviewTiming.scale(now, shownAt[i], releasedAt[i])
+
+        private fun held(pointerId: Int): Int {
+            for (i in 0 until capacity) if (active[i] && releasedAt[i] == 0L && pointer[i] == pointerId) return i
+            return -1
+        }
+
+        /** A free index; with every bubble held (more fingers than bubbles) the oldest one is taken over. */
+        private fun firstFree(): Int {
+            var oldest = 0
+            for (i in 0 until capacity) {
+                if (!active[i]) return i
+                if (shownAt[i] < shownAt[oldest]) oldest = i
+            }
+            return oldest
+        }
+    }
 
     /** True once a preview released at [releasedAt] (0 = still held) has finished dismissing. */
     fun isGone(now: Long, releasedAt: Long): Boolean = releasedAt != 0L && now - releasedAt >= LINGER_MS + DISMISS_MS
