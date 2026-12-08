@@ -384,6 +384,25 @@ object Layouts {
         return KeyboardLayout("letters", rows, indent, hasNumberRow = numberRow)
     }
 
+    /**
+     * Gboard's letters while searching emoji: [letters] with no emoji key or globe in the bottom row
+     * (the space bar takes their room) and no emoji shortcut on the comma.
+     */
+    fun emojiSearch(letters: KeyboardLayout): KeyboardLayout {
+        val bottom = letters.rows.lastOrNull() ?: return letters
+        val gone = { k: Key -> k.type == KeyType.EMOJI || k.type == KeyType.LANGUAGE }
+        val freed = bottom.filter(gone).sumOf { it.width.toDouble() }.toFloat()
+        val emojiShortcut = Choice.shortcut(ShortcutKind.EMOJI)
+        val row = bottom.filterNot(gone).map { k ->
+            when {
+                k.type == KeyType.SPACE -> k.copy(width = k.width + freed)
+                emojiShortcut in k.more -> k.copy(more = k.more - emojiShortcut)
+                else -> k
+            }
+        }
+        return letters.copy(rows = letters.rows.dropLast(1) + listOf(row))
+    }
+
     fun symbols(field: FieldKind, showLanguageKey: Boolean = false): KeyboardLayout = KeyboardLayout(
         "symbols",
         listOf(

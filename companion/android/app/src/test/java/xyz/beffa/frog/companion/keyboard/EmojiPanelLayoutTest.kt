@@ -110,4 +110,96 @@ class EmojiPanelLayoutTest {
         assertEquals(EmojiPanelLayout.TAB_SMILEYS, o.tab)
         assertEquals(-1, o.section)
     }
+
+    @Test fun gridLandsOnGboardsRowsAndBar() {
+        // Header 1143-1275, first label's caps from y 1300, its emoji row 1352-1487, the bar from 2134.
+        val sectionTop = 1275f
+        assertEquals(77f, EmojiPanelLayout.SECTION_HEIGHT_DP * 3f, 0.01f)
+        assertEquals(1352f, sectionTop + EmojiPanelLayout.SECTION_HEIGHT_DP * 3f, eps)
+        assertEquals(134f, EmojiPanelLayout.BAR_HEIGHT_DP * 3f, 0.01f)
+        // The dark capture with one recent emoji: the next label 212 px lower, rows 135 px apart.
+        val second = sectionTop + (EmojiPanelLayout.SECTION_HEIGHT_DP + EmojiPanelLayout.ROW_HEIGHT_DP) * 3f
+        assertEquals(1487f, second, eps)
+        // Its first row's 93 px emoji are centred in 1564-1699: glyph tops at 1585, as Gboard's.
+        assertEquals(1585f, second + EmojiPanelLayout.SECTION_HEIGHT_DP * 3f + (135f - 93f) / 2f, eps)
+    }
+
+    /** The People tab's first cell, long-pressed at (71, 1413) in the captures: Gboard's popup. */
+    private fun topRowPopup(anchorTop: Float = 1352f, rows: Int = 3, cols: Int = 6): EmojiPanelLayout.PopupBox {
+        val density = 3f
+        val gridCellW = (1080f - 2f * 5f * density) / 9f
+        val frameTop = 1143f - KeyboardGeometry.OVERLAY_HEADROOM_DP * density
+        return EmojiPanelLayout.variantPopup(
+            anchorCx = 5f * density + gridCellW / 2f,
+            anchorTop = anchorTop,
+            rows = rows,
+            cols = cols,
+            cellW = EmojiPanelLayout.popupCellWidth(gridCellW),
+            cellH = EmojiPanelLayout.ROW_HEIGHT_DP * density,
+            pad = EmojiPanelLayout.POPUP_PAD_DP * density,
+            margin = EmojiPanelLayout.POPUP_MARGIN_DP * density,
+            width = 1080f,
+            minTop = frameTop + EmojiPanelLayout.POPUP_MARGIN_DP * density,
+            maxBottom = 2412f,
+        )
+    }
+
+    @Test fun skinTonePopupSitsAboveTheCellLikeGboards() {
+        val p = topRowPopup()
+        assertEquals(6f, p.left, eps)
+        assertEquals(863f, p.top, eps)
+        assertEquals(786f, p.right, eps)
+        assertEquals(1352f, p.bottom, eps)
+        assertEquals(1f, p.scale, 0f)
+        // 3 x 6 cells: centres 116 px apart from x 106, 135 px apart from y 972.5.
+        assertEquals(106f, p.cellCenterX(0, 6, 6), eps)
+        assertEquals(686f, p.cellCenterX(5, 6, 6), eps)
+        assertEquals(972.5f, p.cellCenterY(0), eps)
+        assertEquals(1242.5f, p.cellCenterY(2), eps)
+    }
+
+    @Test fun skinTonePopupFitsTheHeadroomBand() {
+        // The window reaches 288 px above the panel's top (1143); the popup rises 280 px of it.
+        val headroom = KeyboardGeometry.OVERLAY_HEADROOM_DP * 3f
+        assertEquals(288f, headroom, eps)
+        val p = topRowPopup()
+        assertTrue(1143f - p.top <= headroom)
+        assertEquals(280f, 1143f - p.top, eps)
+    }
+
+    @Test fun lowerRowPopupStillGoesAboveTheCell() {
+        val p = topRowPopup(anchorTop = 1352f + 2 * 135f)
+        assertEquals(1622f, p.bottom, eps)
+        assertEquals(1133f, p.top, eps)
+        // A single row of tones (waving hand) is one cell row tall, still above the cell.
+        val one = topRowPopup(anchorTop = 1622f, rows = 1)
+        assertEquals(1622f, one.bottom, eps)
+        assertEquals(1622f - 135f - 84f, one.top, eps)
+    }
+
+    @Test fun popupNeverPreselectsAVariant() {
+        // It opens above the finger, not under it, and a finger held still selects nothing.
+        val p = topRowPopup()
+        val fingerY = 1413f
+        assertTrue(fingerY > p.bottom)
+        val gesture = VariantPopupGesture(slop = 24f)
+        gesture.start(71f, fingerY)
+        assertTrue(!gesture.move(73f, fingerY - 5f))
+        assertEquals(VariantPopupGesture.Release.STAY_OPEN, gesture.release(73f, fingerY - 5f, -1))
+    }
+
+    @Test fun popupKeepsInsideTheScreenAndShrinksWhenTooTall() {
+        // A cell at the right edge: the popup stops 2 dp from it.
+        val right = EmojiPanelLayout.variantPopup(1006f, 1352f, 3, 6, 116f, 135f, 42f, 6f, 1080f, 861f, 2412f)
+        assertEquals(1074f, right.right, eps)
+        // Six rows (people facing a direction) cannot fit above a top-row cell: they cover it, inside the window.
+        val tall = topRowPopup(rows = 6)
+        assertEquals(861f, tall.top, eps)
+        assertTrue(tall.bottom > 1352f && tall.bottom <= 2412f)
+        // Taller than the whole window: the cells shrink to fit.
+        val huge = EmojiPanelLayout.variantPopup(540f, 900f, 6, 6, 116f, 135f, 42f, 6f, 1080f, 100f, 700f)
+        assertTrue(huge.scale < 1f)
+        assertEquals(100f, huge.top, eps)
+        assertEquals(700f, huge.bottom, eps)
+    }
 }
