@@ -14,6 +14,9 @@ class FloatingPrefs(context: Context) {
         decodePlacement(prefs.getString(placementKey(landscape), null))
     }
 
+    /** Whether the keyboard floats, without reading a placement. */
+    fun enabled(): Boolean = prefs.getBoolean(KEY_ENABLED, false)
+
     fun save(state: FloatingState, landscape: Boolean) {
         prefs.edit()
             .putBoolean(KEY_ENABLED, state.enabled)

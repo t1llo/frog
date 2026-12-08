@@ -245,14 +245,17 @@ class FrogKeyboardService :
         super.onDestroy()
     }
 
-    private fun buildTheme(): KeyboardTheme =
-        KeyboardTheme(this, prefs.themeStyle, prefs.heightPreset, prefs.bottomLift, toolbarPrefs.heightScale).apply {
+    private fun buildTheme(): KeyboardTheme {
+        // One-handed, Gboard shrinks the whole keyboard, bar included: it is laid out for a narrower window.
+        val oneHandedWidth = if (oneHandedLayout()) OneHandedGeometry.layoutWidthDp(resources.configuration.screenWidthDp) else null
+        return KeyboardTheme(this, prefs.themeStyle, prefs.heightPreset, prefs.bottomLift, toolbarPrefs.heightScale, oneHandedWidth).apply {
             vibrateEnabled = prefs.vibrate
         }
+    }
 
     private fun appearanceKey(config: Configuration = resources.configuration): String {
         val night = config.uiMode and Configuration.UI_MODE_NIGHT_MASK
-        return "$night|${prefs.themeStyle.id}|${prefs.heightPreset.id}|${prefs.bottomLift.id}|${toolbarPrefs.heightScale}"
+        return "$night|${prefs.themeStyle.id}|${prefs.heightPreset.id}|${prefs.bottomLift.id}|${toolbarPrefs.heightScale}|${oneHandedLayout()}"
     }
 
     override fun onCreateInputView(): View {
@@ -1667,8 +1670,19 @@ class FrogKeyboardService :
         toolbarPrefs.oneHanded = side
         toolbarPrefs.oneHandedLastSide = side
         // One-handed docks a floating keyboard; the rebuild picks up the side.
-        if (floating.enabled && !mode.floating) setFloating(false) else oneHandedFrame?.side = side
+        if (floating.enabled && !mode.floating) {
+            setFloating(false)
+        } else if (appearanceKey() != appliedAppearanceKey) {
+            // On or off: the keyboard is laid out for another width, so it is rebuilt (in one frame).
+            if (strip?.activePanel != Strip.ActivePanel.NONE) closePanel(animate = false)
+            rebuildInputView()
+        } else {
+            oneHandedFrame?.side = side
+        }
     }
+
+    /** One-handed mode is on (it never combines with the floating keyboard). */
+    private fun oneHandedLayout(): Boolean = toolbarPrefs.oneHanded != OneHandedSide.OFF && !floatingPrefs.enabled()
 
     override fun onOneHandedExpand() = setOneHanded(OneHandedSide.OFF)
 

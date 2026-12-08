@@ -85,6 +85,8 @@ class KeyboardTheme(
     val bottomLift: KeyboardLift = KeyboardLift.NORMAL,
     /** Resize mode's factor on the key rows' height ([KeyboardResize]). */
     val heightScale: Float = 1f,
+    /** One-handed mode: lay the keyboard out for this width (dp) and its rows [OneHandedGeometry.ROW_SCALE] shorter. */
+    val widthDpOverride: Float? = null,
 ) {
     /** Dark surfaces: the system's dark mode, unless the theme keeps one look ([KeyboardThemeStyle.fixedDark]). */
     val dark = style.fixedDark
@@ -141,14 +143,15 @@ class KeyboardTheme(
     val danger = if (dark) 0xFFE56B6F.toInt() else 0xFFC83E43.toInt()
 
     /** Width scale against a 411 dp phone, used by the strip and panels for their own spacing. */
-    val widthScale = (context.resources.configuration.screenWidthDp.coerceIn(320, 440) / 411f)
+    val widthScale = ((widthDpOverride ?: context.resources.configuration.screenWidthDp.toFloat()).coerceIn(320f, 440f) / 411f)
 
     /** Gboard's key-area geometry for this window (see [KeyboardGeometry]); resize mode scales the key rows. */
     val metrics = KeyboardMetrics(
         density = density,
-        widthDp = context.resources.configuration.screenWidthDp.toFloat(),
+        widthDp = widthDpOverride ?: context.resources.configuration.screenWidthDp.toFloat(),
         heightDp = context.resources.configuration.screenHeightDp.toFloat(),
-        heightFactor = KeyboardGeometry.presetFactor(heightPreset) * KeyboardResize.clamp(heightScale),
+        heightFactor = KeyboardGeometry.presetFactor(heightPreset) * KeyboardResize.clamp(heightScale) *
+            (if (widthDpOverride != null) OneHandedGeometry.ROW_SCALE else 1f),
     )
     val rowHeight = metrics.keyRows.pitch
     val stripHeight = metrics.stripHeight
