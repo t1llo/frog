@@ -23,6 +23,9 @@ object KeyGlyphs {
         /** The second symbols page's ✓: a thin check like Gboard's, not the heavy fallback-font mark. */
         CHECK,
 
+        /** The second symbols page's π, which the key font lacks (the fallback face's is narrower than Gboard's). */
+        PI,
+
         /** Icons of the comma key's shortcut panel. */
         GEAR, ONE_HANDED,
     }
@@ -39,10 +42,25 @@ object KeyGlyphs {
         close()
     }
 
+    /** Fitted to Gboard's ✓ coverage (64 x 51 px ink, 1.5 dp stroke). */
     private val check = Path().apply {
-        moveTo(-27.4f, 2.5f)
-        lineTo(-10.5f, 20.4f)
-        lineTo(29.9f, -23.1f)
+        moveTo(-27f, 2.9f)
+        lineTo(-9.9f, 21f)
+        lineTo(30.25f, -22.5f)
+    }
+
+    /** A bar over a straight left leg and a right leg whose foot flares right: Gboard's π is 44 x 38 px of ink. */
+    private val pi = Path().apply {
+        addRect(-21.1f, -16.7f, 22.3f, -11.5f, Path.Direction.CW)
+        addRect(-13.6f, -11.6f, -8.1f, 19.5f, Path.Direction.CW)
+        moveTo(7.85f, -11.6f)
+        lineTo(13.35f, -11.6f)
+        lineTo(13.35f, 11.6f)
+        quadTo(13.65f, 14.6f, 20.25f, 14.6f)
+        lineTo(20.25f, 19.5f)
+        lineTo(13.15f, 19.5f)
+        quadTo(7.85f, 18.5f, 7.85f, 12.6f)
+        close()
     }
 
     /** An eight-tooth cog with a round hole (filled, even-odd). */
@@ -206,9 +224,13 @@ object KeyGlyphs {
                 canvas.drawCircle(-0.15f, 19.2f, 3.6f, paint)
             }
             Glyph.CHECK -> {
-                paint.strokeWidth = 4.7f
+                paint.strokeWidth = 4.5f
                 paint.strokeJoin = Paint.Join.MITER
                 canvas.drawPath(check, paint)
+            }
+            Glyph.PI -> {
+                paint.style = Paint.Style.FILL
+                canvas.drawPath(pi, paint)
             }
             Glyph.GEAR -> {
                 paint.style = Paint.Style.FILL_AND_STROKE

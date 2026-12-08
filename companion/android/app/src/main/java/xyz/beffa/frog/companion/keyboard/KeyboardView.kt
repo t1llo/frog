@@ -465,6 +465,11 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.CHECK, cx, cy, unit, labelPaint.color, iconPaint)
             return
         }
+        if (label == "π") {
+            // Not in the key font; a vector keeps it Gboard's width whatever the system fallback is.
+            KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.PI, cx, cy, unit, labelPaint.color, iconPaint)
+            return
+        }
         // Digits in the (shorter) number row are drawn smaller, in proportion to the row.
         val scale = if (layout.hasNumberRow && slot.row == 0) KeyboardGeometry.NUMBER_ROW_WEIGHT else 1f
         labelPaint.textSize = text.letterSize * scale
@@ -477,7 +482,8 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             labelPaint.textSize = text.letterSize * text.copyrightScale
             canvas.drawText(label, cx, cy + text.letterCap / 2f + text.copyrightRise * text.letterSize, labelPaint)
         } else if (sub == null) {
-            canvas.drawText(label, cx + inkDx, baseline, labelPaint)
+            val dy = if (label == "¢") KeyLabels.CENT_DY * unit else 0f
+            canvas.drawText(label, cx + inkDx, baseline + dy, labelPaint)
         } else {
             // Phone pad: digit left of centre ("1" too), its letters (or a larger +) right of it in the hint colour.
             canvas.drawText(label, KeyLabels.padDigitX(cx, label, unit) + inkDx, baseline, labelPaint)

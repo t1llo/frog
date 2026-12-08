@@ -153,6 +153,9 @@ object KeyLabels {
     /** © is drawn at the size and height of the font's raised ® (Gboard: 33 px tall, top at cap height). */
     const val COPYRIGHT_MIN_SCALE = 0.5f
 
+    /** The key font's ¢ sits lower than Gboard's (its bar starts 3 px under Gboard's): raised this much. */
+    const val CENT_DY = -1.5f
+
     /** Phone pad: the digit's ink centre left of the face centre ("1" too, though it has no letters). */
     const val PAD_DIGIT_DX = -22.5f
 

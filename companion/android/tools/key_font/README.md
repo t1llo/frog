@@ -18,8 +18,8 @@ The source file's SHA-256 is pinned in the script; `--any-source` accepts anothe
 
 Both keep 490 characters: Basic Latin, Latin-1, the Latin Extended-A/B and Vietnamese letters the
 accent panels use, punctuation, currency, super/subscripts, fractions and the symbol pages' math
-signs. The variable font has no π, ✓, ∆ or ★: π, ∆ and ★ come from the system font, ✓ is drawn as
-a vector (`KeyGlyphs.Glyph.CHECK`).
+signs. The variable font has no π, ✓, ∆ or ★: ∆ and ★ come from the system font, π and ✓ are drawn
+as vectors (`KeyGlyphs.Glyph.PI`, `KeyGlyphs.Glyph.CHECK`).
 
 ## How the locations were chosen
 
@@ -56,3 +56,21 @@ The medium instance draws ?123, ABC and the corner hint digits. At wght 485, wdt
 0.93x the area and 0.97x the advance of the former wght 500 instance (Gboard's ?123 was 2 px
 narrower than Frog's); the hint digits, at 0.95x Gboard's ink with the former regular, would drop to
 0.82x with the new regular, so they use the medium (about 1.04x).
+
+## Symbols page 2 against Gboard
+
+Predicted from the fonts and `KeyGlyphs` paths rendered at 1080 px (FreeType at 8x supersampling;
+the same renderer put the former font within 1.5 px and 3-10% heavier than Frog's own capture), as
+ink (summed coverage) and ink box relative to the key centre (left, top, right, bottom, px):
+
+| Glyph | Gboard ink | Frog ink | Gboard box | Frog box |
+| --- | --- | --- | --- | --- |
+| ¢ (raised 1.5 px) | 595.5 | 568.4 (0.95) | -16, -26, 16, 24 | -14, -25, 16, 23 |
+| √ | 608.7 | 608.8 (1.00) | -22.5, -32.5, 24.5, 28.5 | -21, -32, 23, 29 |
+| π (vector) | 606.6 | 609.0 (1.00) | -21.5, -17.5, 22.5, 20.5 | -21.5, -17.5, 22.5, 20.5 |
+| § | 873.6 | 886.6 (1.01) | -14.5, -26.5, 16.5, 40.5 | -15, -27, 15, 41 |
+| © (as ®) | 399.5 | 394.5 (0.99) | -16, -27, 17, 7 | -15, -26, 15, 6 |
+| ® | 423.1 | 409.3 (0.97) | -16.5, -27, 16.5, 7 | -15, -26, 15, 6 |
+| ✓ (vector) | 412.5 | 410.0 (0.99) | -30.5, -26, 33.5, 25 | -29.5, -25, 33.5, 25 |
+
+Every glyph is within 10% of Gboard's ink and 2 px of its box.
