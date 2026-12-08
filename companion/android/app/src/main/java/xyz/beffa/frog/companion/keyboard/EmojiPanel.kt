@@ -103,14 +103,15 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
 
     /**
      * The selected category tab: Gboard's primary container circle with the on-container glyph
-     * (#D9E2FF / #2F4578 on the baseline palette, swapped in dark). Dynamic Color takes them from the
-     * wallpaper's accent; the other themes mix them from their own accent.
+     * (#D9E2FF / #2F4578 on the baseline palette, swapped in dark). Dynamic Color and System Auto take
+     * them from the wallpaper's accent; the other themes mix them from their own accent.
      */
     private val tabSelected: Int
     private val onTabSelected: Int
 
     init {
-        if (theme.style == KeyboardThemeStyle.DYNAMIC && Build.VERSION.SDK_INT >= 31) {
+        val system = theme.style == KeyboardThemeStyle.DYNAMIC || theme.style == KeyboardThemeStyle.SYSTEM
+        if (system && Build.VERSION.SDK_INT >= 31) {
             val container = ContextCompat.getColor(context, android.R.color.system_accent1_100)
             val onContainer = ContextCompat.getColor(context, android.R.color.system_accent1_700)
             tabSelected = if (theme.dark) onContainer else container
