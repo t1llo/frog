@@ -185,6 +185,40 @@ class GestureDecoderTest {
         assertTrue(decode(enOnly, kb, t).none { it == "danke" })
     }
 
+    @Test fun aWordInTwoLexiconsKeepsScoreFitPriorAndBonusFromOne() {
+        // "world" learned (typed so often it ranks like word #40, above its dictionary prior) and in the
+        // dictionary, as Frog indexes the person's words: lower case, all common.
+        val learned = GlideIndex.build(kb.chars.concatToString(), listOf(LearnedLexicon(listOf("world" to 6000, "zorbly" to 3), minCount = 3)), commonFrom = Float.NEGATIVE_INFINITY)
+        assertTrue(learned.prior[learned.idOf("world")] > index.prior[index.idOf("world")])
+        val both = GestureDecoder(listOf(index, learned))
+        val pw = GestureDecoder.Params().priorWeight
+        val context = GestureDecoder.Context { w -> if (w == "world" || w == "works") 1f else 0f }
+        val t = trace(kb, "world")
+        val got = both.decodeWithAlternatives(kb, t.xs, t.ys, t.size, context)
+        assertEquals("world", got.first().word)
+        for (c in got) assertEquals(c.word, c.score, c.fit + pw * c.prior + c.bonus, 1e-3f)
+        // The learned prior scored it, so that is the prior it carries, with its context bonus.
+        assertEquals(learned.prior[learned.idOf("world")], got.first().prior, 1e-6f)
+        assertEquals(1f, got.first().bonus, 0f)
+        // Common: in the dictionary's top words, and learned words are common whatever their rank.
+        assertTrue(got.first().common)
+        assertTrue(learned.common[learned.idOf("zorbly")] && learned.prior[learned.idOf("zorbly")] < GlideRules.COMMON_PRIOR)
+    }
+
+    @Test fun aSecondLanguageIsCommonByItsOwnRank() {
+        val de = listOf("und", "ich", "nicht", "bitte", "danke")
+        val both = GlideIndex.build(kb.chars.concatToString(), listOf(RankedWordList(english), RankedWordList(de)))
+        val danke = both.idOf("danke")
+        // Rank 5 in German: common, its prior lowered by the language penalty all the same.
+        assertTrue(both.common[danke])
+        assertEquals(GlideLexicon.frequencyForRank(4).let { (it - 255f) / GlideLexicon.FREQ_PER_NAT } - GlideIndex.LANGUAGE_PENALTY, both.prior[danke], 1e-4f)
+        // The first language's words are common by their prior, as before.
+        for (i in 0 until 6000 step 150) {
+            val id = both.idOf(english[i])
+            if (id >= 0 && english[i] !in de) assertEquals(english[i], both.prior[id] >= GlideRules.COMMON_PRIOR, both.common[id])
+        }
+    }
+
     @Test fun apostrophesAreSkipped() {
         assertEquals("don't", decode(decoder, kb, trace(kb, "dont")).first())
     }

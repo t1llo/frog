@@ -61,9 +61,19 @@ class GestureDecoder(private val indexes: List<GlideIndex>, private val p: Param
     /**
      * A [word] with its [score] for the trace, its [prior] (natural log, 0 for the most common word) and
      * its [fit]: the score without the prior and the context bonus, how well the trace alone matches
-     * the word (0 at best).
+     * the word (0 at best). [bonus] is the context's part of the score, so [score] is [fit] plus the
+     * weighted [prior] plus [bonus]. [common]: a word common in its own language or one the person
+     * typed themselves ([GlideIndex.common]), which the strip may show while a glide is drawn and offer
+     * beside a glided word.
      */
-    data class Candidate(val word: String, val score: Float, val prior: Float = 0f, val fit: Float = score)
+    data class Candidate(
+        val word: String,
+        val score: Float,
+        val prior: Float = 0f,
+        val fit: Float = score,
+        val common: Boolean = prior >= GlideRules.COMMON_PRIOR,
+        val bonus: Float = 0f,
+    )
 
     /** Previous-word hook: extra log-likelihood for [word] in this context (0 when nothing is known). */
     fun interface Context {
@@ -159,19 +169,23 @@ class GestureDecoder(private val indexes: List<GlideIndex>, private val p: Param
             val w = wordOf(ref)
             val dup = out.indexOfFirst { it.word.equals(w, ignoreCase = true) }
             if (dup >= 0) {
-                // The same word from a later lexicon (learned words are stored lower case): keep the
-                // better score but the earlier lexicon's spelling ("Zürich", not "zürich").
+                // The same word from another lexicon (learned words are stored lower case): the better
+                // score with the prior and bonus it was made of, the earlier lexicon's spelling ("Zürich",
+                // not "zürich"), common when either lexicon has it so.
+                val common = out[dup].common || commonOf(ref)
                 if (ref ushr 24 < source[dup]) {
-                    out[dup] = Candidate(w, out[dup].score, priorOf(ref), out[dup].fit)
+                    out[dup] = out[dup].copy(word = w, common = common)
                     source[dup] = ref ushr 24
                     if (dup == 0) bestRef = ref
+                } else if (common != out[dup].common) {
+                    out[dup] = out[dup].copy(common = common)
                 }
                 continue
             }
             if (out.size >= max) break
             source[out.size] = ref ushr 24
             if (out.isEmpty()) bestRef = ref
-            out.add(Candidate(w, topScore[i], priorOf(ref), topScore[i] - topBonus[i] - p.priorWeight * priorOf(ref)))
+            out.add(Candidate(w, topScore[i], priorOf(ref), topScore[i] - topBonus[i] - p.priorWeight * priorOf(ref), commonOf(ref), topBonus[i]))
         }
         return out
     }
@@ -183,7 +197,7 @@ class GestureDecoder(private val indexes: List<GlideIndex>, private val p: Param
      *
      * The alternatives are the words whose path comes close to the trace's (no more than [ALT_FIT_MARGIN]
      * below the best word's [Candidate.fit], whatever their frequency or context), common ones (see
-     * [GlideRules.COMMON_PRIOR]) unless they fit about as well as the best word ([ALT_RARE_FIT]), ranked by
+     * [Candidate.common]) unless they fit about as well as the best word ([ALT_RARE_FIT]), ranked by
      * fit, [ALT_PRIOR_WEIGHT] times the prior and the context bonus, the best word's inflections
      * ([GlideRules.inflections], looked up whether the decode found them or not) [INFLECTION_BONUS]
      * ahead, an apostrophe form left out for its plain twin ("worlds", not "world's"). So a rare word
@@ -240,7 +254,7 @@ class GestureDecoder(private val indexes: List<GlideIndex>, private val p: Param
     private fun qualifies(best: Candidate, c: Candidate): Boolean {
         if (!GlideRules.offers(c.word, best.word)) return false
         val gap = best.fit - c.fit
-        return gap <= ALT_FIT_MARGIN && (c.prior >= GlideRules.COMMON_PRIOR || gap <= ALT_RARE_FIT || inflected(c))
+        return gap <= ALT_FIT_MARGIN && (c.common || gap <= ALT_RARE_FIT || inflected(c))
     }
 
     /** How many words of [pool] the strip may offer beside [best] ([ranked]'s chosen ones). */
@@ -255,11 +269,7 @@ class GestureDecoder(private val indexes: List<GlideIndex>, private val p: Param
     private fun ranked(best: Candidate, pool: List<Candidate>, limit: Int): List<Candidate> {
         val qualified = pool.filter { qualifies(best, it) }
         val chosen = qualified.filter { !GlideRules.hasPlainTwin(it.word, qualified) }
-            .sortedByDescending { c ->
-                // The context bonus is what the score holds beyond the fit and the weighted prior.
-                val bonus = c.score - c.fit - p.priorWeight * c.prior
-                c.fit + ALT_PRIOR_WEIGHT * c.prior + bonus + if (inflected(c)) INFLECTION_BONUS else 0f
-            }
+            .sortedByDescending { c -> c.fit + ALT_PRIOR_WEIGHT * c.prior + c.bonus + if (inflected(c)) INFLECTION_BONUS else 0f }
         val out = ArrayList<Candidate>(pool.size + 1)
         out.add(best)
         out.addAll(chosen)
@@ -310,7 +320,10 @@ class GestureDecoder(private val indexes: List<GlideIndex>, private val p: Param
             } finally {
                 lenient = false
             }
-            if (s != NO_FIT) pool.add(Candidate(index.words[id], s + (context?.bonus(index.words[id]) ?: 0f), index.prior[id], s - prior))
+            if (s != NO_FIT) {
+                val bonus = context?.bonus(index.words[id]) ?: 0f
+                pool.add(Candidate(index.words[id], s + bonus, index.prior[id], s - prior, index.common[id], bonus))
+            }
             return
         }
     }
@@ -373,7 +386,8 @@ class GestureDecoder(private val indexes: List<GlideIndex>, private val p: Param
             val prior = p.priorWeight * index.prior[id]
             val s = scoreOf(index, id, prior, endsTerm, -Float.MAX_VALUE)
             if (s == NO_FIT) continue
-            found.add(Candidate(word, s + (context?.bonus(word) ?: 0f), index.prior[id], s - prior))
+            val bonus = context?.bonus(word) ?: 0f
+            found.add(Candidate(word, s + bonus, index.prior[id], s - prior, index.common[id], bonus))
         }
     }
 
@@ -385,6 +399,8 @@ class GestureDecoder(private val indexes: List<GlideIndex>, private val p: Param
     }
 
     private fun priorOf(ref: Int): Float = indexes[ref ushr 24].prior[ref and 0xFFFFFF]
+
+    private fun commonOf(ref: Int): Boolean = indexes[ref ushr 24].common[ref and 0xFFFFFF]
 
     private fun wordOf(ref: Int): String = indexes[ref ushr 24].words[ref and 0xFFFFFF]
 
