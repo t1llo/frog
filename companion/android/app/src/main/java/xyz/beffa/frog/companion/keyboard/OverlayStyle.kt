@@ -8,14 +8,11 @@ package xyz.beffa.frog.companion.keyboard
  */
 object OverlayStyle {
     /**
-     * Whether the keyboard is dimmed behind an open long-press panel. Gboard 15.1 does not dim it
-     * (only the pressed key's label fades), but the rating criteria (popups 8) still ask for "keyboard
-     * dimmed behind it"; this turns off once that criterion is amended.
+     * Whether the keyboard is dimmed behind an open long-press panel: no. Gboard 15.1 leaves the keys
+     * and the strip as they are (accent_e, accent_period, rec_accent_cursor in both themes); only the
+     * pressed key's label fades ([PreviewTiming.labelAlpha]) and the panel casts its own shadow.
      */
-    const val DIM_BEHIND = true
-
-    /** The dim: the keyboard background at this alpha (0..255) over keys and strip. */
-    const val SCRIM_ALPHA = 153
+    const val DIM_BEHIND = false
 
     /**
      * The panel's shadow, two layers like a Material elevation shadow: a tight key shadow just under

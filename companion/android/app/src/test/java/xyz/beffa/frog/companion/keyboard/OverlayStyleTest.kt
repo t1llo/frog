@@ -1,6 +1,7 @@
 package xyz.beffa.frog.companion.keyboard
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
@@ -241,6 +242,17 @@ class OverlayStyleTest {
         val t = 1f / (1f + 0.3275911f * abs(z))
         val y = 1f - (((((1.061405429f * t - 1.453152027f) * t) + 1.421413741f) * t - 0.284496736f) * t + 0.254829592f) * t * kotlin.math.exp(-z * z)
         return 0.5f * (1f - if (z >= 0f) y else -y)
+    }
+
+    @Test fun nothingBehindALongPressPanelIsDimmed() {
+        // Gboard 15.1 (accent_e, accent_period, rec_accent_cursor; both themes): the keys and the strip
+        // behind the panel stay exactly as they were; only the panel and its own shadow are drawn.
+        assertFalse(OverlayStyle.DIM_BEHIND)
+        // The one exception is the long-pressed key itself, still held under the panel: its label fades.
+        assertTrue(PreviewTiming.labelAlpha(press = 1f, underPreview = true) < 255)
+        // Every other key keeps its label at full strength, the space bar during a cursor drag too.
+        assertEquals(255, PreviewTiming.labelAlpha(press = -1f, underPreview = true))
+        assertEquals(255, PreviewTiming.labelAlpha(press = 1f, underPreview = false))
     }
 
     @Test fun panelGlyphsSitWhereGboardsDo() {

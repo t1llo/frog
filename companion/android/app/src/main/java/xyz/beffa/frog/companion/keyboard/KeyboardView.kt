@@ -1105,7 +1105,7 @@ private class KeyText {
  * Key previews and long-press panels drawn above the keyboard and strip. Previews pop in, stay fully
  * opaque for [PreviewTiming.LINGER_MS] after their own key-up and then go in a single frame, each on
  * its own ([PreviewTiming.Pool]), so fast typing shows two or three solid bubbles at once, the newest
- * on top, as Gboard does. While a long-press panel is open the keyboard may be dimmed behind it
+ * on top, as Gboard does. While a long-press panel is open nothing behind it is dimmed
  * ([OverlayStyle.DIM_BEHIND]); the panel itself is Gboard's: the key colour, a soft two-layer shadow,
  * rounded ends and a round selection in the Enter key's colours, popping in from its bottom centre
  * ([MoreKeysStyle]) and, once a choice is typed, staying a moment while the strip updates
@@ -1130,17 +1130,12 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
     }
 
     /**
-     * Top of the keyboard in this view. The overlay also covers [KeyboardFrame]'s transparent headroom
-     * band above the keys, which the long-press scrim must leave alone (it sits over the app).
+     * Top of the keyboard in this view (the overlay also covers [KeyboardFrame]'s headroom band over
+     * the app) and the floating card's corner radius. [KeyboardFrame] still reports both; nothing uses
+     * them since the overlay no longer dims anything behind a long-press panel ([OverlayStyle.DIM_BEHIND]).
      */
     var scrimTop = 0f
-        set(value) {
-            if (field != value) { field = value; invalidate() }
-        }
-
-    /** Corner radius of the long-press scrim: the floating card's, so it never dims the app past its corners. */
     var scrimRadius = 0f
-    private val scrimRect = RectF()
 
     /** A small pool of bubbles, held and lingering; nothing is allocated per key. */
     private val pool = PreviewTiming.Pool(MAX_PREVIEWS)
@@ -1187,9 +1182,6 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
     private val layerRect = RectF()
     /** The glide trail, drawn under previews and popups. */
     val glideTrail = GlideTrail(theme)
-
-    /** The keys and strip behind a long-press panel, dimmed with the keyboard background at 60% ([OverlayStyle.DIM_BEHIND]). */
-    private val scrim = ColorUtils.setAlphaComponent(theme.background, OverlayStyle.SCRIM_ALPHA)
 
     init {
         isClickable = false
@@ -1364,15 +1356,7 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
 
     /** Draws the panel at [now]; true while it is still popping in. */
     private fun drawChoices(canvas: Canvas, panel: MoreKeysPanel, now: Long): Boolean {
-        if (OverlayStyle.DIM_BEHIND) {
-            bg.color = scrim
-            if (scrimRadius > 0f) {
-                scrimRect.set(0f, scrimTop, width.toFloat(), height.toFloat())
-                canvas.drawRoundRect(scrimRect, scrimRadius, scrimRadius, bg)
-            } else {
-                canvas.drawRect(0f, scrimTop, width.toFloat(), height.toFloat(), bg)
-            }
-        }
+        // Nothing behind the panel is dimmed (Gboard): only the panel and its shadow are drawn.
         val m = theme.metrics
         val dx = choicesDx
         val dy = choicesDy
