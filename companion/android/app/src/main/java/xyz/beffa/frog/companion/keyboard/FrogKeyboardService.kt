@@ -634,6 +634,7 @@ class FrogKeyboardService :
             tryRecomposeWordBeforeCursor()
         }
         if (composing.isEmpty()) updateAutoShift()
+        if (textEditPanel?.visibility == View.VISIBLE) syncTextEdit()
     }
 
     // endregion
@@ -1758,11 +1759,29 @@ class FrogKeyboardService :
         textEditState.reset()
         p.selecting = false
         p.fixedHeight = k.height
+        syncTextEdit()
         k.visibility = View.INVISIBLE
         showPanelAnimated(p, animate)
         strip?.activePanel = Strip.ActivePanel.TEXT_EDIT
         refreshStrip()
         syncAutofillVisibility()
+    }
+
+    /**
+     * Greys out what the field can't do, as Gboard does: an empty field leaves only Paste (the panel
+     * watches the clipboard itself), Copy needs a selection. Runs only while the panel is shown; the
+     * text-after-cursor read happens only with the cursor at the very start.
+     */
+    private fun syncTextEdit() {
+        val p = textEditPanel ?: return
+        val hasSelection = selStart >= 0 && selEnd != selStart
+        val hasText = hasSelection || selStart > 0 || selEnd > 0 || run {
+            val ic = currentInputConnection ?: return@run false
+            (selStart < 0 && !ic.getTextBeforeCursor(1, 0).isNullOrEmpty()) || !ic.getTextAfterCursor(1, 0).isNullOrEmpty()
+        }
+        textEditState.fieldChanged(hasText)
+        p.selecting = textEditState.selecting
+        p.setField(hasText, hasSelection)
     }
 
     override fun onTextEdit(action: TextEditAction) {
