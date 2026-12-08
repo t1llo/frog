@@ -8,6 +8,12 @@ and google_sans_flex_medium.ttf (wght 485, wdth 100, opsz 15), and "Frog Key San
 other locations of the variable font, scaled or raised. They are Modified Versions under the
 licence below and keep its terms; no Reserved Font Name is declared.
 
+Its suggestion strip uses two more static instances of the same variable font, built the same
+way (companion/android/tools/strip_font/instance_strip_font.py) and named "Frog Strip Sans":
+strip_chip.ttf (wght 450, wdth 86, opsz 15) for the clip chip's label and strip_word.ttf
+(wght 344, wdth 85, opsz 15) for the suggestion words. They are Modified Versions under the
+licence below too.
+
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:
 https://openfontlicense.org

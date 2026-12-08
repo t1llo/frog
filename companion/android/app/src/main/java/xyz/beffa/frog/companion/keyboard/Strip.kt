@@ -14,7 +14,9 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import androidx.core.content.res.ResourcesCompat
 import androidx.core.graphics.ColorUtils
+import xyz.beffa.frog.companion.R
 import kotlin.math.round
 
 /**
@@ -194,9 +196,16 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
-    /** Chip labels: Gboard's regular 14.9 sp with a little air between letters. */
+    /**
+     * Gboard's strip text is not the key face's weight: its chip label is heavier and its suggestion
+     * words lighter. Like the key face, the device's Google Sans Text when it has one, otherwise Frog
+     * Strip Sans, static Google Sans Flex instances fitted to each (tools/strip_font).
+     */
+    private val chipFace: Typeface = stripFace(R.font.strip_chip)
+    private val wordFace: Typeface = stripFace(R.font.strip_word)
+    /** Chip labels: Gboard's 14.9 sp (scaled like the chip) with a little air between letters. */
     private val chipPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = theme.keyFace
+        typeface = chipFace
         textSize = theme.sp(StripGeometry.CHIP_TEXT_SP)
         letterSpacing = StripGeometry.CHIP_LETTER_SPACING
     }
@@ -215,7 +224,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     private enum class Area { BACK, MENU, MAC, TOOL, S0, S1, S2, CHIP, GEAR, CLIP_TOGGLE, CLIP_EDIT, CLIP_PIN, CLIP_DELETE, E0, REMOVE, DIGIT, MAC_TOGGLE }
 
     // Suggestion drawing state, reused so onDraw allocates nothing.
-    private val boldFace: Typeface = Typeface.create(theme.keyFace, 700, false)
+    private val boldFace: Typeface = Typeface.create(wordFace, 700, false)
     private val slotRect = RectF()
     private val sugFitSource = arrayOfNulls<String>(3)
     private val sugFitWidth = FloatArray(3)
@@ -291,6 +300,12 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
 
     /** Left edge of suggestion slot [i] (0..2); [i] = 3 gives the right edge of the last slot. */
     private fun slotEdge(i: Int): Float = geometry.slotEdge(i)
+
+    /** A Google Sans Text face of the device, else the bundled [res], else the key face. */
+    private fun stripFace(res: Int): Typeface =
+        Typeface.create("google-sans-text", Typeface.NORMAL).takeIf { it != Typeface.DEFAULT }
+            ?: runCatching { ResourcesCompat.getFont(context, res) }.getOrNull()
+            ?: theme.keyFace
 
     /** Where the "Remove suggestion" pill sits: centred over the suggestion span. */
     private fun removeBounds(out: RectF) {
@@ -762,7 +777,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
             if (word.isEmpty()) continue
             if (pressedArea == Area.entries[Area.S0.ordinal + i]) drawPressed(canvas, left, right)
             val bold = i == autoIndex
-            textPaint.typeface = if (bold) boldFace else theme.keyFace
+            textPaint.typeface = if (bold) boldFace else wordFace
             val shown = fitSuggestion(i, word, right - left - theme.dp(12f * s), bold)
             textPaint.textScaleX = sugFitScale[i]
             val tw = textPaint.measureText(shown)
