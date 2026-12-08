@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- A password manager's suggestion in Frog Keyboard's strip: a capsule like the clip chip. -->
+<!-- A password manager's suggestion in Frog Keyboard's strip: a key-coloured chip like the clip chip (8 dp corners). -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
     <solid android:color="@color/keyboard_chip" />
-    <corners android:radius="16dp" />
+    <corners android:radius="8dp" />
 </shape>

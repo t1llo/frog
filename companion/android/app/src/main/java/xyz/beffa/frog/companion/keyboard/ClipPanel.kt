@@ -5,34 +5,108 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapShader
 import android.graphics.Canvas
+import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
 import android.text.TextUtils
 import android.util.LruCache
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
+
+/**
+ * What the clipboard panel shows, kept free of Android so it is unit-tested: Gboard's three states
+ * (off: the "turn on" card and tips; on and empty: tips; with clips: pinned, then recent) and its
+ * staggered two-column placement.
+ */
+object ClipPanelModel {
+    enum class Section { OFF_CARD, TIPS, PINNED, RECENT }
+
+    /** The panel's sections, top to bottom. */
+    fun sections(enabled: Boolean, pinned: Int, recent: Int): List<Section> = when {
+        !enabled -> listOf(Section.OFF_CARD, Section.TIPS)
+        pinned == 0 && recent == 0 -> listOf(Section.TIPS)
+        pinned == 0 -> listOf(Section.RECENT)
+        recent == 0 -> listOf(Section.PINNED)
+        else -> listOf(Section.PINNED, Section.RECENT)
+    }
+
+    /** The small label over [section], or null: recent clips are labelled only below pinned ones. */
+    fun label(section: Section, sections: List<Section>): String? = when (section) {
+        Section.OFF_CARD -> null
+        Section.TIPS -> "TIPS"
+        Section.PINNED -> "PINNED"
+        Section.RECENT -> if (Section.PINNED in sections) "RECENT" else null
+    }
+
+    enum class TipIcon { CLIP, PIN, EDIT, MAC }
+    data class Tip(val icon: TipIcon, val text: String)
+
+    /** Frog's own tips; the last one is about the Mac and says how to get its copies when not paired. */
+    fun tips(paired: Boolean): List<Tip> = listOf(
+        Tip(TipIcon.CLIP, "Anything you copy is kept here for an hour. Tap a clip to paste it."),
+        Tip(TipIcon.PIN, "Touch and hold a clip to pin it, so it stays."),
+        Tip(TipIcon.EDIT, "Use the pencil to select several clips at once."),
+        Tip(
+            TipIcon.MAC,
+            if (paired) "Copies from your Mac appear here too." else "Pair your Mac in the Frog app to see its copies here too.",
+        ),
+    )
+
+    /**
+     * Gboard's staggered grid: each tile, in order, goes to the shorter column (the left one on a tie).
+     * Writes each tile's column (0 or 1) and top into [columns] and [tops] and returns the grid's height.
+     */
+    fun place(heights: IntArray, count: Int, gap: Int, columns: IntArray, tops: IntArray): Int {
+        var left = 0
+        var right = 0
+        for (i in 0 until count) {
+            if (left <= right) {
+                columns[i] = 0
+                tops[i] = left
+                left += heights[i] + gap
+            } else {
+                columns[i] = 1
+                tops[i] = right
+                right += heights[i] + gap
+            }
+        }
+        val tallest = maxOf(left, right)
+        return if (tallest > 0) tallest - gap else 0
+    }
+}
 
 /**
  * Gboard's clipboard panel, in the keys' place. The header (drawn by [Strip]) has the back circle,
- * "Clipboard", the on/off switch and the edit pencil. Below: a dismissible tips card, a Pinned
- * section and the recent clips, as 2-column tiles. Tap pastes and keeps the panel open (paste more),
- * touch and hold opens Pin / Delete (plus Frog's "Send to Mac"), and the pencil switches to
- * multi-select for pinning or deleting several at once. Clips from the Mac carry a small Mac label.
+ * "Clipboard", the on/off switch and the edit pencil. Below, as on Gboard: while the clipboard is off a
+ * card offering to turn it on (pointing at the switch) and the tips; while it is on and empty only
+ * the tips; otherwise the pinned and recent clips as a staggered 2-column grid. Tap pastes and keeps
+ * the panel open, touch and hold offers Pin / Delete (plus Frog's "Send to Mac"), and the pencil
+ * selects several clips for the header's pin and delete. Clips from the Mac carry the green Mac glyph.
  */
 @SuppressLint("ViewConstructor")
 class ClipPanel(
@@ -45,20 +119,16 @@ class ClipPanel(
         fun onPickClip(entry: ClipEntry)
         fun onTogglePin(entry: ClipEntry)
         fun onDeleteClip(entry: ClipEntry)
-        fun onClearUnpinned()
         fun onCloseClipPanel()
         /** The off-state's "Turn on clipboard" button. */
         fun onEnableClipboard() {}
-        fun onDismissClipTip() {}
         fun onSendClipToMac(entry: ClipEntry) {}
         /** Edit mode's selection changed; the header shows the count. */
         fun onClipSelectionChanged(count: Int) {}
     }
 
     private var entries: List<ClipEntry> = emptyList()
-    private var macName: String? = null
     private var enabled = true
-    private var showTip = false
     private var paired = false
 
     var editing = false
@@ -67,8 +137,7 @@ class ClipPanel(
 
     private val content = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        val p = theme.dp(8f).toInt()
-        setPadding(p, theme.dp(4f).toInt(), p, theme.dp(10f).toInt())
+        setPadding(0, 0, 0, theme.dp(8f).toInt())
     }
     private val scroll = ScrollView(context).apply {
         isVerticalScrollBarEnabled = true
@@ -86,6 +155,25 @@ class ClipPanel(
         set(value) { if (field != value) { field = value; requestLayout() } }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    // Shared drawing state: every view below draws on the main thread, one at a time.
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    /** Tile text: 14 sp regular ink, as Gboard's clips and tips. */
+    private val tilePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = theme.keyFace
+        textSize = theme.sp(14f)
+        color = theme.ink
+    }
+    private val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = theme.keyFace
+        textSize = theme.sp(12f)
+        letterSpacing = 0.1f
+        color = ColorUtils.blendARGB(theme.muted, theme.background, 0.15f)
+    }
+    private val tileLinePitch = theme.dp(64f / 3f)
+    private val gridMargin = theme.dp(20f / 3f)
+    private val gridGutter = theme.dp(28f / 3f)
+    private val gridGap = theme.dp(8f)
 
     init {
         setBackgroundColor(theme.background)
@@ -105,13 +193,10 @@ class ClipPanel(
         macName: String?,
         resetManage: Boolean = false,
         enabled: Boolean = true,
-        showTip: Boolean = false,
         paired: Boolean = false,
     ) {
         this.entries = items.take(MAX_ITEMS)
-        this.macName = macName
         this.enabled = enabled
-        this.showTip = showTip
         this.paired = paired
         if (resetManage) {
             setEditing(false)
@@ -136,245 +221,74 @@ class ClipPanel(
 
     private fun render() {
         content.removeAllViews()
-        if (!enabled) {
-            content.addView(offState())
-            return
-        }
-        if (showTip && !editing) content.addView(tipCard())
-        if (editing && entries.isNotEmpty()) content.addView(editBar())
-
-        val pinned = entries.filter { it.pinned }
-        val recent = entries.filter { !it.pinned }
-        if (entries.isEmpty()) {
-            content.addView(emptyText("Copied text and images appear here"))
-            return
-        }
-        if (pinned.isNotEmpty()) {
-            content.addView(sectionHeader("Pinned", ToolbarIcons.Kind.PIN))
-            content.addView(twoColumnGrid(pinned))
-        }
-        if (recent.isNotEmpty()) {
-            if (pinned.isNotEmpty()) content.addView(sectionHeader("Recent", null))
-            content.addView(twoColumnGrid(recent))
+        val pinned = if (enabled) entries.filter { it.pinned } else emptyList()
+        val recent = if (enabled) entries.filter { !it.pinned } else emptyList()
+        val sections = ClipPanelModel.sections(enabled, pinned.size, recent.size)
+        var afterCard = false
+        for ((i, section) in sections.withIndex()) {
+            // Gboard: a first label's baseline sits 9 dp under the panel top, a later one's 17 dp under
+            // what came before it.
+            val label = ClipPanelModel.label(section, sections)
+            val topGap = if (i == 0 && !afterCard) LABEL_FIRST_DP else LABEL_NEXT_DP
+            if (label != null) content.addView(LabelView(label, theme.dp(topGap)))
+            when (section) {
+                ClipPanelModel.Section.OFF_CARD -> {
+                    content.addView(OffCard())
+                    afterCard = true
+                }
+                ClipPanelModel.Section.TIPS -> content.addView(grid(ClipPanelModel.tips(paired).map(::tipTile), label != null))
+                ClipPanelModel.Section.PINNED -> content.addView(grid(pinned.map(::clipTile), label != null))
+                ClipPanelModel.Section.RECENT -> content.addView(grid(recent.map(::clipTile), label != null))
+            }
         }
     }
 
     // region pieces
 
-    private fun offState(): View = LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL
-        gravity = Gravity.CENTER_HORIZONTAL
-        val p = theme.dp(24f).toInt()
-        setPadding(p, theme.dp(28f).toInt(), p, p)
-        addView(GlyphView(ToolbarIcons.Kind.CLIPBOARD, theme.muted, 32f), LinearLayout.LayoutParams(theme.dp(40f).toInt(), theme.dp(40f).toInt()))
-        addView(TextView(context).apply {
-            text = "Clipboard is off"
-            gravity = Gravity.CENTER
-            setTextColor(theme.ink)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            typeface = theme.keyMediumFace
-            setPadding(0, theme.dp(10f).toInt(), 0, theme.dp(4f).toInt())
-        })
-        addView(TextView(context).apply {
-            text = "Turn it on to keep what you copy for an hour and pin what you paste often. Clips from your Mac still wait in the bar."
-            gravity = Gravity.CENTER
-            setTextColor(theme.muted)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-        })
-        addView(
-            pill("Turn on clipboard", primary = true) { listener.onEnableClipboard() },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, theme.dp(40f).toInt()).apply { topMargin = theme.dp(16f).toInt() },
-        )
-    }
-
-    private fun tipCard(): View = LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL
-        val p = theme.dp(14f).toInt()
-        setPadding(p, p, p, theme.dp(6f).toInt())
-        background = GradientDrawable().apply {
-            cornerRadius = theme.dp(12f)
-            setColor(theme.specialKey)
-        }
-        addView(TextView(context).apply {
-            text = "Welcome to Clipboard"
-            setTextColor(theme.onSpecialKey)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
-            typeface = theme.keyMediumFace
-        })
-        addView(TextView(context).apply {
-            text = "Copied text and images appear here. Touch and hold a clip to pin it; unpinned clips are deleted after 1 hour. Copies from your Mac show up here too."
-            setTextColor(theme.onSpecialKey)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            setPadding(0, theme.dp(4f).toInt(), 0, 0)
-        })
-        addView(
-            textButton("Got it", theme.onSpecialKey) { listener.onDismissClipTip() },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, theme.dp(36f).toInt()).apply { gravity = Gravity.END },
-        )
+    private fun grid(tiles: List<TileView>, labelled: Boolean): View = StaggeredGrid().apply {
+        for (t in tiles) addView(t)
+        // Under a label the cards start 29 px (9.7 dp) below its baseline; without one, 8 dp down.
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            val m = theme.dp(2f).toInt()
-            setMargins(m, theme.dp(4f).toInt(), m, theme.dp(8f).toInt())
+            topMargin = theme.dp(if (labelled) 29f / 3f else 8f).roundToInt()
         }
     }
 
-    private fun editBar(): View = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(0, 0, 0, theme.dp(4f).toInt())
-        val allSelected = selected.size == entries.size
-        addView(textButton(if (allSelected) "Select none" else "Select all", theme.accent) {
-            if (allSelected) selected.clear() else entries.mapTo(selected) { it.id }
-            listener.onClipSelectionChanged(selected.size)
-            render()
-        })
-        addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
-        if (entries.any { !it.pinned }) {
-            addView(textButton("Clear recent", theme.accent) { listener.onClearUnpinned() })
-        }
+    private fun tipTile(tip: ClipPanelModel.Tip): TileView = TileView(tip.text, tip.icon, null).apply {
+        background = tileBackground(selected = false, ripple = false)
     }
 
-    private fun emptyText(text: String) = TextView(context).apply {
-        this.text = text
-        gravity = Gravity.CENTER
-        setTextColor(theme.muted)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        val p = theme.dp(28f).toInt()
-        setPadding(p, p, p, p)
-    }
-
-    private fun sectionHeader(title: String, icon: ToolbarIcons.Kind?): View = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(theme.dp(6f).toInt(), theme.dp(6f).toInt(), theme.dp(4f).toInt(), theme.dp(6f).toInt())
-        if (icon != null) {
-            addView(GlyphView(icon, theme.muted, 16f), LinearLayout.LayoutParams(theme.dp(18f).toInt(), theme.dp(18f).toInt()).apply {
-                marginEnd = theme.dp(6f).toInt()
-            })
-        }
-        addView(TextView(context).apply {
-            text = title
-            setTextColor(theme.muted)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            typeface = theme.keyMediumFace
-        })
-    }
-
-    /** Two columns of tiles; each goes to the shorter column so the grid stays balanced. */
-    private fun twoColumnGrid(items: List<ClipEntry>): View {
-        val gap = theme.dp(8f).toInt()
-        val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        val left = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        val right = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        row.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = gap / 2 })
-        row.addView(right, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = gap / 2 })
-        var leftWeight = 0
-        var rightWeight = 0
-        for (entry in items) {
-            val weight = estimatedLines(entry)
-            if (leftWeight <= rightWeight) {
-                left.addView(tile(entry))
-                leftWeight += weight
+    private fun clipTile(entry: ClipEntry): TileView = TileView(entry.text.orEmpty().trim().take(PREVIEW_CHARS), null, entry).apply {
+        isSelectedClip = entry.id in selected
+        background = tileBackground(isSelectedClip, ripple = true)
+        isClickable = true
+        isLongClickable = true
+        contentDescription = if (entry.isImage) entry.imageName ?: "Image" else entry.text?.take(80)
+        setOnClickListener {
+            tick(this)
+            if (editing) {
+                if (!selected.remove(entry.id)) selected.add(entry.id)
+                isSelectedClip = entry.id in selected
+                background = tileBackground(isSelectedClip, ripple = true)
+                listener.onClipSelectionChanged(selected.size)
             } else {
-                right.addView(tile(entry))
-                rightWeight += weight
+                listener.onPickClip(entry)
             }
         }
-        return row
+        setOnLongClickListener {
+            if (theme.vibrateEnabled) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            if (!editing) showMenu(entry, this)
+            true
+        }
+        if (entry.isImage) loadThumb(entry.imageUri, this)
     }
 
-    private fun estimatedLines(e: ClipEntry): Int = if (e.isImage) 4 else (1 + (e.text?.length ?: 0) / 22).coerceAtMost(3) + if (e.fromMac) 1 else 0
-
-    private fun tile(entry: ClipEntry): View {
-        val isSelected = entry.id in selected
-        val box = FrameLayout(context).apply {
-            val shape = GradientDrawable().apply {
-                cornerRadius = theme.dp(8f)
-                setColor(if (isSelected) ColorUtils.blendARGB(theme.key, theme.accent, 0.18f) else theme.key)
-                if (isSelected) setStroke(theme.dp(2f).toInt(), theme.accent)
-            }
-            background = RippleDrawable(ColorStateList.valueOf(theme.pressedKey), shape, null)
-            isClickable = true
-            isLongClickable = true
-            setOnClickListener {
-                tick(this)
-                if (editing) {
-                    if (!selected.remove(entry.id)) selected.add(entry.id)
-                    listener.onClipSelectionChanged(selected.size)
-                    render()
-                } else {
-                    listener.onPickClip(entry)
-                }
-            }
-            setOnLongClickListener {
-                if (theme.vibrateEnabled) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                if (!editing) showMenu(entry, this)
-                true
-            }
+    private fun tileBackground(selected: Boolean, ripple: Boolean): android.graphics.drawable.Drawable {
+        val shape = GradientDrawable().apply {
+            cornerRadius = theme.dp(8f)
+            setColor(if (selected) ColorUtils.blendARGB(theme.key, theme.accent, 0.18f) else theme.key)
+            if (selected) setStroke(theme.dp(2f).toInt(), theme.accent)
         }
-        val inner = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            val ph = theme.dp(12f).toInt()
-            setPadding(ph, theme.dp(10f).toInt(), ph, theme.dp(10f).toInt())
-        }
-        box.addView(inner, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-
-        if (entry.isImage) {
-            val image = ImageView(context).apply {
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                clipToOutline = true
-                outlineProvider = object : android.view.ViewOutlineProvider() {
-                    override fun getOutline(v: View, outline: android.graphics.Outline) {
-                        outline.setRoundRect(0, 0, v.width, v.height, theme.dp(6f))
-                    }
-                }
-                setBackgroundColor(theme.card)
-            }
-            inner.addView(image, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, theme.dp(76f).toInt()))
-            loadThumb(entry.imageUri, image)
-        } else {
-            inner.addView(TextView(context).apply {
-                text = entry.text.orEmpty().trim().take(PREVIEW_CHARS)
-                setTextColor(theme.ink)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                typeface = theme.keyFace
-                maxLines = 3
-                ellipsize = TextUtils.TruncateAt.END
-            })
-        }
-        if (entry.fromMac) {
-            // Frog extra: where the clip came from.
-            inner.addView(LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, theme.dp(6f).toInt(), 0, 0)
-                addView(GlyphView(ToolbarIcons.Kind.MAC, theme.good, 15f), LinearLayout.LayoutParams(theme.dp(16f).toInt(), theme.dp(16f).toInt()).apply {
-                    marginEnd = theme.dp(5f).toInt()
-                })
-                addView(TextView(context).apply {
-                    text = macName ?: "Mac"
-                    setTextColor(theme.good)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                    typeface = theme.keyMediumFace
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                })
-            })
-        }
-        if (editing) {
-            box.addView(SelectDot(isSelected), LayoutParams(theme.dp(22f).toInt(), theme.dp(22f).toInt(), Gravity.TOP or Gravity.END).apply {
-                setMargins(0, theme.dp(6f).toInt(), theme.dp(6f).toInt(), 0)
-            })
-            if (!entry.isImage) inner.setPadding(inner.paddingLeft, inner.paddingTop, theme.dp(30f).toInt(), inner.paddingBottom)
-        } else if (entry.pinned) {
-            box.addView(GlyphView(ToolbarIcons.Kind.PIN_FILLED, theme.muted, 14f), LayoutParams(theme.dp(18f).toInt(), theme.dp(18f).toInt(), Gravity.TOP or Gravity.END).apply {
-                setMargins(0, theme.dp(6f).toInt(), theme.dp(6f).toInt(), 0)
-            })
-            if (!entry.isImage) inner.setPadding(inner.paddingLeft, inner.paddingTop, theme.dp(26f).toInt(), inner.paddingBottom)
-        }
-        box.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = theme.dp(8f).toInt()
-        }
-        return box
+        return if (ripple) RippleDrawable(ColorStateList.valueOf(theme.pressedKey), shape, null) else shape
     }
 
     // endregion
@@ -456,49 +370,363 @@ class ClipPanel(
 
     // endregion
 
-    // region small views
+    // region views
 
     private fun tick(v: View) {
         if (theme.vibrateEnabled) v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
     }
 
-    private fun textButton(label: String, color: Int, onClick: () -> Unit): TextView = TextView(context).apply {
-        text = label
-        gravity = Gravity.CENTER
-        setTextColor(color)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        typeface = theme.keyMediumFace
-        val ph = theme.dp(12f).toInt()
-        setPadding(ph, theme.dp(8f).toInt(), ph, theme.dp(8f).toInt())
-        background = RippleDrawable(
-            ColorStateList.valueOf(theme.pressedKey),
-            null,
-            GradientDrawable().apply { cornerRadius = theme.dp(18f); setColor(0xFFFFFFFF.toInt()) },
-        )
-        isClickable = true
-        setOnClickListener {
-            tick(this)
-            onClick()
+    /** Cap height of [face] per px of text size, measured once per face. */
+    private fun capRatio(face: Typeface): Float {
+        val p = Paint()
+        p.typeface = face
+        p.textSize = 1000f
+        val b = Rect()
+        p.getTextBounds("H", 0, 1, b)
+        return (b.height() / 1000f).takeIf { it in 0.3f..0.95f } ?: 0.711f
+    }
+
+    /** A section's small label ("TIPS"), its baseline [baselineFromTop] px under the view's top. */
+    @SuppressLint("ViewConstructor")
+    private inner class LabelView(private val text: String, private val baselineFromTop: Float) : View(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) =
+            setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), baselineFromTop.roundToInt())
+
+        override fun onDraw(canvas: Canvas) {
+            canvas.drawText(text, theme.dp(10f), baselineFromTop, labelPaint)
         }
     }
 
-    private fun pill(label: String, primary: Boolean, onClick: () -> Unit): TextView = TextView(context).apply {
-        text = label
-        gravity = Gravity.CENTER
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        typeface = theme.keyMediumFace
-        val ph = theme.dp(20f).toInt()
-        setPadding(ph, 0, ph, 0)
-        setTextColor(if (primary) theme.onAccent else theme.onSpecialKey)
-        val shape = GradientDrawable().apply {
-            cornerRadius = theme.dp(20f)
-            setColor(if (primary) theme.accent else theme.specialKey)
+    /**
+     * Gboard's two columns: 6.7 dp side margins, a 9.3 dp gutter and 8 dp between cards; each card goes
+     * to the shorter column ([ClipPanelModel.place]).
+     */
+    @SuppressLint("ViewConstructor")
+    private inner class StaggeredGrid : ViewGroup(context) {
+        private var heights = IntArray(0)
+        private var columns = IntArray(0)
+        private var tops = IntArray(0)
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val w = MeasureSpec.getSize(widthMeasureSpec)
+            val colW = ((w - 2 * gridMargin - gridGutter) / 2f).toInt().coerceAtLeast(0)
+            val n = childCount
+            if (heights.size < n) {
+                heights = IntArray(n)
+                columns = IntArray(n)
+                tops = IntArray(n)
+            }
+            val childW = MeasureSpec.makeMeasureSpec(colW, MeasureSpec.EXACTLY)
+            val childH = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+            for (i in 0 until n) {
+                val c = getChildAt(i)
+                c.measure(childW, childH)
+                heights[i] = c.measuredHeight
+            }
+            val h = ClipPanelModel.place(heights, n, gridGap.roundToInt(), columns, tops)
+            setMeasuredDimension(w, h)
         }
-        background = RippleDrawable(ColorStateList.valueOf(theme.pressedSpecialKey), shape, null)
-        isClickable = true
-        setOnClickListener {
-            tick(this)
-            onClick()
+
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            val w = r - l
+            val colW = ((w - 2 * gridMargin - gridGutter) / 2f).toInt().coerceAtLeast(0)
+            val leftX = gridMargin.roundToInt()
+            val rightX = (w - gridMargin).roundToInt() - colW
+            for (i in 0 until childCount) {
+                val c = getChildAt(i)
+                val x = if (columns[i] == 0) leftX else rightX
+                c.layout(x, tops[i], x + c.measuredWidth, tops[i] + c.measuredHeight)
+            }
+        }
+    }
+
+    /**
+     * One card of the grid: a tip (a tonal circle with its glyph above the text) or a clip (up to four
+     * lines, or a picture filling the card), Gboard's 8 dp corners, 14 sp text 12 dp in, lines 21.3 dp
+     * apart and 18 dp under the last one. A clip's badges (pinned, from the Mac) or, while selecting,
+     * its check sit top right. Everything is laid out in onMeasure; onDraw only draws.
+     */
+    @SuppressLint("ViewConstructor")
+    private inner class TileView(
+        private val text: String,
+        private val tipIcon: ClipPanelModel.TipIcon?,
+        private val entry: ClipEntry?,
+    ) : View(context) {
+        var isSelectedClip = false
+            set(value) { if (field != value) { field = value; invalidate() } }
+
+        private var layout: StaticLayout? = null
+        private var layoutWidth = -1
+        private var firstBaseline = 0f
+        private var bitmap: Bitmap? = null
+        private val shaderMatrix = Matrix()
+        private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        private val bounds = RectF()
+
+        private val isImage get() = entry?.isImage == true
+        private val badges get() = entry != null && (entry.pinned || entry.fromMac)
+
+        fun setBitmap(bmp: Bitmap) {
+            bitmap = bmp
+            bitmapPaint.shader = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            fitBitmap()
+            invalidate()
+        }
+
+        /** Centre-crops the picture into the card. */
+        private fun fitBitmap() {
+            val bmp = bitmap ?: return
+            if (width <= 0 || height <= 0) return
+            val scale = maxOf(width / bmp.width.toFloat(), height / bmp.height.toFloat())
+            shaderMatrix.setScale(scale, scale)
+            shaderMatrix.postTranslate((width - bmp.width * scale) / 2f, (height - bmp.height * scale) / 2f)
+            bitmapPaint.shader?.setLocalMatrix(shaderMatrix)
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            bounds.set(0f, 0f, w.toFloat(), h.toFloat())
+            fitBitmap()
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val w = MeasureSpec.getSize(widthMeasureSpec)
+            if (isImage) {
+                setMeasuredDimension(w, theme.dp(IMAGE_TILE_DP).roundToInt())
+                return
+            }
+            val padStart = theme.dp(12f)
+            val padEnd = theme.dp(if (badges || editing) 34f else 12f)
+            val avail = (w - padStart - padEnd).toInt().coerceAtLeast(1)
+            if (layout == null || layoutWidth != avail) {
+                val fm = tilePaint.fontMetricsInt
+                val extra = tileLinePitch - (fm.descent - fm.ascent)
+                layout = StaticLayout.Builder.obtain(text, 0, text.length, tilePaint, avail)
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                    .setIncludePad(false)
+                    .setLineSpacing(extra, 1f)
+                    .setMaxLines(if (tipIcon != null) TIP_MAX_LINES else CLIP_MAX_LINES)
+                    .setEllipsize(TextUtils.TruncateAt.END)
+                    .build()
+                layoutWidth = avail
+            }
+            // Gboard: a tip's first line sits 27.3 dp under its 22 dp circle (12 dp in), a clip's 26 dp
+            // under the card top; the card ends 18 dp under the last baseline.
+            firstBaseline = if (tipIcon != null) theme.dp(12f + 22f + 82f / 3f) else theme.dp(CLIP_FIRST_BASELINE_DP)
+            val lines = layout?.lineCount ?: 1
+            val h = firstBaseline + (lines - 1) * tileLinePitch + theme.dp(18f)
+            setMeasuredDimension(w, h.roundToInt())
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            if (isImage) {
+                if (bitmap != null) {
+                    val r = theme.dp(8f)
+                    canvas.drawRoundRect(bounds, r, r, bitmapPaint)
+                }
+            } else {
+                if (tipIcon != null) drawTipIcon(canvas, tipIcon)
+                val l = layout
+                if (l != null) {
+                    canvas.save()
+                    canvas.translate(theme.dp(12f), firstBaseline - l.getLineBaseline(0))
+                    l.draw(canvas)
+                    canvas.restore()
+                }
+            }
+            val e = entry ?: return
+            val cy = theme.dp(6f + 11f)
+            var cx = width - theme.dp(6f + 11f)
+            if (editing) {
+                drawSelectDot(canvas, cx, cy, isSelectedClip)
+                return
+            }
+            if (e.pinned) {
+                drawBadge(canvas, cx, cy) { x -> ToolbarIcons.draw(canvas, ToolbarIcons.Kind.PIN_FILLED, x, cy, theme.dp(14f), theme.muted, fill) }
+                cx -= theme.dp(22f)
+            }
+            if (e.fromMac) {
+                drawBadge(canvas, cx, cy) { x -> ChipGlyphs.draw(canvas, ChipGlyphs.Kind.MAC, x, cy, theme.dp(14f), theme.good, fill) }
+            }
+        }
+
+        /** Over a picture a badge gets a key-coloured disc so it stays readable. */
+        private inline fun drawBadge(canvas: Canvas, cx: Float, cy: Float, glyph: (Float) -> Unit) {
+            if (isImage) {
+                fill.color = theme.key
+                canvas.drawCircle(cx, cy, theme.dp(11f), fill)
+            }
+            glyph(cx)
+        }
+
+        private fun drawTipIcon(canvas: Canvas, icon: ClipPanelModel.TipIcon) {
+            val cx = theme.dp(12f + 11f)
+            val cy = theme.dp(12f + 11f)
+            fill.color = theme.specialKey
+            canvas.drawCircle(cx, cy, theme.dp(11f), fill)
+            val tint = ColorUtils.blendARGB(theme.accent, theme.muted, 0.4f)
+            val box = theme.dp(14f)
+            when (icon) {
+                ClipPanelModel.TipIcon.CLIP -> ChipGlyphs.draw(canvas, ChipGlyphs.Kind.CLIP, cx, cy, box, tint, fill)
+                ClipPanelModel.TipIcon.PIN -> ToolbarIcons.draw(canvas, ToolbarIcons.Kind.PIN, cx, cy, box, tint, fill)
+                ClipPanelModel.TipIcon.EDIT -> ToolbarIcons.draw(canvas, ToolbarIcons.Kind.PENCIL, cx, cy, box, tint, fill)
+                ClipPanelModel.TipIcon.MAC -> ChipGlyphs.draw(canvas, ChipGlyphs.Kind.MAC, cx, cy, box, tint, fill)
+            }
+        }
+
+        private fun drawSelectDot(canvas: Canvas, cx: Float, cy: Float, on: Boolean) {
+            val r = theme.dp(9.5f)
+            if (on) {
+                fill.color = theme.accent
+                canvas.drawCircle(cx, cy, r, fill)
+                ToolbarIcons.draw(canvas, ToolbarIcons.Kind.CHECK, cx, cy, theme.dp(16f), theme.onAccent, fill)
+            } else {
+                if (isImage) {
+                    fill.color = theme.key
+                    canvas.drawCircle(cx, cy, r, fill)
+                }
+                fill.style = Paint.Style.STROKE
+                fill.strokeWidth = theme.dp(1.8f)
+                fill.color = theme.muted
+                canvas.drawCircle(cx, cy, r, fill)
+                fill.style = Paint.Style.FILL
+            }
+        }
+    }
+
+    /**
+     * The card shown while the clipboard is off: lined-clipboard glyph, a title, a line on what turning
+     * it on does and the "Turn on clipboard" pill, to Gboard's measured layout. A 45° pointer joins it to
+     * the switch in the header (the strip draws the pointer's upper part).
+     */
+    @SuppressLint("ViewConstructor")
+    private inner class OffCard : View(context) {
+        private val titleFace = theme.keyMediumFace
+        private val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = titleFace
+            textSize = theme.sp(12f) / capRatio(titleFace)
+            color = theme.ink
+        }
+        private val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = theme.keyFace
+            textSize = theme.sp(12f)
+            color = theme.hintInk
+        }
+        private val pillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = theme.keyMediumFace
+            textSize = theme.sp(14f)
+            color = ColorUtils.blendARGB(theme.accent, theme.ink, 0.35f)
+        }
+        private val pillTextWidth = pillPaint.measureText(PILL)
+        private val card = RectF()
+        private val pill = RectF()
+        private val pointer = Path()
+        private var body: StaticLayout? = null
+        private var titleBaseline = 0f
+        private var bodyBaseline = 0f
+        private var pillPressed = false
+        private val bodyPitch = theme.dp(21f)
+
+        init {
+            isClickable = true
+            contentDescription = "$TITLE. $BODY"
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val w = MeasureSpec.getSize(widthMeasureSpec)
+            val cardTop = theme.dp(1f)
+            card.set(gridMargin, cardTop, w - gridMargin, 0f)
+            val avail = (card.width() - theme.dp(32f)).toInt().coerceAtLeast(1)
+            if (body?.width != avail) {
+                val fm = bodyPaint.fontMetricsInt
+                body = StaticLayout.Builder.obtain(BODY, 0, BODY.length, bodyPaint, avail)
+                    .setIncludePad(false)
+                    .setLineSpacing(bodyPitch - (fm.descent - fm.ascent), 1f)
+                    .build()
+            }
+            titleBaseline = cardTop + theme.dp(92f / 3f)
+            bodyBaseline = titleBaseline + theme.dp(33f)
+            val lastBody = bodyBaseline + ((body?.lineCount ?: 1) - 1) * bodyPitch
+            val pillTop = lastBody + theme.dp(65f / 3f)
+            val pillRight = card.right - theme.dp(10f)
+            pill.set(pillRight - pillTextWidth - theme.dp(48f), pillTop, pillRight, pillTop + theme.dp(34f))
+            card.bottom = pill.bottom + theme.dp(14f)
+            buildPointer(w, cardTop)
+            setMeasuredDimension(w, card.bottom.roundToInt())
+        }
+
+        /** The pointer's lower part, from the panel top down into the card, under the switch. */
+        private fun buildPointer(w: Int, cardTop: Float) {
+            val g = StripGeometry(w.toFloat(), theme.stripHeight, theme.density, theme.widthScale, theme.stripRowCenter, theme.metrics.sidePad)
+            val x = g.clipToggleX
+            val half = theme.stripHeight - g.clipPointerTipY
+            val bottom = cardTop + theme.dp(2f)
+            pointer.rewind()
+            pointer.moveTo(x - half, 0f)
+            pointer.lineTo(x + half, 0f)
+            pointer.lineTo(x + half + bottom, bottom)
+            pointer.lineTo(x - half - bottom, bottom)
+            pointer.close()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            fill.color = theme.key
+            canvas.drawPath(pointer, fill)
+            val r = theme.dp(20f)
+            canvas.drawRoundRect(card, r, r, fill)
+
+            ChipGlyphs.draw(canvas, ChipGlyphs.Kind.CLIP, card.left + theme.dp(26.8f), card.top + theme.dp(24.3f), theme.dp(19.5f), theme.accent, fill)
+            canvas.drawText(TITLE, card.left + theme.dp(48f), titleBaseline, titlePaint)
+            body?.let {
+                canvas.save()
+                canvas.translate(card.left + theme.dp(16f), bodyBaseline - it.getLineBaseline(0))
+                it.draw(canvas)
+                canvas.restore()
+            }
+            fill.color = if (pillPressed) theme.pressedSpecialKey else theme.specialKey
+            val pr = pill.height() / 2f
+            canvas.drawRoundRect(pill, pr, pr, fill)
+            pillPaint.getFontMetrics(fm)
+            canvas.drawText(PILL, pill.centerX() - pillTextWidth / 2f, pill.centerY() - (fm.ascent + fm.descent) / 2f, pillPaint)
+        }
+
+        private val fm = Paint.FontMetrics()
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            val inside = event.x >= pill.left - theme.dp(4f) && event.x <= pill.right + theme.dp(4f) &&
+                event.y >= pill.top - theme.dp(6f) && event.y <= pill.bottom + theme.dp(6f)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    if (!inside) return false
+                    pillPressed = true
+                    invalidate()
+                }
+                MotionEvent.ACTION_MOVE -> if (!inside && pillPressed) {
+                    pillPressed = false
+                    invalidate()
+                }
+                MotionEvent.ACTION_UP -> {
+                    val fire = pillPressed && inside
+                    pillPressed = false
+                    invalidate()
+                    if (fire) {
+                        tick(this)
+                        listener.onEnableClipboard()
+                    }
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    pillPressed = false
+                    invalidate()
+                }
+            }
+            return true
+        }
+
+        override fun performClick(): Boolean {
+            super.performClick()
+            listener.onEnableClipboard()
+            return true
         }
     }
 
@@ -510,35 +738,14 @@ class ClipPanel(
         }
     }
 
-    @SuppressLint("ViewConstructor")
-    private inner class SelectDot(private val on: Boolean) : View(context) {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        override fun onDraw(canvas: Canvas) {
-            val cx = width / 2f
-            val cy = height / 2f
-            val r = width / 2f - theme.dp(1.5f)
-            if (on) {
-                paint.color = theme.accent
-                canvas.drawCircle(cx, cy, r, paint)
-                ToolbarIcons.draw(canvas, ToolbarIcons.Kind.CHECK, cx, cy, theme.dp(16f), theme.onAccent, paint)
-            } else {
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = theme.dp(1.8f)
-                paint.color = theme.muted
-                canvas.drawCircle(cx, cy, r, paint)
-                paint.style = Paint.Style.FILL
-            }
-        }
-    }
-
     // endregion
 
     // region thumbnails (decoded off the main thread, cached)
 
-    private fun loadThumb(uriStr: String?, into: ImageView) {
+    private fun loadThumb(uriStr: String?, into: TileView) {
         val key = uriStr ?: return
         thumbs.get(key)?.let {
-            into.setImageBitmap(it)
+            into.setBitmap(it)
             return
         }
         into.tag = key
@@ -548,7 +755,7 @@ class ClipPanel(
             val bmp = decodeThumb(resolver, key, target)
             mainHandler.post {
                 if (bmp != null) thumbs.put(key, bmp)
-                if (into.tag == key && bmp != null) into.setImageBitmap(bmp)
+                if (into.tag == key && bmp != null) into.setBitmap(bmp)
             }
         }
     }
@@ -558,6 +765,15 @@ class ClipPanel(
     private companion object {
         const val MAX_ITEMS = 40
         const val PREVIEW_CHARS = 400
+        const val CLIP_MAX_LINES = 4
+        const val TIP_MAX_LINES = 8
+        const val CLIP_FIRST_BASELINE_DP = 26f
+        const val IMAGE_TILE_DP = 96f
+        const val LABEL_FIRST_DP = 9f
+        const val LABEL_NEXT_DP = 17f
+        const val TITLE = "Clipboard is off"
+        const val BODY = "Turn it on to keep what you copy for an hour and pin the clips you paste often."
+        const val PILL = "Turn on clipboard"
         val decoder = Executors.newSingleThreadExecutor { r -> Thread(r, "frog-clip-thumbs").apply { isDaemon = true } }
         val thumbs = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
             override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
