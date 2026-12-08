@@ -106,7 +106,10 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         } else {
             ColorUtils.blendARGB(theme.hintInk, gridBg, 0.27f)
         }
-    private val markColor = labelColor
+    /** The corner marks: the outline tone on Dynamic Color (measured), else the lighter blend as before. */
+    private val markColor =
+        if (theme.style == KeyboardThemeStyle.DYNAMIC && Build.VERSION.SDK_INT >= 31) labelColor
+        else ColorUtils.blendARGB(theme.hintInk, gridBg, 0.55f)
     private val iconColor = theme.hintInk
     /** A pressed or long-pressed cell: Gboard's state layer (#C6C6C8 on white, #424349 on near-black). */
     private val pressedCell = ColorUtils.blendARGB(gridBg, theme.ink, EmojiPanelLayout.PRESSED_INK)
@@ -336,32 +339,41 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
     private fun jumpTo(y: Int) {
         jumping = true
         // A jump does not wake the scroll thumb (Gboard's is gone from the People tab after its jump).
-        scroll.quiet = true
+        scroll.thumb.jumpStarted()
         scroll.scrollTo(0, y)
         // A zero-velocity fling from the new position replaces a running fling, so it cannot pull back.
+        // Its first computeScroll wakes the thumb too, so the gate stays quiet until that has run.
         scroll.fling(0)
-        scroll.quiet = false
+        scroll.thumb.jumpEnded()
         jumping = false
     }
 
     /**
      * The grid's scroll view. Its thumb wakes only when the panel opens ([showThumbOnOpen], held for
-     * [EmojiPanelLayout.OPEN_THUMB_MS]) and when the finger scrolls, never for a jump ([quiet]).
+     * [EmojiPanelLayout.OPEN_THUMB_MS]) and when the finger scrolls, never for a jump
+     * ([EmojiPanelLayout.ThumbGate]).
      */
     @SuppressLint("ViewConstructor")
     private inner class GridScroll : ScrollView(context) {
-        var quiet = false
-        private var openedAt = -1L
+        val thumb = EmojiPanelLayout.ThumbGate()
 
         fun showThumbOnOpen() {
-            openedAt = AnimationUtils.currentAnimationTimeMillis()
-            awakenScrollBars(EmojiPanelLayout.OPEN_THUMB_MS.toInt(), true)
+            super.awakenScrollBars(thumb.opened(AnimationUtils.currentAnimationTimeMillis()), true)
         }
 
         override fun awakenScrollBars(startDelay: Int, invalidate: Boolean): Boolean {
-            if (quiet) return false
-            val since = if (openedAt < 0) -1L else AnimationUtils.currentAnimationTimeMillis() - openedAt
-            return super.awakenScrollBars(EmojiPanelLayout.thumbDelay(startDelay, since), invalidate)
+            val delay = thumb.delayFor(startDelay, AnimationUtils.currentAnimationTimeMillis())
+            return delay >= 0 && super.awakenScrollBars(delay, invalidate)
+        }
+
+        override fun computeScroll() {
+            super.computeScroll()
+            thumb.scrollComputed()
+        }
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN) thumb.touched()
+            return super.onInterceptTouchEvent(ev)
         }
     }
 

@@ -249,6 +249,54 @@ object EmojiPanelLayout {
         return if (sinceOpen >= 0 && hold > requested) hold.toInt() else requested
     }
 
+    /**
+     * Decides which of the grid scroll view's thumb wake-ups to honour. A tab jump wakes the thumb
+     * twice: `scrollTo` does at once, and the zero-velocity fling that stops a running one does on the
+     * next frame, when `ScrollView.computeScroll` sees the scroller still running. So a jump stays
+     * quiet from [jumpStarted] until the first [scrollComputed] after [jumpEnded] (or a touch, which
+     * aborts that fling before it is computed). Opening ([opened]) always shows the thumb and holds it
+     * for [OPEN_THUMB_MS]; any other wake-up (the finger) gets the platform's delay.
+     */
+    class ThumbGate {
+        private var openedAt = -1L
+        private var quiet = false
+        private var settling = false
+
+        /** The panel opened at [now]: show the thumb (even mid-jump) for this many ms. */
+        fun opened(now: Long): Int {
+            openedAt = now
+            return OPEN_THUMB_MS.toInt()
+        }
+
+        fun jumpStarted() {
+            quiet = true
+            settling = false
+        }
+
+        /** The jump's own calls are done; its fling still wakes the thumb on the next computeScroll. */
+        fun jumpEnded() {
+            if (quiet) settling = true
+        }
+
+        /** After `ScrollView.computeScroll`: the jump's fling has been computed and has finished. */
+        fun scrollComputed() {
+            if (settling) {
+                settling = false
+                quiet = false
+            }
+        }
+
+        /** A finger went down on the grid: it aborts any pending fling, so stop swallowing wake-ups. */
+        fun touched() {
+            settling = false
+            quiet = false
+        }
+
+        /** The delay to show the thumb for a platform wake-up asking [requested] ms, or -1 to ignore it. */
+        fun delayFor(requested: Int, now: Long): Int =
+            if (quiet) -1 else thumbDelay(requested, if (openedAt < 0) -1L else now - openedAt)
+    }
+
     // Opening tab --------------------------------------------------------------------------------------
 
     const val TAB_RECENT = 0

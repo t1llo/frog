@@ -179,6 +179,43 @@ class EmojiPanelLayoutTest {
         assertEquals(300, EmojiPanelLayout.thumbDelay(300, -1L))
     }
 
+    @Test fun tabJumpNeverWakesTheThumbEvenOnItsFlingFrame() {
+        val gate = EmojiPanelLayout.ThumbGate()
+        gate.jumpStarted()
+        assertEquals("scrollTo's wake-up", -1, gate.delayFor(300, 10_000L))
+        gate.jumpEnded()
+        // ScrollView.computeScroll calls awakenScrollBars() before the override's scrollComputed() runs.
+        assertEquals("the zero-velocity fling's first computeScroll", -1, gate.delayFor(300, 10_016L))
+        gate.scrollComputed()
+        // After that frame the jump is over: a finger scroll gets the platform's delay again.
+        assertEquals(300, gate.delayFor(300, 10_200L))
+    }
+
+    @Test fun openingShowsTheThumbEvenRightAfterItsOwnJump() {
+        val gate = EmojiPanelLayout.ThumbGate()
+        // open() rebuilds (a jump to the opening section), then shows the thumb.
+        gate.jumpStarted()
+        gate.jumpEnded()
+        assertEquals(EmojiPanelLayout.OPEN_THUMB_MS.toInt(), gate.opened(5_000L))
+        assertEquals(-1, gate.delayFor(300, 5_016L))
+        gate.scrollComputed()
+        // A drag soon after opening keeps the opening hold; later ones get the platform's delay.
+        assertEquals((EmojiPanelLayout.OPEN_THUMB_MS - 500L).toInt(), gate.delayFor(300, 5_500L))
+        assertEquals(300, gate.delayFor(300, 9_000L))
+    }
+
+    @Test fun aTouchEndsAJumpsQuietWhenItsFlingWasNeverComputed() {
+        val gate = EmojiPanelLayout.ThumbGate()
+        gate.jumpStarted()
+        gate.jumpEnded()
+        // The finger's ACTION_DOWN aborts the fling before any frame computed it.
+        gate.touched()
+        assertEquals(300, gate.delayFor(300, 1_000L))
+        // A computeScroll with no jump pending changes nothing.
+        gate.scrollComputed()
+        assertEquals(300, gate.delayFor(300, 1_100L))
+    }
+
     /** The People tab's first cell, long-pressed at (71, 1413) in the captures: Gboard's popup. */
     private fun topRowPopup(anchorTop: Float = 1352f, rows: Int = 3, cols: Int = 6): EmojiPanelLayout.PopupBox {
         val density = 3f
