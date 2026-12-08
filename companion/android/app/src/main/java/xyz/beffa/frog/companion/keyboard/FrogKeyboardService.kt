@@ -733,7 +733,7 @@ class FrogKeyboardService :
             if (composing.isEmpty()) startWord()
             lastCommittedWord = null
             composing.append(text)
-            ic.setComposingText(composing, 1)
+            ic.setComposingText(composingText(composing), 1)
             beforeCursor.composing(composing.length)
         } else {
             ic.beginBatchEdit()
@@ -912,7 +912,7 @@ class FrogKeyboardService :
                 recordDelete(removed, wordGone = cut == 0)
                 composing.setLength(cut)
             }
-            ic.setComposingText(composing, 1)
+            ic.setComposingText(composingText(composing), 1)
             beforeCursor.composing(composing.length)
             if (composing.isEmpty()) updateAutoShift()
             requestStripRefresh()
@@ -1001,7 +1001,7 @@ class FrogKeyboardService :
                 clipChip.deleteUndo.unrecordLast(restore)
                 if (composing.isNotEmpty()) {
                     composing.append(restore)
-                    ic.setComposingText(composing, 1)
+                    ic.setComposingText(composingText(composing), 1)
                 } else {
                     ic.commitText(restore, 1)
                 }

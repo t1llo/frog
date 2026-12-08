@@ -217,6 +217,7 @@ An emulator has no paired Mac and no password manager, so the debug build can pr
 | C176 | Key preview popup: geometry | same | P3 | Geometry matches. The preview glyph uses theme.sp(30) (KeyboardView.kt:931), so it grows with the system font scale while key labels are dp. Gboard's preview does not scale. | |
 | C177 | Key pressed-state highlight | same | P3 | Feels equivalent. | |
 | C178 | Key sounds per key type | same | P3 | No volume slider, and repeats are silent (LatinIME plays thinned repeat feedback). Minor. | |
+| N17 | No underline under the word being typed | same | P1 | Fixed: setComposingText gets the word as a Spannable with no spans (composingText), so BaseInputConnection adds no default underline, in the app's process and in Frog's own playground. Compose and WebView fields draw their own composition underline either way. | r4 |
 
 ## Suggestions, autocorrect, next-word prediction, learning
 
