@@ -187,6 +187,8 @@ class FrogKeyboardService :
         val s = strip
         if (s != null && s.isAttachedToWindow && s.settleCursorDrag()) refreshStripNow()
     }
+    /** The debug build's fake Mac link ([KeyboardDemo]); always null in release. */
+    private var demoLink: CompanionStatus? = null
     /** The strip is rebuilt once per frame, after a key's edit reached the app ([refreshStrip]). */
     private val stripFrame: Choreographer.FrameCallback = Choreographer.FrameCallback { stripRefresher.frame() }
     private val stripRefresher: FrameCoalescer = FrameCoalescer(
@@ -496,6 +498,8 @@ class FrogKeyboardService :
         clipChip.onNewField()
         strip?.removeCallbacks(stripSettle)
         strip?.resetHold()
+        demoLink = KeyboardDemo.status(this)
+        KeyboardDemo.takeMacClip(this)?.let { clipChip.onMacClip(it, SystemClock.elapsedRealtime()) }
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
         val variation = info.inputType and InputType.TYPE_MASK_VARIATION
         val flags = info.inputType and InputType.TYPE_MASK_FLAGS
@@ -1506,11 +1510,14 @@ class FrogKeyboardService :
     }
 
     /** Green while the paired Mac is connected, amber while Frog is looking for it. */
-    private fun linkTone(): Strip.Tone = when {
-        !status.paired -> Strip.Tone.OFF
-        status.link == Link.WIFI || status.link == Link.BLUETOOTH -> Strip.Tone.GOOD
-        status.link == Link.SEARCHING -> Strip.Tone.WAITING
-        else -> Strip.Tone.OFF
+    private fun linkTone(): Strip.Tone {
+        val link = demoLink ?: status
+        return when {
+            !link.paired -> Strip.Tone.OFF
+            link.link == Link.WIFI || link.link == Link.BLUETOOTH -> Strip.Tone.GOOD
+            link.link == Link.SEARCHING -> Strip.Tone.WAITING
+            else -> Strip.Tone.OFF
+        }
     }
 
     private fun onLocalCopy(copy: ClipSync.Copy) {
@@ -1940,17 +1947,18 @@ class FrogKeyboardService :
     }
 
     private fun macState(): QuickPanel.MacState {
+        val link = demoLink ?: status
         val text = when {
-            !status.paired -> "Not paired"
-            status.link == Link.WIFI -> "Connected over Wi-Fi"
-            status.link == Link.BLUETOOTH -> "Connected over Bluetooth"
-            status.link == Link.SEARCHING -> "Looking for your Mac…"
-            status.link == Link.PAUSED -> "Paused"
+            !link.paired -> "Not paired"
+            link.link == Link.WIFI -> "Connected over Wi-Fi"
+            link.link == Link.BLUETOOTH -> "Connected over Bluetooth"
+            link.link == Link.SEARCHING -> "Looking for your Mac…"
+            link.link == Link.PAUSED -> "Paused"
             else -> "Not connected right now"
         }
         return QuickPanel.MacState(
-            paired = status.paired,
-            name = status.macName,
+            paired = link.paired,
+            name = link.macName,
             status = text,
             connected = linkTone() == Strip.Tone.GOOD,
             sendCopies = prefs.sendCopies,
