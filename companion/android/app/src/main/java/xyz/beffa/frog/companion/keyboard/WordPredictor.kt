@@ -160,7 +160,7 @@ class WordPredictor(
         }
 
         val ranked = candidates.values.filter { !it.hidden }.sortedByDescending { it.score }
-        val auto = if (allowAutoCorrect && !folded) autoCorrection(typed, key, valid, ranked) else null
+        val auto = if (allowAutoCorrect && !folded) autoCorrection(typed, key, valid, ranked, context) else null
         val shown = ArrayList<Pair<String, Float>>(ranked.size + 1)
         for (c in ranked) {
             // A word typed right is mostly being completed: other words it might be a slip for come later.
@@ -257,7 +257,7 @@ class WordPredictor(
             (typed.length > 1 && typed.all { !it.isLetter() || it.isUpperCase() }) ||
             typed == display.replaceFirstChar { it.titlecase(locale) }
 
-    private fun autoCorrection(typed: String, key: String, valid: Validity, ranked: List<Candidate>): String? {
+    private fun autoCorrection(typed: String, key: String, valid: Validity, ranked: List<Candidate>, context: TypingContext): String? {
         if (typed.any { it.isDigit() } || typed.count { it.isUpperCase() } >= 2) return null
         // Forced corrections ("im" -> "I'm"), unless the person keeps the word, the context expects it
         // ("feel ill") or it is a word of a language they are typing in more ("i" in Italian).
@@ -272,7 +272,7 @@ class WordPredictor(
             }
             return TextRules.matchCase(target, typed, locale)
         }
-        if (valid.asTyped) return null
+        if (valid.asTyped) return contractionInContext(typed, key, context)
         // Typed with at most one capital (checked above), so a word in capitals is never the correction: when
         // one is the best ("usa" -> "USA"), the word stays as typed rather than going to the next ("us").
         valid.caseCorrection?.let { return if (isAllCaps(it)) null else TextRules.matchCase(it, typed, locale) }
@@ -290,6 +290,18 @@ class WordPredictor(
         }
         val word = best?.display?.takeUnless(::isAllCaps) ?: return null
         return TextRules.matchCase(word, typed, locale).takeIf { it != typed }
+    }
+
+    /**
+     * A valid word the words before it make a contraction, as Gboard: "I think its fine" -> "it's", but
+     * "its" at a field start or in "wagged its tail" stays. Unless the person keeps the word as typed.
+     */
+    private fun contractionInContext(typed: String, key: String, context: TypingContext): String? {
+        val (target, after) = CONTRACTIONS_IN_CONTEXT[key] ?: return null
+        val previous = context.previous ?: return null
+        if (UserHistory.keyOf(previous) !in after || lexicons.none { it.language == "en" }) return null
+        if (history.count(typed) >= UserHistory.EXPLICIT) return null
+        return TextRules.matchCase(target, typed, locale)
     }
 
     private fun followsContext(lx: Int, key: String): Boolean {
@@ -862,6 +874,15 @@ class WordPredictor(
          * "hel" never becomes "he'll".
          */
         private const val SHORT_NO_APOSTROPHE = 3
+
+        /**
+         * English words that, right after one of the listed words, are almost always a contraction typed
+         * without its apostrophe ("I think its fine", "I'm sure its late"): [contractionInContext].
+         */
+        private val CONTRACTIONS_IN_CONTEXT = mapOf(
+            "its" to ("it's" to setOf("think", "guess", "hope", "believe", "suppose", "bet", "sure", "know", "said")),
+        )
+
         /**
          * Unigram cost (-ln P) above which an entry is rare: a capitalised one ("Kim" 13.3, "Fifi", "Huck")
          * stays out of a lower-case word's strip, and a rare word typed ("hel" 14.5) is not offered

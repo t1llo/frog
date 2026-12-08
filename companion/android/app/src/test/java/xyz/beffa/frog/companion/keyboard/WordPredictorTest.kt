@@ -41,6 +41,26 @@ class WordPredictorTest {
         assertNull(auto("ill", TypingContext("seriously", "is")))
     }
 
+    @Test fun itsBecomesItIsAfterAVerbOfThinkingOrSaying() {
+        // The sentence scene: "I think its fine." -> "I think it's fine.", as on Gboard.
+        assertEquals("it's", auto("its", TextRules.typingContext("I think ")))
+        for (before in listOf("I guess ", "I hope ", "I believe ", "I suppose ", "I bet ", "I'm sure ", "I know ", "she said ")) {
+            assertEquals(before, "it's", auto("its", TextRules.typingContext(before)))
+        }
+        assertEquals("It's", auto("Its", TextRules.typingContext("I Think ")))
+        // Alone at a field or sentence start it stays: the eval's standalone "its".
+        assertNull(auto("its"))
+        assertNull(auto("its", TypingContext.START))
+        assertNull(auto("its", TextRules.typingContext("I think so. ")))
+        // A possessive stays: after a verb's object, a preposition or a conjunction.
+        for (before in listOf("the dog wagged ", "the company and ", "on ", "the city lost ", "one of ")) {
+            assertNull(before, auto("its", TextRules.typingContext(before)))
+        }
+        // Someone who writes "its" there on purpose keeps it.
+        val keeps = UserHistory().apply { learn("its", "think", UserHistory.EXPLICIT) }
+        assertNull(auto("its", TextRules.typingContext("I think "), english(keeps)))
+    }
+
     @Test fun leavesValidWordsAndChatSpellingAlone() {
         for (word in listOf("the", "pizza", "hello", "lol", "gonna", "thx", "ok", "gmail", "wanna", "hey", "a", "Pizza",
             "selfie", "u", "www", "http", "tbh", "omw")) {
