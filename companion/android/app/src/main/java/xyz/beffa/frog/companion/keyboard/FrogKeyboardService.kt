@@ -851,6 +851,8 @@ class FrogKeyboardService :
         val final = fix ?: typed
         ic.commitText(final + separator, 1)
         beforeCursor.committed(final + separator)
+        // A word committed with its separator ends the clip on offer, as on Gboard (not a word a chip paste ends).
+        if (separator.isNotEmpty() || autocorrect) clipChip.onWordCommitted()
         val context = composingContext ?: TypingContext.NONE
         lastCommittedWord = if (separator == " ") context.then(final) else null
         if (fix != null) correction = Correction(typed, fix, separator, context)
@@ -1524,6 +1526,8 @@ class FrogKeyboardService :
         ic.commitText("$word ", 1)
         ic.endBatchEdit()
         beforeCursor.committed("$word ")
+        // The picked word and its space: the clip on offer ends, as after Space.
+        clipChip.onWordCommitted()
         // Tapping the word as typed keeps it: autocorrect leaves it alone from now on. A next-word
         // prediction picked counts more than a word typed.
         learn(word, context, if (typed.isNotEmpty() && word == typed) UserHistory.EXPLICIT else 1, picked = typed.isEmpty())
@@ -1757,7 +1761,8 @@ class FrogKeyboardService :
 
     override fun onChip() {
         val ic = currentInputConnection ?: return
-        val tap = clipChip.tap(SystemClock.elapsedRealtime(), selStart, selEnd)
+        val now = SystemClock.elapsedRealtime()
+        val tap = clipChip.tap(now, selStart, selEnd)
         if (tap == null) {
             // A delete's Undo whose cursor moved away was dropped instead: show what is left.
             refreshStrip()
@@ -1776,6 +1781,8 @@ class FrogKeyboardService :
                 if (composing.isNotEmpty()) finishWord(autocorrect = false, separator = "")
                 ic.commitText(tap.text, 1)
                 beforeCursor.committed(tap.text)
+                // Finishing a glided word above ended the Undo with the offer: the paste still has one.
+                clipChip.onPasted(tap.text, now)
             }
             is ClipChipState.Tap.Restore -> {
                 // Gboard's Undo after deleting: what the deletes took comes back at the cursor.
@@ -2735,6 +2742,7 @@ class FrogKeyboardService :
         }
         ic.beginBatchEdit()
         if (word != null) learn(word, glideWordContext)
+        if (word != null) clipChip.onWordCommitted()
         if (space) {
             ic.commitText(" ", 1)
             beforeCursor.committed(" ")

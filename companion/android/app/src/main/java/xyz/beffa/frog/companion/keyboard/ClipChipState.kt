@@ -2,14 +2,16 @@ package xyz.beffa.frog.companion.keyboard
 
 /**
  * The bar's centred chip, Gboard's "suggested paste" and its Undo. Like Gboard, each copy is offered
- * once: the offer outlives typing, glides, new fields and the clipboard panel (the strip hides it while
- * suggestions or a delete's Undo show and brings it back once the strip is idle), and ends only with a
- * paste through the chip, a delete's Undo used in its place, the clip's deletion, a newer copy, or after
- * [CHIP_MS]. A copy made while another keyboard was in use is offered when a field opens, from when it
- * was copied ([onSystemClip]); a clip from the Mac is offered the same way. After a paste the chip turns
- * into an Undo chip for a few seconds; a bulk delete (held or swiped) offers Undo too ([deleteUndo]).
- * Pure (the caller passes the clock, SystemClock.elapsedRealtime()), so the rules are tested on the JVM;
- * the service only maps the result onto the strip.
+ * once: the offer outlives single characters, cursor moves, deletes, new fields and the clipboard panel
+ * (the strip hides it while suggestions or a delete's Undo show and brings it back once the strip is
+ * idle), and ends with the first word committed with a separator ([onWordCommitted]: Gboard's "sentence"
+ * scene shows its toolbar after "I think it's fine. "), a paste through the chip, a delete's Undo used
+ * in its place, the clip's deletion, a newer copy, or after [CHIP_MS]. A copy made while another
+ * keyboard was in use is offered when a field opens, from when it was copied ([onSystemClip]); a clip
+ * from the Mac is offered the same way. After a paste the chip turns into an Undo chip for a few
+ * seconds; a swipe across Delete offers Undo too ([deleteUndo]). Pure (the caller passes the clock,
+ * SystemClock.elapsedRealtime()), so the rules are tested on the JVM; the service only maps the result
+ * onto the strip.
  */
 class ClipChipState {
     /**
@@ -188,9 +190,18 @@ class ClipChipState {
             Tap.Undo(r.text)
         } else {
             drop()
-            recent = Recent(r.text, now, undo = true)
+            onPasted(r.text, now)
             Tap.Paste(r.text)
         }
+    }
+
+    /**
+     * [text] went in through the chip at [now]: the chip is its Undo. [tap] already makes it so; the
+     * service says it again once the paste is in, as finishing a glided word before the paste is a word
+     * committed ([onWordCommitted]) and ends the Undo with the offer.
+     */
+    fun onPasted(text: String, now: Long) {
+        recent = Recent(text, now, undo = true)
     }
 
     /**
@@ -207,12 +218,25 @@ class ClipChipState {
     }
 
     /**
-     * Typing or a glide: a run of deletes and a paste's Undo are over. The clip on offer stays: the
-     * strip shows suggestions over it and offers it again once it is idle (Gboard's "sentence" scene).
+     * Typing or a glide: a run of deletes and a paste's Undo are over. The clip on offer stays: a single
+     * character does not end it (Gboard's rec_accent_cursor offers the copy again after an "é" and a
+     * cursor move), and the strip offers it again once it is idle.
      */
     fun onInput() {
         if (recent?.undo == true) recent = null
         deleteUndo.end()
+    }
+
+    /**
+     * A word was committed with a separator (Space, a picked suggestion with its space, punctuation or
+     * Enter after it, the next word after a glided one): input like [onInput], and the clip on offer,
+     * shown or waiting behind the suggestions, ends for good, a Mac clip too. Gboard shows its toolbar
+     * (or a password field's number row) after a typed sentence, not the copy again, also not when a
+     * new field opens ([ended]).
+     */
+    fun onWordCommitted() {
+        onInput()
+        drop()
     }
 
     /** A new field: an Undo (of a paste or of deletes) belongs to the old one; the clip stays on offer. */
@@ -228,8 +252,12 @@ class ClipChipState {
     }
 
     companion object {
-        /** One offer per copy, for up to five minutes (Gboard still offered a copy 110 s after it). */
-        const val CHIP_MS = 5 * 60_000L
+        /**
+         * One offer per copy, for up to 130 s: Gboard's dark run still offered its copy about 2:00 after
+         * it and no longer about 2:20 after it.
+         */
+        const val CHIP_MS = 130_000L
+        /** A clip from the Mac (a Frog extra) waits five minutes, unless a word is committed first. */
         const val MAC_CHIP_MS = 5 * 60_000L
         const val UNDO_CHIP_MS = 8_000L
         const val PREVIEW_CHARS = 160

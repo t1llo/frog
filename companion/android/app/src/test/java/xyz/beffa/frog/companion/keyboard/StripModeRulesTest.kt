@@ -115,6 +115,28 @@ class StripModeRulesTest {
         assertEquals(StripMode.SUGGESTIONS, mode(text, StripModeRules.State(words = StripModeRules.hasWords(listOf("", "", ""), listOf("👋")), chip = Strip.ChipKind.MAC)))
     }
 
+    @Test fun aCommittedWordLeavesTheToolbarOrTheNumberRow() {
+        // Gboard's "sentence" scene: after "I think it's fine. " the toolbar shows, not the copy (a password
+        // field's number row there); the copy offered before the word, also in a password field.
+        val s = ClipChipState()
+        s.onLocalCopy("Call Anna back", historyOn = true, now = 0L)
+        s.onInput()
+        val after = mapOf(text to StripMode.TOOLBAR, message to StripMode.TOOLBAR, password to StripMode.NUMBER_ROW)
+        for (type in after.keys) {
+            val pw = StripModeRules.FieldInfo(type).password
+            assertEquals(StripMode.CHIP, mode(type, StripModeRules.State(chip = s.chip(1_000L, password = pw)?.kind)))
+        }
+        s.onWordCommitted()
+        for ((type, expected) in after) {
+            val pw = StripModeRules.FieldInfo(type).password
+            assertEquals(expected, mode(type, StripModeRules.State(chip = s.chip(1_000L, password = pw)?.kind)))
+        }
+        // A Mac clip that came before the word goes with it too.
+        s.onMacClip("Dinner at 8?", at = 2_000L)
+        s.onWordCommitted()
+        assertEquals(StripMode.TOOLBAR, mode(text, StripModeRules.State(chip = s.chip(3_000L, password = false)?.kind)))
+    }
+
     // Words for a rebuild -----------------------------------------------------------------------------------
 
     @Test fun onlyAWordTypedOverAnotherStateWaitsForItsWords() {
