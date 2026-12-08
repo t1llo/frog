@@ -50,12 +50,17 @@ class EmojiSearchBar(
     }
 
     private var query: String = ""
+    /** The matches, best first. */
+    private var ranked: List<String> = emptyList()
+    /** [ranked] in the strip's fill order ([EmojiSearch.gridOrder]), so its rows read best first. */
     private var results: Array<String> = emptyArray()
     /** How much of the search the room above the keyboard holds; set while measuring. */
     private var fit = EmojiSearchLayout.Fit.FULL
+    /** Result columns the strip shows at once ([EmojiSearch.gridOrder] reads its rows a page at a time). */
+    private var pageColumns = EmojiSearch.GRID_PAGE_COLUMNS
 
     /** The best match, which the search key inserts; null when nothing shows. */
-    val topResult: String? get() = results.firstOrNull()
+    val topResult: String? get() = ranked.firstOrNull()
 
     private val density = theme.density
     private val metrics = Paint.FontMetrics()
@@ -111,6 +116,16 @@ class EmojiSearchBar(
             MeasureSpec.getSize(heightMeasureSpec)
         }
         applyFit(EmojiSearchLayout.fit(room, density))
+        if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+            val strip = MeasureSpec.getSize(widthMeasureSpec) - 2 * round(cardLeft).toInt()
+            val columns = EmojiSearchLayout.visibleColumns(strip, density)
+            if (columns != pageColumns) {
+                pageColumns = columns
+                results = gridOrder()
+                resultsView.forceLayout()
+                resultsView.invalidate()
+            }
+        }
         val h = round(dp(EmojiSearchLayout.heightDp(fit))).toInt()
         super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
     }
@@ -123,19 +138,25 @@ class EmojiSearchBar(
             height = round(dp(EmojiSearchLayout.resultsDp(next.rows))).toInt()
             topMargin = round(EmojiSearchLayout.cardTop(density, next)).toInt()
         }
+        results = gridOrder()
         resultsView.forceLayout()
+        resultsView.invalidate()
         scroller.forceLayout()
         chrome.invalidate()
     }
 
+    private fun gridOrder(): Array<String> = EmojiSearch.gridOrder(ranked, fit.rows, pageColumns).toTypedArray()
+
     override fun onScrimTap() = listener.onCloseEmojiSearch()
 
+    /** Shows [emojis], best first, for [newQuery]. */
     fun update(newQuery: String, emojis: List<String>) {
-        val sameResults = emojis.size == results.size && emojis.indices.all { emojis[it] == results[it] }
+        val sameResults = emojis == ranked
         val queryChanged = newQuery != query
         query = newQuery
         if (!sameResults) {
-            results = emojis.toTypedArray()
+            ranked = emojis.toList()
+            results = gridOrder()
             resultsView.requestLayout()
             scroller.scrollTo(0, 0)
         }

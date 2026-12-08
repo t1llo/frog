@@ -78,11 +78,12 @@ class FeaturesMenuLayoutTest {
     }
 
     @Test fun gridHasNoLanguagesTile() {
-        // Gboard's grid: Floating, Resize, Emoji, Undo after the two pinned tools; no Languages.
+        // Gboard's grid: Floating, Resize, Emoji after the two pinned tools; no Languages, no Undo.
         val tiles = FeaturesMenuLayout.gridTools(ToolbarConfig.DEFAULT)
         assertFalse(ToolbarTool.LANGUAGES in tiles)
         assertFalse(ToolbarTool.MAC in tiles)
-        assertEquals(listOf(ToolbarTool.FLOATING, ToolbarTool.RESIZE, ToolbarTool.EMOJI, ToolbarTool.UNDO), tiles.take(4))
+        assertFalse(ToolbarTool.UNDO in tiles)
+        assertEquals(listOf(ToolbarTool.FLOATING, ToolbarTool.RESIZE, ToolbarTool.EMOJI), tiles)
     }
 
     @Test fun tipStaysInsideTheMenuAndPointsAtItsSlot() {

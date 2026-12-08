@@ -168,15 +168,73 @@ object SkinTone {
 
 /** Rows of the long-press popup, Gboard style. */
 object VariantLayout {
-    /**
-     * Six per row (default plus five tones, and one row per gender). Two-person emoji (26 choices)
-     * get the default alone on top and a 5 x 5 grid below: row = first person's tone, column = second.
-     */
-    fun rows(variants: List<String>): List<List<String>> = when {
-        variants.isEmpty() -> emptyList()
-        variants.size == 26 -> listOf(variants.subList(0, 1)) + variants.subList(1, 26).chunked(5)
-        else -> variants.chunked(6)
+    /** A popup's size in cells: enough for every form of a [multiForm] cell, so the card never moves. */
+    class Shape(val rows: Int, val cols: Int)
+
+    /** Each toneless variant (the plain emoji, then each gender form such as 🙋‍♀️) with its tones. */
+    fun forms(variants: List<String>): List<List<String>> {
+        if (variants.isEmpty()) return emptyList()
+        val blocks = ArrayList<List<String>>()
+        var start = 0
+        for (i in 1..variants.size) {
+            if (i == variants.size || SkinTone.tonesOf(variants[i]).isEmpty()) {
+                blocks.add(variants.subList(start, i))
+                start = i
+            }
+        }
+        return blocks
     }
+
+    /**
+     * How many toneless forms head a popup that shows one form's tones at a time: the wrestlers and
+     * bunny-ear dancers, whose three forms each carry a two-person tone grid. Stacking the three grids
+     * would take 18 rows and shrink the popup to half size, so the forms share the top row and the
+     * grid below follows the one picked there. 0 for every other cell.
+     */
+    fun formCount(variants: List<String>): Int {
+        val blocks = forms(variants)
+        return if (blocks.size > 1 && blocks.any { it.size > ROW }) blocks.size else 0
+    }
+
+    /**
+     * One block per form: a block of six (default plus five tones) is one row; a two-person block
+     * (26: the default and a 5 x 5 tone grid) puts the default alone on top and the grid below,
+     * row = first person's tone, column = second. A [formCount] cell instead puts its forms in the
+     * top row over the tone grid of [form] (an index into the forms). Forms whose tones the font could
+     * not draw (no block has tones) share rows of six.
+     */
+    fun rows(variants: List<String>, form: Int = 0): List<List<String>> {
+        val blocks = forms(variants)
+        if (blocks.isEmpty()) return emptyList()
+        if (blocks.all { it.size == 1 }) return variants.chunked(ROW)
+        if (formCount(variants) > 0) {
+            val tones = blocks[form.coerceIn(0, blocks.lastIndex)].drop(1)
+            return listOf(blocks.map { it[0] }) + grid(tones)
+        }
+        return blocks.flatMap { b ->
+            if (b.size == GRID + 1) listOf(b.subList(0, 1)) + grid(b.subList(1, b.size)) else b.chunked(ROW)
+        }
+    }
+
+    /** The popup's size: the largest of [rows] over every form a [formCount] cell can show. */
+    fun shape(variants: List<String>): Shape {
+        val n = formCount(variants)
+        var rows = 0
+        var cols = 0
+        for (f in 0 until maxOf(n, 1)) {
+            val r = rows(variants, f)
+            rows = maxOf(rows, r.size)
+            for (row in r) cols = maxOf(cols, row.size)
+        }
+        return Shape(rows, cols)
+    }
+
+    private fun grid(tones: List<String>): List<List<String>> =
+        if (tones.size == GRID) tones.chunked(GRID_SIDE) else tones.chunked(ROW)
+
+    private const val ROW = 6
+    private const val GRID_SIDE = 5
+    private const val GRID = GRID_SIDE * GRID_SIDE
 }
 
 /**
@@ -281,6 +339,29 @@ class EmojiVariantChoices(private val chosen: MutableMap<String, String> = HashM
         val sticky = chosen[cell.emoji]?.let(SkinTone::tonesOf)?.distinct()
         val tone = if (sticky != null) sticky.singleOrNull() ?: SkinTone.NONE else defaultTone
         return SkinTone.variantFor(cell, tone, emoji) ?: emoji
+    }
+
+    /**
+     * Moves choices saved under an emoji that is no longer a cell (🤼‍♂️ before the wrestlers became
+     * one cell) to the cell it belongs to now, unless that cell has a choice of its own. Emoji the
+     * (font-filtered) catalog does not know keep their choice, for a later font that draws them.
+     * Returns whether anything changed.
+     */
+    fun migrate(catalog: EmojiCatalog): Boolean {
+        var moved: ArrayList<Pair<String, String>>? = null
+        val it = chosen.entries.iterator()
+        while (it.hasNext()) {
+            val (key, variant) = it.next()
+            val cell = catalog.cellOf(key) ?: continue
+            if (cell.emoji == key) continue
+            it.remove()
+            if (moved == null) moved = ArrayList()
+            moved.add(cell.emoji to variant)
+        }
+        if (moved == null) return false
+        // A cell's own choice wins over a moved one; between moved ones the first kept.
+        for ((cell, variant) in moved) chosen.putIfAbsent(cell, variant)
+        return true
     }
 
     fun encode(): String = chosen.entries.joinToString("\n") { "${it.key}\t${it.value}" }

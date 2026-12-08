@@ -1,0 +1,21 @@
+# Frog's own related picks for common emoji searches, hand-written for Frog Keyboard (MIT).
+# Format: query<TAB>emoji shown first, in this order<TAB>(optional) emoji shown after every other match.
+# The first list is what the word brings to mind, including things CLDR does not tag with it (a cat:
+# yarn, paw prints); the last list holds matches that are rarely what is meant. Every other match
+# keeps its normal place. Copied to assets/emoji/related.txt by gen_emoji.py.
+# Every line is typed by hand; no Gboard file or data is read. The 'cat' line is the one parity
+# exception: Frog's round-4 brief asks its first two result rows to look like Gboard 15.1's, and no
+# rule over the CLDR words gives that order, so its picks and its last list were written to match
+# what Gboard shows on screen (see docs/gboard-parity.md, C29). Every other line is Frog's own choice.
+cat	🧶 🐅 🐆 🐈 🐯 🐱 🐾 😿	🙀 🐈‍⬛
+katze	🐈 🐱 🧶 🐾 😺 😸 😹 😻
+dog	🐕 🐶 🦮 🐕‍🦺 🐩 🦴 🐾
+hund	🐕 🐶 🦮 🐕‍🦺 🐩 🦴 🐾
+heart	❤️ 🩷 🧡 💛 💚 🩵 💙 💜 🖤 🩶 🤍 🤎 💕 💖
+herz	❤️ 🩷 🧡 💛 💚 🩵 💙 💜 🖤 🩶 🤍 🤎 💕 💖
+smile	😊 🙂 😀 😃 😄 😁 ☺️
+love	❤️ 🥰 😍 😘 💕 💖 💘
+laugh	😂 🤣 😆 😄 😹
+happy	😊 😀 😄 😁 🥳 ☺️
+sad	😢 😭 😞 😔 ☹️ 😿 💔
+car	🚗 🚙 🏎️ 🚕 🚓

@@ -71,25 +71,77 @@ class EmojiCatalogTest {
     }
 
     @Test fun newTwoPersonEmojiKeepTheirMixedToneGrid() {
-        // emoji2 lists the Emoji 17 wrestlers and bunny ears without tones; each still gets the plain
-        // emoji over a 5 x 5 grid (row = first person's tone, column = second), and its own cell per gender.
-        for ((cell, mixed) in listOf(
-            "🤼" to "🧑🏻‍🫯‍🧑🏼", "🤼‍♂️" to "👨🏻‍🫯‍👨🏼", "🤼‍♀️" to "👩🏻‍🫯‍👩🏼",
-            "👯" to "🧑🏻‍🐰‍🧑🏼", "👯‍♂️" to "👨🏻‍🐰‍👨🏼", "👯‍♀️" to "👩🏻‍🐰‍👩🏼",
+        // emoji2 lists the Emoji 17 wrestlers and bunny ears without tones; each form still gets the
+        // plain emoji over a 5 x 5 grid (row = first person's tone, column = second), and the gender
+        // forms stay behind the one cell, in the picker's order.
+        for ((cell, forms) in listOf(
+            "🤼" to listOf("🤼" to "🧑🏻‍🫯‍🧑🏼", "🤼‍♀️" to "👩🏻‍🫯‍👩🏼", "🤼‍♂️" to "👨🏻‍🫯‍👨🏼"),
+            "👯" to listOf("👯" to "🧑🏻‍🐰‍🧑🏼", "👯‍♂️" to "👨🏻‍🐰‍👨🏼", "👯‍♀️" to "👩🏻‍🐰‍👩🏼"),
         )) {
             val c = catalog.cellOf(cell)!!
             assertEquals(cell, c.emoji)
-            assertEquals(cell, 26, c.variants.size)
-            assertEquals(cell, mixed, c.variants[2])
-            assertEquals(listOf(1, 5, 5, 5, 5, 5), VariantLayout.rows(c.variants).map { it.size })
-            assertEquals(c, catalog.cellOf(mixed))
+            assertEquals(cell, 78, c.variants.size)
+            forms.forEachIndexed { i, (form, mixed) ->
+                assertEquals(form, c.variants[26 * i])
+                assertEquals(form, mixed, c.variants[26 * i + 2])
+                assertEquals(c, catalog.cellOf(form))
+                assertEquals(c, catalog.cellOf(mixed))
+            }
+            // The popup: the three forms on top, over the 5 x 5 grid of the form picked there.
+            assertEquals(3, VariantLayout.formCount(c.variants))
+            forms.forEachIndexed { i, (form, mixed) ->
+                val rows = VariantLayout.rows(c.variants, i)
+                assertEquals(listOf(3, 5, 5, 5, 5, 5), rows.map { it.size })
+                assertEquals(forms.map { it.first }, rows[0])
+                assertEquals(form, mixed, rows[1][1])
+                assertEquals(c.variants.subList(26 * i + 1, 26 * i + 26), rows.drop(1).flatten())
+            }
+            val shape = VariantLayout.shape(c.variants)
+            assertEquals(6, shape.rows)
+            assertEquals(5, shape.cols)
         }
         val wrestling = catalog.cellOf("🤼")!!.variants
         assertEquals("🤼🏻", wrestling[1])
         assertEquals("🤼🏿", wrestling[25])
         assertEquals("🧑🏿‍🫯‍🧑🏾", wrestling[24])
-        // A tone pick in the grid's default tone gives both people that tone.
+        // A tone pick in the grid's default tone gives both people that tone, in the form asked for.
         assertEquals("🤼🏽", SkinTone.variantFor(catalog.cellOf("🤼")!!, 3))
+        assertEquals("🤼🏽‍♀️", SkinTone.variantFor(catalog.cellOf("🤼")!!, 3, "🤼‍♀️"))
+    }
+
+    @Test fun peopleRowsAroundTheWrestlersMatchGboard() {
+        // Gboard's People rows 3 to 6 (9 columns) on a phone without the Emoji 17 newcomers
+        // (ballet dancer, hairy creature): the wrestlers and the bunny-ear dancers are one cell each.
+        val newer = setOf("🧑‍🩰", "🫈")
+        val people = catalog.filter { it !in newer }.categories.first { it.group == EmojiCatalog.Group.PEOPLE }
+        val all = people.cells.map { it.emoji }
+        val rows = all.chunked(9).map { it.joinToString("") }
+        assertEquals("🧎🧑‍🦼🧑‍🦽🧑‍🦯🚶🏃⛹️🤾🚴", rows[2])
+        assertEquals("🚵🧗🏋️🤼🤹🏌️🏇🤺⛷️", rows[3])
+        assertEquals("🏂🪂🏄🚣🏊🤽🧜🧚🧞", rows[4])
+        assertEquals("🧝🧙🧛🧟🧌🦸🦹🥷🧑‍🎄", rows[5])
+        for (e in listOf("🤼‍♂️", "🤼‍♀️", "👯‍♂️", "👯‍♀️")) assertFalse(e, e in all)
+        assertEquals(all.indexOf("🕺") + 1, all.indexOf("👯"))
+    }
+
+    @Test fun onlyMultiFormTwoPersonCellsSwitchForms() {
+        assertEquals(0, VariantLayout.formCount(catalog.cellOf("🙋")!!.variants))
+        assertEquals(0, VariantLayout.formCount(catalog.cellOf("🤝")!!.variants))
+        assertEquals(0, VariantLayout.formCount(catalog.cellOf("👍")!!.variants))
+        assertEquals(0, VariantLayout.formCount(listOf("🤼", "🤼‍♀️", "🤼‍♂️")))
+        val raising = VariantLayout.shape(catalog.cellOf("🙋")!!.variants)
+        assertEquals(3, raising.rows)
+        assertEquals(6, raising.cols)
+    }
+
+    @Test fun variantRowsFollowEachFormAndSurviveTheFontFilter() {
+        // Only the toneless forms drawable: they share one row instead of a row each.
+        assertEquals(listOf(3), VariantLayout.rows(listOf("🤼", "🤼‍♀️", "🤼‍♂️")).map { it.size })
+        // A form missing a tone keeps its own row.
+        val raising = catalog.cellOf("🙋")!!.variants.filter { it != "🙋🏿" }
+        assertEquals(listOf(5, 6, 6), VariantLayout.rows(raising).map { it.size })
+        val wrestling = catalog.filter { SkinTone.tonesOf(it).isEmpty() }.cellOf("🤼")!!
+        assertEquals(listOf("🤼", "🤼‍♀️", "🤼‍♂️"), wrestling.variants)
     }
 
     @Test fun keycapNumberSignIsNotMistakenForAComment() {
@@ -137,6 +189,24 @@ class EmojiCatalogTest {
         val raising = catalog.cellOf("🙋")!!
         back.choose(raising, "🙋🏽")
         assertEquals("🙋🏽‍♀️", back.displayForm(raising, "🙋‍♀️", SkinTone.NONE))
+    }
+
+    @Test fun choicesForFormerGenderCellsMoveToTheMergedCell() {
+        val wrestlers = catalog.cellOf("🤼")!!
+        val dancers = catalog.cellOf("👯")!!
+        val thumbs = catalog.cellOf("👍")!!
+        // Saved when 🤼‍♂️, 👯‍♀️ and 👯‍♂️ were cells of their own; 👯 had its own choice too.
+        val choices = EmojiVariantChoices.decode(
+            "🤼‍♂️\t🤼🏽‍♂️\n👯‍♀️\t👯🏻‍♀️\n👯\t👯🏿\n👍\t👍🏻\n🫠🫠\t🫠🫠",
+        )
+        assertTrue(choices.migrate(catalog))
+        assertEquals("🤼🏽‍♂️", choices.display(wrestlers, SkinTone.NONE))
+        assertEquals("👯🏿", choices.display(dancers, SkinTone.NONE))
+        assertEquals("👍🏻", choices.display(thumbs, SkinTone.NONE))
+        val saved = choices.encode().lines().map { it.substringBefore('\t') }.toSet()
+        assertEquals(setOf("🤼", "👯", "👍", "🫠🫠"), saved)
+        // Nothing left to move.
+        assertFalse(choices.migrate(catalog))
     }
 
     @Test fun plainTapsDoNotPinAndTheDefaultToneStillApplies() {

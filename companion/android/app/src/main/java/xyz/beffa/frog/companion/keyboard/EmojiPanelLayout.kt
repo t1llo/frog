@@ -47,6 +47,8 @@ object EmojiPanelLayout {
     /** First category tab's centre (786.5 px); the fourth (1092.5 px) peeks past a 360 dp edge. */
     const val FIRST_TAB_CX_DP = 786.5f / 3f
     const val TAB_PITCH_DP = 34f
+    /** A tab's circle (pressed or selected). */
+    const val TAB_RADIUS_DP = 17f
     /** Smallest gap between a long (translated or large-font) title and the Search pill. */
     const val MIN_TITLE_GAP_DP = 12f
 
@@ -78,6 +80,13 @@ object EmojiPanelLayout {
             tabPitch = pitch,
         )
     }
+
+    /**
+     * Whether a tab circle centred at [cx] with [radius] shows whole in a header scrolled to [scrollX]
+     * and [width] wide. Gboard leaves the row where it is while the selected tab does.
+     */
+    fun tabInView(cx: Float, radius: Float, scrollX: Float, width: Float): Boolean =
+        cx - radius >= scrollX && cx + radius <= scrollX + width
 
     // Bottom bar: ABC · search · emoji · :-) · delete --------------------------------------------------
 
@@ -307,6 +316,10 @@ object EmojiSearchLayout {
 
     /** Width of the scrolling strip for [count] results. */
     fun contentWidth(count: Int, density: Float, rows: Int = RESULT_ROWS) = columns(count, rows) * RESULT_PITCH_DP * density
+
+    /** Result columns a strip [stripWidth] px wide shows, a partly shown one included (8 at 360 dp). */
+    fun visibleColumns(stripWidth: Int, density: Float): Int =
+        max(1, kotlin.math.ceil(stripWidth / (RESULT_PITCH_DP * density) - 0.01f).toInt())
 
     /** The result under ([x], [y]) in the strip's coordinates, or -1. */
     fun resultAt(x: Float, y: Float, count: Int, density: Float, rows: Int = RESULT_ROWS): Int {

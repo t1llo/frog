@@ -12,12 +12,14 @@ Sources (all fetched over HTTPS, pinned to exact versions so the output is repro
 - Unicode CLDR 49 annotations and derived annotations (Unicode License v3) for en, de, fr, es, it,
   pt, nl: the spoken name and search keywords of every emoji in each language.
 - tools/emoji_aliases.tsv: Frog's own hand-written colloquial aliases (lol, herz, ...).
+- tools/emoji_related.tsv: Frog's own hand-written related picks for common searches (cat: yarn, ...).
 
 Outputs:
 - emoji.txt   One line per grid cell, grouped under "@<category>" lines. A line is the cell's emoji,
               optionally followed by its variants (space separated, the base first).
 - kw_<lang>.txt  emoji<TAB>name<TAB>keyword|keyword|... for every emoji without a skin tone.
 - aliases.txt  emoji<TAB>words, from tools/emoji_aliases.tsv.
+- related.txt  query<TAB>emoji first<TAB>emoji last, from tools/emoji_related.tsv.
 - NOTICE.txt  Licences and attribution for the bundled data.
 
 The keyboard filters out, at runtime, every emoji the phone's font cannot draw (Paint.hasGlyph),
@@ -134,12 +136,13 @@ def two_person_grids(tests):
             if o not in ambiguous and len(g) == 25 and any(a != b for a, b in g)}
 
 
-def apply_two_person_grids(cats, grids, order):
+def apply_two_person_grids(cats, grids):
     """Gives every two-person emoji its full 5 x 5 tone grid. Some emoji2 commits list a newer
     two-person emoji (the Emoji 17 wrestlers and bunny ears) without its tones and fold its gender
-    forms into the neutral cell (🤼,🤼,🤼‍♀️,🤼‍♂️); without this the mixed-tone pairs would land in the
-    grid as cells of their own. A folded gender form becomes its own cell again, right after the
-    cell it was in, in emoji-test order. Grids emoji2 already lists in full keep emoji2's order."""
+    forms into the neutral cell (🤼,🤼,🤼‍♀️,🤼‍♂️). That cell stays one cell, as in the picker: each
+    form in its variant list is followed by that form's grid, so the popup offers 🤼 and its grid,
+    then 🤼‍♀️ and hers, then 🤼‍♂️ and his, in emoji2's order. Grids emoji2 already lists in full keep
+    emoji2's order."""
     where = {}
     for ci, (_, cells) in enumerate(cats):
         for idx, (cell, variants) in enumerate(cells):
@@ -151,28 +154,23 @@ def apply_two_person_grids(cats, grids, order):
         if host is None:
             continue
         cell, variants = cats[host[0]][1][host[1]]
-        if cell == owner and set(want) <= set([cell] + variants):
+        if set(want) <= set([cell] + variants):
             continue
         # Leave it alone if emoji2 already put any of its tones in some other cell.
         if any(where.get(e, host) != host for e in want):
             continue
-        todo[owner] = (host, want)
-    if not todo:
-        return
-    for ci, (cid, cells) in enumerate(cats):
-        out = []
-        for idx, (cell, variants) in enumerate(cells):
-            split = sorted((o for o, (h, _) in todo.items() if h == (ci, idx) and o != cell), key=order.get)
-            members = {e for o in split for e in todo[o][1]}
-            if cell in todo:
-                variants = todo[cell][1]
-            else:
-                variants = [v for v in variants if v not in members]
-                if len(variants) <= 1:
-                    variants = []
-            out.append([cell, variants])
-            out.extend([o, todo[o][1]] for o in split)
-        cats[ci] = (cid, out)
+        todo[owner] = want
+    for _, cells in cats:
+        for c in cells:
+            forms = c[1] or [c[0]]
+            if not any(f in todo for f in forms):
+                continue
+            out = []
+            for f in forms:
+                for e in todo.get(f, [f]):
+                    if e not in out:
+                        out.append(e)
+            c[1] = out
 
 
 def main():
@@ -216,7 +214,7 @@ def main():
                 placed.setdefault(e, (ci, len(cells) - 1))
         cats.append((cid, cells))
 
-    apply_two_person_grids(cats, two_person_grids(tests), {e: i for i, (e, _, _) in enumerate(tests)})
+    apply_two_person_grids(cats, two_person_grids(tests))
     placed = {}
     for ci, (_, cells) in enumerate(cats):
         for idx, (cell, variants) in enumerate(cells):
@@ -299,6 +297,23 @@ def main():
             e = canonical.get(key(e), e)
             f.write(f"{e}\t{words.strip()}\n")
 
+    # 4b. Frog's own related picks.
+    with open(os.path.join(HERE, "emoji_related.tsv"), encoding="utf-8") as src, \
+            open(os.path.join(OUT, "related.txt"), "w", encoding="utf-8", newline="\n") as f:
+        for line in src:
+            if line.startswith("#") or not line.strip():
+                continue
+            query, *lists = line.rstrip("\n").split("\t")
+            out = []
+            for emojis in lists:
+                fq = []
+                for e in emojis.split():
+                    if key(e) not in canonical:
+                        sys.exit(f"emoji_related.tsv: {e!r} is not an emoji in emoji-test {EMOJI_VERSION}")
+                    fq.append(canonical[key(e)])
+                out.append(" ".join(fq))
+            f.write("\t".join([query.strip()] + out) + "\n")
+
     # 5. Licences.
     with open(os.path.join(OUT, "NOTICE.txt"), "w", encoding="utf-8", newline="\n") as f:
         f.write(
@@ -314,7 +329,9 @@ def main():
             "- AndroidX emoji2-emojipicker category lists (emoji order and variant grouping),\n"
             f"  commit {EMOJI2_COMMIT}, Copyright The Android Open Source Project,\n"
             "  licensed under the Apache License, Version 2.0, reproduced below.\n\n"
-            "- aliases.txt is Frog's own work (MIT, like the rest of Frog).\n\n"
+            "- aliases.txt and related.txt are Frog's own work (MIT, like the rest of Frog), typed by hand.\n"
+            "  The related picks for \"cat\" were written to match the order Gboard shows on screen (a parity\n"
+            "  target); no Gboard file or data was used.\n\n"
             "No emoji images or fonts are bundled: emoji are drawn by the phone's own emoji font.\n\n"
             "----------------------------------------------------------------------------------------\n\n"
         )

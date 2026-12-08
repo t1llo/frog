@@ -1,6 +1,7 @@
 package xyz.beffa.frog.companion.keyboard
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -56,6 +57,17 @@ class EmojiPanelLayoutTest {
         // Pill and tabs move together.
         assertEquals(long.pillLeft + 330f, long.pillRight, eps)
         assertEquals(786.5f + (long.pillLeft - 376f), long.tabCenter(0), eps)
+    }
+
+    @Test fun tabRowOnlyScrollsForATabOutOfView() {
+        // Gboard at 1080 px: Recent, Smileys and People show whole unscrolled, so selecting People
+        // (as when its skin-tone popup opens) leaves the search pill in view; Animals peeks past the edge.
+        val h = EmojiPanelLayout.header(3f, 1f, titleWidth = 150f)
+        val r = EmojiPanelLayout.TAB_RADIUS_DP * 3f
+        for (tab in 0..2) assertTrue("tab $tab", EmojiPanelLayout.tabInView(h.tabCenter(tab), r, 0f, 1080f))
+        assertFalse(EmojiPanelLayout.tabInView(h.tabCenter(3), r, 0f, 1080f))
+        // Scrolled far right (Flags), going back to Smileys needs a scroll again.
+        assertFalse(EmojiPanelLayout.tabInView(h.tabCenter(1), r, 900f, 1080f))
     }
 
     @Test fun bottomBarIsBalancedBetweenGboardsEdgeItems() {
@@ -201,6 +213,25 @@ class EmojiPanelLayoutTest {
         assertTrue(huge.scale < 1f)
         assertEquals(100f, huge.top, eps)
         assertEquals(700f, huge.bottom, eps)
+    }
+
+    @Test fun everyVariantPopupKeepsFullSizeInASmallHost() {
+        // A 430 dp host at 360 dp: every cell's popup, the three-form wrestlers and bunny ears
+        // included, fits without shrinking its emoji.
+        val density = 3f
+        val gridCellW = (1080f - 2f * 5f * density) / 9f
+        val catalog = EmojiCatalog.parse(java.io.File("src/main/assets/emoji/emoji.txt").readText())
+        for (cat in catalog.categories) for (cell in cat.cells) {
+            if (!cell.hasVariants) continue
+            val shape = VariantLayout.shape(cell.variants)
+            val p = EmojiPanelLayout.variantPopup(
+                540f, 2412f - 100f * density, shape.rows, shape.cols,
+                EmojiPanelLayout.popupCellWidth(gridCellW), EmojiPanelLayout.ROW_HEIGHT_DP * density,
+                EmojiPanelLayout.POPUP_PAD_DP * density, EmojiPanelLayout.POPUP_MARGIN_DP * density,
+                1080f, 2412f - 430f * density, 2412f,
+            )
+            assertEquals(cell.emoji, 1f, p.scale, 0f)
+        }
     }
 
     @Test fun heldCellIsTheWholeGridCell() {

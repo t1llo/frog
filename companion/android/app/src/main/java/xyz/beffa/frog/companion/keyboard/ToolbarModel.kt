@@ -3,7 +3,7 @@ package xyz.beffa.frog.companion.keyboard
 /**
  * Every feature the top bar and the expanded features menu (the ⊞ button) can offer. Frog lists
  * only what it can really do: no sticker, GIF or voice slots that would sit greyed out. The entry
- * order is the menu grid's order, Gboard's own: One-handed, Text editing, Floating, Resize, ...
+ * order is the menu grid's order, Gboard's own: One-handed, Text editing, Floating, Resize, Emoji.
  *
  * [pinnable] tools can be dragged into the top bar; [inMenu] tools get a tile in the menu grid.
  * [MAC] is neither: the round button at the right end of the bar (and of the menu's top row) is
@@ -11,6 +11,8 @@ package xyz.beffa.frog.companion.keyboard
  * menu has no Languages tile, switching lives on the globe key and the space bar's long-press, and
  * the language settings in Frog's Settings. Both stay tools so they can still be dispatched; a
  * saved bar that pinned Languages gets another tool in that slot on [ToolbarConfig.decode].
+ * [UNDO] is pinnable but not in the menu: Gboard's menu has no Undo tile, so it stays only on a bar
+ * that pinned it before, until something else is dropped on its slot.
  */
 enum class ToolbarTool(val id: String, val label: String, val pinnable: Boolean = true, val inMenu: Boolean = true) {
     ONE_HANDED("one_handed", "One-handed"),
@@ -18,7 +20,7 @@ enum class ToolbarTool(val id: String, val label: String, val pinnable: Boolean 
     FLOATING("floating", "Floating"),
     RESIZE("resize", "Resize"),
     EMOJI("emoji", "Emoji"),
-    UNDO("undo", "Undo"),
+    UNDO("undo", "Undo", inMenu = false),
     LANGUAGES("languages", "Languages", pinnable = false, inMenu = false),
     MAC("mac", "Mac", pinnable = false, inMenu = false),
     CLIPBOARD("clipboard", "Clipboard"),
@@ -50,12 +52,13 @@ class ToolbarConfig private constructor(val pinned: List<ToolbarTool>) {
 
     /**
      * Drops [tool] on bar slot [slot]. A tool from the grid replaces the slot's tool (which goes back
-     * to the grid); a tool already in the bar swaps places. Non-pinnable tools and bad slots are
-     * ignored.
+     * to the grid, unless it has no tile there); a tool already in the bar swaps places. Non-pinnable
+     * tools, tools in neither the bar nor the grid, and bad slots are ignored.
      */
     fun drop(tool: ToolbarTool, slot: Int): ToolbarConfig {
         if (!tool.pinnable || slot !in pinned.indices) return this
         val current = pinned.indexOf(tool)
+        if (current < 0 && !tool.inMenu) return this
         if (current == slot) return this
         val next = pinned.toMutableList()
         if (current >= 0) {
@@ -94,7 +97,8 @@ class ToolbarConfig private constructor(val pinned: List<ToolbarTool>) {
          * slot by the first default, then any, pinnable tool not already pinned, so the user's other
          * tools keep their places. An old "mac", unknown and duplicate ids are dropped, as bars saved
          * with "mac" have long been read, and the bar is topped up. Only the bar is saved and the grid is derived from it, so
-         * a tool added later (Floating) appears in the grid of every saved bar.
+         * a tool added later (Floating) appears in the grid of every saved bar, and one retired from the
+         * grid (Undo) leaves it while a bar that pinned it keeps it. Topping up only uses grid tools.
          */
         fun decode(raw: String?): ToolbarConfig {
             if (raw.isNullOrBlank()) return DEFAULT
@@ -110,7 +114,7 @@ class ToolbarConfig private constructor(val pinned: List<ToolbarTool>) {
             }
             if (slots.none { it != null }) return DEFAULT
             val spare = (DEFAULT.pinned + ToolbarTool.entries)
-                .filter { it.pinnable && it !in slots }
+                .filter { it.pinnable && it.inMenu && it !in slots }
                 .distinct()
                 .iterator()
             val filled = slots.mapNotNull { it ?: spare.nextOrNull() }.toMutableList()
