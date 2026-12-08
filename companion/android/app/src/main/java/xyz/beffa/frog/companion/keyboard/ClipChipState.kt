@@ -1,11 +1,14 @@
 package xyz.beffa.frog.companion.keyboard
 
 /**
- * The bar's centred chip, Gboard's "suggested paste" and its Undo: a fresh copy is offered for about a
- * minute, a clip from the Mac waits a little longer, and after a paste the chip turns into an Undo chip
- * for a few seconds. A run of deletes that took away a whole word offers Undo too ([deleteUndo]). Pure
- * (the caller passes the clock, SystemClock.elapsedRealtime()), so the rules are tested on the JVM; the
- * service only maps the result onto the strip.
+ * The bar's centred chip, Gboard's "suggested paste" and its Undo. Like Gboard, each copy is offered
+ * once: the offer outlives typing, glides, new fields and the clipboard panel (the strip hides it while
+ * suggestions show and brings it back once the strip is idle), and ends only with a paste through the
+ * chip, the clip's deletion, a newer copy, an Undo chip taking the slot, or after [CHIP_MS]. A clip
+ * from the Mac is offered the same way. After a paste the chip turns into an Undo chip for a few
+ * seconds; a run of deletes that took away a whole word offers Undo too ([deleteUndo]). Pure (the caller
+ * passes the clock, SystemClock.elapsedRealtime()), so the rules are tested on the JVM; the service only
+ * maps the result onto the strip.
  */
 class ClipChipState {
     /** What the chip offers. [at] is when it appeared, on the caller's clock. */
@@ -59,7 +62,10 @@ class ClipChipState {
     ): Strip.Chip? {
         deleteUndo.text(now)?.let {
             // The cursor went elsewhere since the deletes: their Undo is gone (Gboard drops it too).
-            if (deleteUndo.stillAt(selStart, selEnd)) return Strip.Chip(it.take(PREVIEW_CHARS), Strip.ChipKind.UNDO)
+            if (deleteUndo.stillAt(selStart, selEnd)) {
+                // The Undo wins the chip; the clip stays on offer unless the Undo is shown ([onUndoShown]).
+                return Strip.Chip(it.take(PREVIEW_CHARS), Strip.ChipKind.UNDO)
+            }
             deleteUndo.end()
         }
         val r = current(now) ?: return null
@@ -110,9 +116,20 @@ class ClipChipState {
         }
     }
 
-    /** The clip is now in the open clipboard panel: Gboard drops the bar's offer (not an Undo chip). */
-    fun dropOffer() {
+    /**
+     * The strip showed an Undo chip (of deletes) in the chip's slot: like Gboard, the clip on offer does
+     * not come back. An Undo hidden behind suggestions leaves the offer alone.
+     */
+    fun onUndoShown() {
         if (recent?.undo == false) recent = null
+    }
+
+    /**
+     * Clipboard history was turned off: the phone's clip on offer goes with it, as a copy made now would
+     * not be offered either ([onLocalCopy]). A Mac clip and a paste's Undo stay.
+     */
+    fun onHistoryOff() {
+        if (recent?.let { !it.fromMac && !it.undo } == true) recent = null
     }
 
     /** A clip with [text] was deleted from history. */
@@ -120,18 +137,25 @@ class ClipChipState {
         if (text != null && recent?.text == text) recent = null
     }
 
-    /** Typing or a new field: Gboard dismisses the chip, and any Undo for deletes goes with it. */
-    fun clear() {
-        recent = null
+    /**
+     * Typing or a glide: a run of deletes and a paste's Undo are over. The clip on offer stays: the
+     * strip shows suggestions over it and offers it again once it is idle (Gboard's "sentence" scene).
+     */
+    fun onInput() {
+        if (recent?.undo == true) recent = null
         deleteUndo.end()
     }
+
+    /** A new field: an Undo (of a paste or of deletes) belongs to the old one; the clip stays on offer. */
+    fun onNewField() = onInput()
 
     /** Something other than a delete happened: a delete's Undo is no longer offered. */
     fun endDeleteRun() = deleteUndo.end()
 
     companion object {
-        const val CHIP_MS = 60_000L
-        const val MAC_CHIP_MS = 3 * 60_000L
+        /** One offer per copy, for up to five minutes (Gboard still offered a copy 110 s after it). */
+        const val CHIP_MS = 5 * 60_000L
+        const val MAC_CHIP_MS = 5 * 60_000L
         const val UNDO_CHIP_MS = 8_000L
         const val PREVIEW_CHARS = 160
         const val MASK = "•"

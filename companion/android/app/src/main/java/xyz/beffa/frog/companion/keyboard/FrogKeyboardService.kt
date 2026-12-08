@@ -175,12 +175,20 @@ class FrogKeyboardService :
     private var status = CompanionStatus(false, null, Link.OFFLINE)
     private var history: List<HistoryItem> = emptyList()
     /**
-     * The newest clip from either side, offered in the strip until tapped, until typing starts or
-     * until it goes stale. After a tap it turns into Gboard's "Undo" chip for the paste ([undo]).
+     * The newest clip from either side, offered once per copy as Gboard does: until pasted, deleted,
+     * replaced, pushed out by an Undo chip or stale ([ClipChipState]). After a tap it turns into
+     * Gboard's "Undo" chip for the paste.
      */
     private val clipChip = ClipChipState()
     /** Wakes the strip when its chip changes by itself: a clip expires or a delete's Undo shows up. */
     private val chipTimer = Runnable { stripRefresher.request() }
+    /** Ends the empty moment after a space-bar cursor drag: the strip resolves for the new cursor. */
+    private val stripSettle = Runnable {
+        val s = strip
+        if (s != null && s.isAttachedToWindow && s.settleCursorDrag()) refreshStripNow()
+    }
+    /** The debug build's fake Mac link ([KeyboardDemo]); always null in release. */
+    private var demoLink: CompanionStatus? = null
     /** The strip is rebuilt once per frame, after a key's edit reached the app ([refreshStrip]). */
     private val stripFrame: Choreographer.FrameCallback = Choreographer.FrameCallback { stripRefresher.frame() }
     private val stripRefresher: FrameCoalescer = FrameCoalescer(
@@ -226,7 +234,7 @@ class FrogKeyboardService :
                 refreshStrip()
                 when (strip?.activePanel) {
                     Strip.ActivePanel.CLIPBOARD -> refreshClipPanel()
-                    Strip.ActivePanel.MAC -> quickPanel?.showMac(macState())
+                    Strip.ActivePanel.MAC -> showMacPage()
                     else -> Unit
                 }
             }
@@ -486,7 +494,12 @@ class FrogKeyboardService :
             setInputView(onCreateInputView())
         }
         stripField = StripModeRules.FieldInfo(info.inputType)
-        clipChip.endDeleteRun()
+        // The clip on offer follows into the new field (Gboard); an Undo stays with the old one.
+        clipChip.onNewField()
+        strip?.removeCallbacks(stripSettle)
+        strip?.resetHold()
+        demoLink = KeyboardDemo.status(this)
+        KeyboardDemo.takeMacClip(this)?.let { clipChip.onMacClip(it, SystemClock.elapsedRealtime()) }
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
         val variation = info.inputType and InputType.TYPE_MASK_VARIATION
         val flags = info.inputType and InputType.TYPE_MASK_FLAGS
@@ -673,8 +686,8 @@ class FrogKeyboardService :
         val ic = currentInputConnection ?: return
         strip?.toolbarForced = false
         val glideBatch = settleGlide(text)
-        // Dismiss the paste chip once typing begins, just like Gboard.
-        clipChip.clear()
+        // Typing ends a paste's Undo; the clip on offer waits behind the suggestions, as on Gboard.
+        clipChip.onInput()
         correction = null
         doubleSpaceUndo = false
         val isWord = text.length == 1 && TextRules.isWordChar(text[0]) && field != FieldKind.NUMBER && field != FieldKind.PHONE
@@ -1137,10 +1150,17 @@ class FrogKeyboardService :
     override fun onCursorDragStart() {
         // One read per trackpad drag instead of one per step: how far the cursor may still go right.
         cursorRoomAfter = currentInputConnection?.getTextAfterCursor(CURSOR_LOOKAHEAD, 0)?.length ?: -1
+        // Gboard keeps the strip's words for the whole drag: no rebuild, and a late answer is dropped.
+        strip?.removeCallbacks(stripSettle)
+        strip?.holdForCursorDrag()
+        stripQuery = null
     }
 
     override fun onCursorDragEnd() {
         cursorRoomAfter = -1
+        // Then one empty strip, then the strip for the new cursor position.
+        val s = strip ?: return
+        if (s.releaseCursorDrag()) s.postDelayed(stripSettle, StripModeRules.SETTLE_MS)
     }
 
     override fun onCursor(delta: Int) {
@@ -1347,6 +1367,8 @@ class FrogKeyboardService :
         s.suggestions = slots.words
         s.autoIndex = slots.autoIndex
         s.emojiSuggestions = slots.emoji
+        // A delete's Undo that now shows in the chip's slot ends the clip offer; one behind words does not.
+        if (s.mode == StripMode.UNDO) clipChip.onUndoShown()
     }
 
     /** Predictions follow Shift like Gboard's: "The" with Shift on, "THE" with caps lock. */
@@ -1443,13 +1465,16 @@ class FrogKeyboardService :
 
     private fun rebuildStrip() {
         val s = strip ?: return
-        val chipShown = refreshToolbar(s)
+        // A space-bar cursor drag holds the strip; it is rebuilt once the drag has settled.
+        if (!s.live) return
+        val undoShown = refreshToolbar(s)
         updatePadStrip()
 
         val typed = composing.toString()
         if (typed.isEmpty()) composingContext = null
         val glided = glideStripSlots()
-        val query = if (glided == null && (typed.isNotEmpty() || !chipShown)) suggestionQuery(typed) else null
+        // Next-word predictions hide a clip on offer (Gboard's nextword scene) but not an Undo chip.
+        val query = if (glided == null && (typed.isNotEmpty() || !undoShown)) suggestionQuery(typed) else null
         stripQuery = query
         if (glided != null) {
             // Glide: the live guess while gliding, then the glided word's alternatives and emoji.
@@ -1464,7 +1489,7 @@ class FrogKeyboardService :
 
     /**
      * The bar's own state: pinned tools for this field, the Mac button's tone, the number row of a
-     * password field and the chip (a recent clip, or Undo). Returns whether a chip is on offer, which
+     * password field and the chip (a recent clip, or Undo). Returns whether an Undo chip is up, which
      * hides next-word predictions.
      */
     private fun refreshToolbar(s: Strip): Boolean {
@@ -1483,15 +1508,18 @@ class FrogKeyboardService :
         s.chip = chip
         s.removeCallbacks(chipTimer)
         clipChip.msUntilChange(now)?.let { s.postDelayed(chipTimer, it) }
-        return chip != null
+        return chip?.kind == Strip.ChipKind.UNDO
     }
 
     /** Green while the paired Mac is connected, amber while Frog is looking for it. */
-    private fun linkTone(): Strip.Tone = when {
-        !status.paired -> Strip.Tone.OFF
-        status.link == Link.WIFI || status.link == Link.BLUETOOTH -> Strip.Tone.GOOD
-        status.link == Link.SEARCHING -> Strip.Tone.WAITING
-        else -> Strip.Tone.OFF
+    private fun linkTone(): Strip.Tone {
+        val link = demoLink ?: status
+        return when {
+            !link.paired -> Strip.Tone.OFF
+            link.link == Link.WIFI || link.link == Link.BLUETOOTH -> Strip.Tone.GOOD
+            link.link == Link.SEARCHING -> Strip.Tone.WAITING
+            else -> Strip.Tone.OFF
+        }
     }
 
     private fun onLocalCopy(copy: ClipSync.Copy) {
@@ -1888,8 +1916,6 @@ class FrogKeyboardService :
             composing.clear()
         }
         p.fixedHeight = k.height
-        // The clip is in the panel now; Gboard drops the bar's suggestion once it was opened.
-        clipChip.dropOffer()
         strip?.activePanel = Strip.ActivePanel.CLIPBOARD
         refreshClipPanel(resetManage = true)
         k.visibility = View.INVISIBLE
@@ -1910,7 +1936,7 @@ class FrogKeyboardService :
         q.fixedHeight = k.height
         when (mode) {
             QuickPanel.Mode.LANGUAGE -> q.showLanguage(keyLayout, suggestionLanguages)
-            QuickPanel.Mode.MAC -> q.showMac(macState())
+            QuickPanel.Mode.MAC -> showMacPage()
         }
         k.visibility = View.INVISIBLE
         showPanelAnimated(q, animate)
@@ -1923,21 +1949,30 @@ class FrogKeyboardService :
     }
 
     private fun macState(): QuickPanel.MacState {
+        val link = demoLink ?: status
         val text = when {
-            !status.paired -> "Not paired"
-            status.link == Link.WIFI -> "Connected over Wi-Fi"
-            status.link == Link.BLUETOOTH -> "Connected over Bluetooth"
-            status.link == Link.SEARCHING -> "Looking for your Mac…"
-            status.link == Link.PAUSED -> "Paused"
+            !link.paired -> "Not paired"
+            link.link == Link.WIFI -> "Connected over Wi-Fi"
+            link.link == Link.BLUETOOTH -> "Connected over Bluetooth"
+            link.link == Link.SEARCHING -> "Looking for your Mac…"
+            link.link == Link.PAUSED -> "Paused"
             else -> "Not connected right now"
         }
         return QuickPanel.MacState(
-            paired = status.paired,
-            name = status.macName,
+            paired = link.paired,
+            name = link.macName,
             status = text,
             connected = linkTone() == Strip.Tone.GOOD,
             sendCopies = prefs.sendCopies,
         )
+    }
+
+    /** The Mac page and its header switch (send copies automatically), from the current link. */
+    private fun showMacPage() {
+        val state = macState()
+        quickPanel?.showMac(state)
+        strip?.macPaired = state.paired
+        strip?.macSendCopies = state.sendCopies
     }
 
     override fun onSendClipboardToMac() {
@@ -1977,7 +2012,7 @@ class FrogKeyboardService :
 
     override fun onToggleSendCopies() {
         prefs.sendCopies = !prefs.sendCopies
-        quickPanel?.showMac(macState())
+        showMacPage()
     }
 
     override fun onOpenFrog() {
@@ -2075,6 +2110,11 @@ class FrogKeyboardService :
                 toolbarPrefs.clipboardHistory = !toolbarPrefs.clipboardHistory
                 p.setEditing(false)
                 refreshClipPanel()
+                if (!toolbarPrefs.clipboardHistory) {
+                    // History off: the copy on offer goes too, as a new copy would not be offered.
+                    clipChip.onHistoryOff()
+                    refreshStrip()
+                }
             }
             Strip.ClipHeaderAction.EDIT -> {
                 p.setEditing(!p.editing)
@@ -2259,7 +2299,7 @@ class FrogKeyboardService :
 
     override fun onGlideStart() {
         strip?.toolbarForced = false
-        clipChip.clear()
+        clipChip.onInput()
         glideLive = emptyList()
         requestGlideContext()
     }

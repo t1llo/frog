@@ -30,6 +30,8 @@ import kotlin.math.round
  * - Number row: password fields show the digits 1-0 over the top-row keys, without the side buttons.
  * - Autofill: the password manager's chips cover the middle (drawn by [AutofillRow]).
  * - Panel header: back circle, title and the panel's own header actions.
+ * - Empty: the side buttons alone, for a moment after a space-bar cursor drag, during which the strip
+ *   keeps what it showed ([holdForCursorDrag]).
  * Everything sits on Gboard's content row, [KeyboardTheme.stripRowCenter] below the strip top, and
  * switches between kinds in one frame, as Gboard does (its recordings show no crossfade).
  */
@@ -58,6 +60,8 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         fun onClipboardHeader(action: ClipHeaderAction)
         /** A digit of a password field's number row was tapped: type [text] like a key would. */
         fun onStripText(text: String)
+        /** The Mac page header's "Send copies automatically" switch was tapped. */
+        fun onToggleSendCopies() {}
     }
 
     enum class ActivePanel { NONE, CLIPBOARD, LANGUAGE, EMOJI, MENU, TEXT_EDIT, RESIZE, MAC }
@@ -142,24 +146,63 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     var clipSelectedCount = 0
         set(value) { if (field != value) { field = value; invalidate() } }
 
+    /** Mac page header: a paired Mac gets the "Send copies automatically" switch, in this state. */
+    var macPaired = false
+        set(value) { if (field != value) { field = value; invalidate() } }
+    var macSendCopies = false
+        set(value) { if (field != value) { field = value; invalidate() } }
+
     val panelOpen: Boolean get() = activePanel != ActivePanel.NONE
 
     /** What the strip shows now (see [StripModeRules]). */
     val mode: StripMode
-        get() = StripModeRules.resolve(passwordField, panelOpen, autofillShowing, hasWords, chip?.kind)
+        get() = StripModeRules.resolve(passwordField, panelOpen, autofillShowing, hasWords, chip?.kind, freeze.hold, freeze.held)
+
+    /** A space-bar cursor drag's hold: while not live the strip is not rebuilt and ignores taps. */
+    private val freeze = StripFreeze()
+    val live: Boolean get() = freeze.live
+
+    /** The space bar became a cursor trackpad: the strip keeps what it shows now (Gboard keeps its words). */
+    fun holdForCursorDrag() {
+        freeze.dragStart(mode)
+        clearPress()
+    }
+
+    /** The drag ended: true when the strip went empty and [settleCursorDrag] is due after [StripModeRules.SETTLE_MS]. */
+    fun releaseCursorDrag(): Boolean = freeze.dragEnd().also { if (it) invalidate() }
+
+    /** The empty moment is over: true when the strip must now be rebuilt for the new cursor position. */
+    fun settleCursorDrag(): Boolean = freeze.settle().also { if (it) invalidate() }
+
+    /** A new field: no hold. */
+    fun resetHold() {
+        if (freeze.reset()) invalidate()
+    }
 
     private var hasWords = false
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    /** Chip labels: Gboard's regular 14.9 sp with a little air between letters. */
+    private val chipPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = theme.keyFace
+        textSize = theme.sp(StripGeometry.CHIP_TEXT_SP)
+        letterSpacing = StripGeometry.CHIP_LETTER_SPACING
+    }
+    /** Panel titles: Gboard's medium "Clipboard", 269 x 60 px at 3x. */
+    private val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = theme.keyMediumFace
+        textSize = theme.sp(TITLE_TEXT_SP)
+        letterSpacing = TITLE_LETTER_SPACING
+    }
     private val rect = RectF()
     private var pressedArea: Area? = null
     /** The tool or digit slot under the finger, for [Area.TOOL] and [Area.DIGIT]. */
     private var pressedIndex = -1
     private var hitIndex = -1
 
-    private enum class Area { BACK, MENU, MAC, TOOL, S0, S1, S2, CHIP, GEAR, CLIP_TOGGLE, CLIP_EDIT, CLIP_PIN, CLIP_DELETE, E0, E1, REMOVE, DIGIT }
+    private enum class Area { BACK, MENU, MAC, TOOL, S0, S1, S2, CHIP, GEAR, CLIP_TOGGLE, CLIP_EDIT, CLIP_PIN, CLIP_DELETE, E0, E1, REMOVE, DIGIT, MAC_TOGGLE }
 
     // Suggestion drawing state, reused so onDraw allocates nothing.
     private val boldFace: Typeface = Typeface.create(theme.keyFace, 700, false)
@@ -187,9 +230,6 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     private val digitCap = theme.metrics.glyph(50f / 3f)
     private val digitSize = digitCap / capRatio
     private val digitWidths = FloatArray(10)
-    /** Panel titles: Gboard's "Clipboard" has 45 px caps at 3x. */
-    private val titleCap = theme.sp(15f)
-    private val titleSize = titleCap / capRatio
 
     /** A suggestion the person long-pressed: the strip offers "Remove suggestion" for it. */
     private var removing: String? = null
@@ -269,18 +309,10 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         return leftAnchorX + (rightAnchorX - leftAnchorX) * (i + 1) / slots
     }
 
-    private fun chipTextPaint() {
-        textPaint.typeface = theme.keyFace
-        textPaint.textSize = theme.sp(StripGeometry.CHIP_TEXT_SP)
-    }
-
     /** The chip's bounds into [out]; false when there is no chip or no room for one. */
     private fun chipBounds(out: RectF): Boolean {
         if (chip == null) return false
-        if (chipLabelWidth < 0f) {
-            chipTextPaint()
-            chipLabelWidth = textPaint.measureText(chipLabel)
-        }
+        if (chipLabelWidth < 0f) chipLabelWidth = chipPaint.measureText(chipLabel)
         val w = geometry.chipWidth(chipLabelWidth) ?: return false
         val left = geometry.chipLeft(w)
         out.set(left, geometry.chipTop, left + round(w), geometry.chipBottom)
@@ -355,7 +387,12 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
                 !clipEditing && kotlin.math.abs(x - geometry.clipToggleX) < theme.dp(25f) -> Area.CLIP_TOGGLE
                 else -> null
             }
-            ActivePanel.LANGUAGE, ActivePanel.MAC ->
+            ActivePanel.MAC -> when {
+                x > width - sideHit -> Area.GEAR
+                macPaired && kotlin.math.abs(x - geometry.clipToggleX) < theme.dp(25f) -> Area.MAC_TOGGLE
+                else -> null
+            }
+            ActivePanel.LANGUAGE ->
                 if (x > width - sideHit) Area.GEAR else null
             else -> null
         }
@@ -363,8 +400,21 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
 
     private fun secondActionX() = rightAnchorX - theme.dp(46f)
 
+    private fun clearPress() {
+        removeCallbacks(longPress)
+        longPressFired = false
+        pressedArea = null
+        pressedIndex = -1
+        invalidate()
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!freeze.live) {
+            // A cursor drag holds the strip: what it shows is not live, so it takes no taps.
+            if (pressedArea != null || longPressFired) clearPress()
+            return true
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 pressedArea = areaAt(event.x, event.y)
@@ -413,6 +463,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
                         Area.GEAR -> listener.onSettings()
                         Area.CHIP -> listener.onChip()
                         Area.CLIP_TOGGLE -> listener.onClipboardHeader(ClipHeaderAction.TOGGLE)
+                        Area.MAC_TOGGLE -> listener.onToggleSendCopies()
                         Area.CLIP_EDIT -> listener.onClipboardHeader(ClipHeaderAction.EDIT)
                         Area.CLIP_PIN -> if (clipSelectedCount > 0) listener.onClipboardHeader(ClipHeaderAction.PIN)
                         Area.CLIP_DELETE -> if (clipSelectedCount > 0) listener.onClipboardHeader(ClipHeaderAction.DELETE)
@@ -462,7 +513,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
             StripMode.CHIP, StripMode.UNDO -> drawChip(canvas, cy)
             StripMode.NUMBER_ROW -> drawNumberRow(canvas, cy)
             StripMode.TOOLBAR -> drawToolbarIcons(canvas, cy)
-            StripMode.AUTOFILL, StripMode.PANEL_HEADER -> Unit
+            StripMode.AUTOFILL, StripMode.PANEL_HEADER, StripMode.EMPTY -> Unit
         }
     }
 
@@ -488,17 +539,16 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
             ActivePanel.MAC -> "Mac"
             ActivePanel.NONE -> ""
         }
-        textPaint.color = theme.ink
-        textPaint.typeface = theme.keyFace
-        textPaint.textSize = titleSize
+        titlePaint.color = theme.ink
         val titleX = bx + theme.dp(29f)
         val actionsLeft = when (activePanel) {
             ActivePanel.CLIPBOARD -> if (clipEdit) secondActionX() - theme.dp(22f) else geometry.clipToggleX - theme.dp(17f)
-            ActivePanel.LANGUAGE, ActivePanel.MAC -> width - sideHit
+            ActivePanel.MAC -> if (macPaired) geometry.clipToggleX - theme.dp(17f) else width - sideHit
+            ActivePanel.LANGUAGE -> width - sideHit
             else -> width - theme.dp(12f)
         }
-        // Caps centred on the row (Gboard: 45 px caps, 1.5 px above the circles' centre).
-        drawTextAtBaseline(canvas, title, titleX, cy + titleCap / 2f - theme.dp(0.5f), actionsLeft - titleX - theme.dp(8f))
+        // Gboard's "Clipboard": baseline 20 px under the circles' centre at 3x.
+        drawTextAtBaseline(canvas, titlePaint, title, titleX, cy + theme.dp(TITLE_BASELINE_DP), actionsLeft - titleX - theme.dp(8f))
 
         when (activePanel) {
             ActivePanel.CLIPBOARD -> if (clipEdit) {
@@ -517,12 +567,24 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
                 if (clipboardEnabled) {
                     paint.color = if (pressedArea == Area.CLIP_EDIT) theme.pressedKey else theme.key
                     canvas.drawCircle(rightAnchorX, cy, theme.dp(17f), paint)
-                    ToolbarIcons.draw(canvas, ToolbarIcons.Kind.PENCIL, rightAnchorX, cy, iconBox, theme.ink, iconPaint)
+                    ToolbarIcons.draw(canvas, ToolbarIcons.Kind.PENCIL_FILLED, rightAnchorX, cy, iconBox, theme.ink, iconPaint)
                 } else {
-                    ToolbarIcons.draw(canvas, ToolbarIcons.Kind.PENCIL, rightAnchorX, cy, iconBox, disabledInk(), iconPaint)
+                    ToolbarIcons.draw(canvas, ToolbarIcons.Kind.PENCIL_FILLED, rightAnchorX, cy, iconBox, disabledInk(), iconPaint)
                 }
             }
-            ActivePanel.LANGUAGE, ActivePanel.MAC ->
+            ActivePanel.MAC -> {
+                // The Mac page's header follows the clipboard's: its switch (send copies automatically)
+                // where the clipboard has its on/off switch, settings where the pencil is.
+                if (macPaired) {
+                    val tx = geometry.clipToggleX
+                    paint.color = if (pressedArea == Area.MAC_TOGGLE) theme.pressedKey else theme.key
+                    canvas.drawCircle(tx, cy, theme.dp(17f), paint)
+                    val toggle = if (macSendCopies) ChipGlyphs.Kind.TOGGLE_ON else ChipGlyphs.Kind.TOGGLE_OFF
+                    ChipGlyphs.draw(canvas, toggle, tx, cy, theme.dp(24f), theme.ink, iconPaint)
+                }
+                drawIcon(canvas, Area.GEAR, ToolbarIcons.Kind.GEAR, rightAnchorX, cy, theme.ink)
+            }
+            ActivePanel.LANGUAGE ->
                 drawIcon(canvas, Area.GEAR, ToolbarIcons.Kind.GEAR, rightAnchorX, cy, theme.ink)
             else -> Unit
         }
@@ -627,11 +689,10 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         val iconTint = if (c.kind == ChipKind.MAC) theme.good else theme.ink
         ChipGlyphs.draw(canvas, ChipGlyphs.forChip(c.kind), geometry.chipIconCenterX(rect.left), rect.centerY(), geometry.chipIconBox, iconTint, iconPaint)
 
-        chipTextPaint()
-        textPaint.color = theme.ink
+        chipPaint.color = theme.ink
         val textX = geometry.chipTextX(rect.left)
         val limit = geometry.chipTextLimit(rect.right, geometry.chipFits(chipLabelWidth))
-        drawText(canvas, chipLabel, textX, rect.centerY(), limit - textX)
+        drawText(canvas, chipPaint, chipLabel, textX, rect.centerY(), limit - textX)
     }
 
     private fun drawSuggestions(canvas: Canvas, cy: Float) {
@@ -642,7 +703,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         val sepW = theme.dp(1.1f * s)
         val sepHalfH = theme.dp(13.7f * s)
         val showEmoji = emojiSuggestions.isNotEmpty()
-        textPaint.textSize = theme.dp(SUGGESTION_TEXT_DP * s)
+        textPaint.textSize = StripGeometry.suggestionTextSize(theme.density, s)
         textPaint.color = theme.ink
         for (i in 0 until 3) {
             val left = slotEdge(i)
@@ -677,8 +738,8 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         val count = emojiSuggestions.size
         val w = (right - left) / count
         textPaint.typeface = theme.keyFace
-        // Gboard draws its emoji suggestions larger than the words (48 px glyphs where words' size gives 43).
-        textPaint.textSize = StripGeometry.emojiTextSize(theme.dp(SUGGESTION_TEXT_DP * s))
+        // Gboard's emoji suggestions are 48 px glyphs at 3x, sized on their own, not with the words.
+        textPaint.textSize = StripGeometry.emojiTextSize(theme.density, s)
         textPaint.getFontMetrics(fontMetrics)
         val baseline = cy - (fontMetrics.ascent + fontMetrics.descent) / 2f
         for (k in 0 until count) {
@@ -745,40 +806,45 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
     // One-entry cache so a steady header title or chip is not re-ellipsized (and re-allocated) per frame.
     private var fitSource: String? = null
     private var fitWidth = 0f
+    private var fitPaint: Paint? = null
     private var fitSize = 0f
-    private var fitFace: Typeface? = null
     private var fitText = ""
 
-    private fun fitText(text: String, maxWidth: Float): String {
-        if (text != fitSource || maxWidth != fitWidth || textPaint.textSize != fitSize || textPaint.typeface != fitFace) {
+    private fun fitText(paint: TextPaint, text: String, maxWidth: Float): String {
+        if (text != fitSource || maxWidth != fitWidth || paint !== fitPaint || paint.textSize != fitSize) {
             val oneLine = WHITESPACE.replace(text, " ").trim()
-            fitText = TextUtils.ellipsize(oneLine, textPaint, maxWidth, TextUtils.TruncateAt.END).toString()
+            fitText = TextUtils.ellipsize(oneLine, paint, maxWidth, TextUtils.TruncateAt.END).toString()
             fitSource = text
             fitWidth = maxWidth
-            fitSize = textPaint.textSize
-            fitFace = textPaint.typeface
+            fitPaint = paint
+            fitSize = paint.textSize
         }
         return fitText
     }
 
     /** One line of [text] from [x], vertically centred on [cy], cut with an ellipsis at [maxWidth]. */
-    private fun drawText(canvas: Canvas, text: String, x: Float, cy: Float, maxWidth: Float) {
+    private fun drawText(canvas: Canvas, paint: TextPaint, text: String, x: Float, cy: Float, maxWidth: Float) {
         if (maxWidth <= 0) return
-        val shown = fitText(text, maxWidth)
-        textPaint.getFontMetrics(fontMetrics)
-        canvas.drawText(shown, x, cy - (fontMetrics.ascent + fontMetrics.descent) / 2f, textPaint)
+        val shown = fitText(paint, text, maxWidth)
+        paint.getFontMetrics(fontMetrics)
+        canvas.drawText(shown, x, cy - (fontMetrics.ascent + fontMetrics.descent) / 2f, paint)
     }
 
-    private fun drawTextAtBaseline(canvas: Canvas, text: String, x: Float, baseline: Float, maxWidth: Float) {
+    private fun drawTextAtBaseline(canvas: Canvas, paint: TextPaint, text: String, x: Float, baseline: Float, maxWidth: Float) {
         if (maxWidth <= 0) return
-        canvas.drawText(fitText(text, maxWidth), x, baseline, textPaint)
+        canvas.drawText(fitText(paint, text, maxWidth), x, baseline, paint)
     }
 
     private val fontMetrics = Paint.FontMetrics()
 
     private companion object {
-        /** Gboard's suggestion text size, about 7% above what Frog drew before. */
-        const val SUGGESTION_TEXT_DP = 18.6f
+        /**
+         * Panel titles in the medium face: Gboard's "Clipboard" is 269 x 60 px at 3x, which the bundled
+         * medium face draws at 20.33 sp with 0.03 em less between letters.
+         */
+        const val TITLE_TEXT_SP = 61f / 3f
+        const val TITLE_LETTER_SPACING = -0.03f
+        const val TITLE_BASELINE_DP = 20f / 3f
         /** Share of the suggestion span the centre slot takes (Gboard: 293 of 815 px). */
         const val CENTRE_SHARE = 0.36f
         /** How far a long word is condensed before its middle is cut. */

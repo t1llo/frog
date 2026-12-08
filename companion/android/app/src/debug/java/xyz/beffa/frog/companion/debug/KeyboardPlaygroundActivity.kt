@@ -10,16 +10,33 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import xyz.beffa.frog.companion.keyboard.KeyboardDemo
 
 /**
  * Debug-only host for keyboard captures: one focused field whose type comes from the `field` extra
  * (text, message, email, url, number, phone, password, search), so every keyboard is shown under
- * identical conditions. `adb shell am start -n com.tillo.frogcompanion/xyz.beffa.frog.companion.debug.KeyboardPlaygroundActivity --es field text`
+ * identical conditions.
+ *
+ *     adb shell am start -n com.tillo.frogcompanion/xyz.beffa.frog.companion.debug.KeyboardPlaygroundActivity --es field text
+ *
+ * Frog's Mac features without a Mac ([KeyboardDemo]): `mac_demo` pretends a paired Mac (`connected`,
+ * `bluetooth`, `searching`, `offline`, `unpaired`; `off` ends it, and it runs out after an hour) and `mac_clip` hands the strip a
+ * clip from it, once per start:
+ *
+ *     adb shell am start -n com.tillo.frogcompanion/xyz.beffa.frog.companion.debug.KeyboardPlaygroundActivity \
+ *         --es field text --es mac_demo connected --es mac_clip 'Dinner at 8?'
+ *
+ * Password-manager chips without a password manager ([DemoAutofillService]):
+ *
+ *     adb shell settings put secure autofill_service com.tillo.frogcompanion/xyz.beffa.frog.companion.debug.DemoAutofillService
+ *     adb shell am start -n com.tillo.frogcompanion/xyz.beffa.frog.companion.debug.KeyboardPlaygroundActivity --es field password
  */
 class KeyboardPlaygroundActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val field = intent.getStringExtra("field") ?: "text"
+        // Stored before the field takes focus, so the keyboard sees the demo when the field opens.
+        KeyboardDemo.save(this, intent.getStringExtra("mac_demo"), intent.getStringExtra("mac_clip"), System.currentTimeMillis())
         val density = resources.displayMetrics.density
         val pad = (16 * density).toInt()
         val edit = EditText(this).apply {

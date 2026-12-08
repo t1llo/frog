@@ -42,9 +42,10 @@ class StripGeometryTest {
     @Test fun chipMatchesGboardsMeasuredBox() {
         // Gboard's chip for a long clip: x 345..733, y 1533..1628 (389 x 96 px).
         val w = g.chipWidth(1000f)!!
-        near(389f, w, 2f)
+        near(389f, w, 0.5f)
         val left = g.chipLeft(w)
-        near(345f, left, 2f)
+        assertEquals(345f, left)
+        assertEquals(733f, left + Math.round(w) - 1f)
         assertEquals(1533f, stripTop + g.chipTop)
         assertEquals(96f, g.chipBottom - g.chipTop)
         assertEquals(24f, g.chipRadius)
@@ -56,12 +57,17 @@ class StripGeometryTest {
         val right = 734f
         // First glyph ink at 431 px, about 2 px of it side bearing.
         near(86f, g.chipTextX(left) - left)
-        // A long clip's ellipsis ends 50 px before the chip's edge.
-        near(right - 50f, g.chipTextLimit(right, fits = false), 1f)
-        // A label that fits keeps 12 dp after it: Gboard's "Undo" chip is 225 px for 100 px of text.
-        near(225f, g.chipWidth(105f)!!, 2f)
-        assertTrue(g.chipFits(105f))
+        // A long clip's label may run to 32 px before the chip's edge: room for "Call Anna b…" (261 px
+        // advance at 14.9 sp with its letter spacing, its ink ending at 683 like Gboard's) but not for
+        // "Call Anna ba…" (285 px), with 8 px to spare either way for a device's rounding.
+        val avail = g.chipTextLimit(right, fits = false) - g.chipTextX(left)
+        assertTrue("room $avail", avail >= 260.7f + 8f && avail < 285.3f - 8f)
+        // A label that fits keeps 12 dp after it: Gboard's "Undo" chip is 225 px for 106 px of text.
+        near(225f, g.chipWidth(106f)!!, 2f)
+        assertTrue(g.chipFits(106f))
         assertEquals(right - 36f, g.chipTextLimit(right, fits = true))
+        // "Call Anna back" (294 px) does not fit and gets the widest chip.
+        assertFalse(g.chipFits(294f))
     }
 
     @Test fun chipGlyphBox() {
@@ -72,10 +78,22 @@ class StripGeometryTest {
         near(45f, g.chipIconBox * 20f / 24f, 1f)
     }
 
-    @Test fun chipTextIsSmallerThanTheOldLabel() {
-        assertEquals(13.6f, StripGeometry.CHIP_TEXT_SP)
-        // "Call Anna": 183 px of ink in Gboard against 202 px at Frog's old 15 sp.
-        near(183f, 202f * StripGeometry.CHIP_TEXT_SP / 15f, 1f)
+    @Test fun chipTextMatchesGboardsCapHeight() {
+        // Gboard's "Call" is 69 x 34 px; the key face makes it 34 px tall at 44.7 px (14.9 sp at 3x),
+        // where r2's 13.6 sp drew 61 x 31.
+        assertEquals(14.9f, StripGeometry.CHIP_TEXT_SP)
+        near(34f, 31f * StripGeometry.CHIP_TEXT_SP / 13.6f, 0.5f)
+        near(69f, 61f * StripGeometry.CHIP_TEXT_SP / 13.6f + 3 * StripGeometry.CHIP_LETTER_SPACING * 44.7f, 2f)
+    }
+
+    @Test fun suggestionWordsMatchGboardAndEmojiStay48px() {
+        val s = 360f / 411f
+        // r2 drew "helo" 85 x 37 px at 18.6 dp where Gboard draws 98 x 43: x1.16.
+        near(43f, 37f * StripGeometry.SUGGESTION_TEXT_DP / 18.6f, 0.5f)
+        near(98f, 85f * StripGeometry.SUGGESTION_TEXT_DP / 18.6f, 1.5f)
+        near(56.8f, StripGeometry.suggestionTextSize(3f, s), 0.1f)
+        // Emoji keep the size that drew Gboard's 48 px glyphs: 48/43 of the old 18.6 dp words.
+        assertEquals(3f * 18.6f * s * 48f / 43f, StripGeometry.emojiTextSize(3f, s), 0.01f)
     }
 
     @Test fun hitTestFindsChipAndMacButton() {
@@ -103,10 +121,6 @@ class StripGeometryTest {
         assertNull(narrow.chipWidth(10f))
     }
 
-    @Test fun emojiSuggestionsAreDrawnLarger() {
-        assertEquals(48f, StripGeometry.emojiTextSize(43f), 0.001f)
-        assertEquals(48f / 43f, StripGeometry.EMOJI_SCALE, 0.0001f)
-    }
 
     @Test fun clipboardSwitchAndPointer() {
         // Gboard's switch circle is centred at x 861; the pointer's tip is at y 1647..1649.

@@ -86,11 +86,109 @@ class StripModeRulesTest {
         assertTrue(StripModeRules.showsSideButtons(StripMode.CHIP, password = false))
     }
 
-    @Test fun padsCollapseTheStripUnlessAClipOrLoginWaits() {
+    @Test fun padsCollapseTheStripEvenWithAClipOnOfferButNotForALogin() {
         assertTrue(StripModeRules.collapses(mode(number), pad = true))
-        assertFalse(StripModeRules.collapses(mode(number, clip), pad = true))
+        // Gboard's rest_number and rest_phone show nothing while its clip is offered everywhere else.
+        assertTrue(StripModeRules.collapses(mode(number, clip), pad = true))
+        assertTrue(StripModeRules.collapses(mode(phone, clip), pad = true))
+        assertTrue(StripModeRules.collapses(mode(phone, StripModeRules.State(chip = Strip.ChipKind.MAC)), pad = true))
         assertFalse(StripModeRules.collapses(mode(phone, autofill), pad = true))
+        assertFalse(StripModeRules.collapses(mode(number, both), pad = true))
+        assertFalse(StripModeRules.collapses(StripMode.PANEL_HEADER, pad = true))
         assertFalse(StripModeRules.collapses(mode(text), pad = false))
+        assertFalse(StripModeRules.collapses(mode(text, clip), pad = false))
+    }
+
+    @Test fun passwordFieldsShowTheMaskedChipOverTheNumberRow() {
+        assertEquals(StripMode.CHIP, mode(password, clip))
+        assertEquals(StripMode.CHIP, mode(webPassword, StripModeRules.State(chip = Strip.ChipKind.MAC)))
+        assertEquals(StripMode.NUMBER_ROW, mode(password))
+        // A login from the password manager wins over the clip.
+        assertEquals(StripMode.AUTOFILL, mode(password, both))
+    }
+
+    @Test fun suggestionsHideTheChipAndItComesBackWhenTheStripIsIdle() {
+        // "i think its fine. " in Gboard's dark run: the chip, suggestions while typing, the chip again.
+        assertEquals(StripMode.CHIP, mode(message, clip))
+        assertEquals(StripMode.SUGGESTIONS, mode(message, clip.copy(words = true)))
+        assertEquals(StripMode.CHIP, mode(message, clip.copy(words = false)))
+        // An Undo chip shows instead of the clip.
+        assertEquals(StripMode.UNDO, mode(text, StripModeRules.State(chip = Strip.ChipKind.UNDO)))
+    }
+
+    // Space-bar cursor drag ------------------------------------------------------------------------------------
+
+    @Test fun aCursorDragFreezesThenEmptiesThenResolves() {
+        val f = StripFreeze()
+        // rec_accent_cursor: "é | everything | enjoy" when the space bar becomes a trackpad.
+        val typing = StripModeRules.State(words = true)
+        f.dragStart(mode(text, typing))
+        assertEquals(StripHold.FROZEN, f.hold)
+        assertFalse(f.live)
+        // The drag finished the word: live, the strip would be the toolbar, but it keeps the words.
+        val moved = StripModeRules.State(hold = f.hold, held = f.held)
+        assertEquals(StripMode.SUGGESTIONS, mode(text, moved))
+        // A second start while frozen keeps what the strip showed first.
+        f.dragStart(StripMode.TOOLBAR)
+        assertEquals(StripMode.SUGGESTIONS, f.held)
+        assertTrue(f.dragEnd())
+        assertEquals(StripMode.EMPTY, mode(text, StripModeRules.State(hold = f.hold, held = f.held)))
+        assertFalse(f.dragEnd())
+        assertTrue(f.settle())
+        assertTrue(f.live)
+        assertEquals(StripMode.TOOLBAR, mode(text, StripModeRules.State(hold = f.hold, held = f.held)))
+        assertFalse(f.settle())
+    }
+
+    @Test fun neverTheToolbarWhileFrozen() {
+        val held = listOf(StripMode.SUGGESTIONS, StripMode.CHIP, StripMode.UNDO, StripMode.NUMBER_ROW)
+        val inputs = listOf(
+            StripModeRules.State(),
+            StripModeRules.State(words = true),
+            StripModeRules.State(chip = Strip.ChipKind.CLIP),
+            StripModeRules.State(chip = Strip.ChipKind.UNDO),
+        )
+        for (h in held) for (i in inputs) {
+            val frozen = i.copy(hold = StripHold.FROZEN, held = h)
+            assertEquals("held $h with $i", h, mode(text, frozen))
+            assertEquals(StripMode.EMPTY, mode(text, i.copy(hold = StripHold.SETTLING, held = h)))
+        }
+        // An open panel and a password manager's logins are never held back.
+        assertEquals(StripMode.PANEL_HEADER, mode(text, StripModeRules.State(panelOpen = true, hold = StripHold.FROZEN, held = StripMode.SUGGESTIONS)))
+        assertEquals(StripMode.AUTOFILL, mode(text, StripModeRules.State(autofill = true, hold = StripHold.SETTLING)))
+    }
+
+    @Test fun aSecondDragWhileSettlingKeepsTheWords() {
+        val f = StripFreeze()
+        f.dragStart(StripMode.SUGGESTIONS)
+        f.dragEnd()
+        // Within the empty moment the strip shows EMPTY; a quick second drag keeps the first one's words.
+        f.dragStart(mode(text, StripModeRules.State(hold = f.hold, held = f.held)))
+        assertEquals(StripHold.FROZEN, f.hold)
+        assertEquals(StripMode.SUGGESTIONS, mode(text, StripModeRules.State(hold = f.hold, held = f.held)))
+        assertTrue(f.dragEnd())
+        assertTrue(f.settle())
+        // Live again: the next drag holds what the strip shows then.
+        f.dragStart(StripMode.CHIP)
+        assertEquals(StripMode.CHIP, f.held)
+    }
+
+    @Test fun aNewFieldDropsTheHold() {
+        val f = StripFreeze()
+        assertFalse(f.reset())
+        f.dragStart(StripMode.SUGGESTIONS)
+        assertTrue(f.reset())
+        assertTrue(f.live)
+        f.dragStart(StripMode.CHIP)
+        f.dragEnd()
+        assertTrue(f.reset())
+        assertFalse(f.settle())
+    }
+
+    @Test fun theEmptyStripTakesNoTaps() {
+        val g = StripGeometry(1080f, 156f, 3f, 360f / 411f, 65.5f, 6f)
+        assertEquals(StripHit.NONE, g.hit(540f, 64f, StripMode.EMPTY, sides = true))
+        assertTrue(StripModeRules.SETTLE_MS in 1L..250L)
     }
 
     @Test fun deleteUndoNeverInPasswordsOrPads() {
@@ -100,6 +198,8 @@ class StripModeRulesTest {
         assertFalse(StripModeRules.deleteUndoAllowed(webPassword))
         assertFalse(StripModeRules.deleteUndoAllowed(numberPassword))
         assertFalse(StripModeRules.deleteUndoAllowed(phone))
+        // So the pads, which collapse the strip, never have a delete's Undo to lose.
+        assertFalse(StripModeRules.deleteUndoAllowed(number))
     }
 
     @Test fun wordsMeansAnyFilledSlotOrEmoji() {
@@ -120,6 +220,25 @@ class StripModeRulesTest {
         assertEquals("rest_search", StripMode.TOOLBAR, mode(search))
         assertEquals("rest_email", StripMode.TOOLBAR, mode(email))
         assertEquals("rest_url", StripMode.TOOLBAR, mode(url))
+    }
+
+    @Test fun darkRunScenesWithACopyOnOffer() {
+        // Gboard's dark run, after one copy: the chip at rest in every text field and on every page,
+        // masked in the password field, nothing on the pads.
+        val onOffer = listOf(
+            "rest_text" to text, "rest_message" to message, "rest_email" to email, "rest_url" to url,
+            "rest_search" to search, "shift" to text, "capslock" to text, "symbols" to text,
+            "symbols2" to text, "preview_q" to text, "space_hold" to text,
+        )
+        for ((scene, type) in onOffer) {
+            assertEquals(scene, StripMode.CHIP, mode(type, clip))
+            assertFalse(scene, StripModeRules.collapses(mode(type, clip), pad = false))
+        }
+        assertEquals("sentence", StripMode.CHIP, mode(message, clip.copy(words = StripModeRules.hasWords(listOf("", "", ""), emptyList()))))
+        assertEquals("rest_password", StripMode.CHIP, mode(password, clip))
+        assertTrue("rest_number", StripModeRules.collapses(mode(number, clip), pad = true))
+        assertTrue("rest_phone", StripModeRules.collapses(mode(phone, clip), pad = true))
+        assertEquals("nextword", StripMode.SUGGESTIONS, mode(text, clip.copy(words = true)))
     }
 
     @Test fun typingScenesShowSuggestions() {

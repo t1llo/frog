@@ -5,16 +5,30 @@ import kotlin.math.floor
 import kotlin.math.min
 import kotlin.math.round
 
-/** What the strip shows; exactly one at a time, decided by [StripModeRules]. */
-enum class StripMode { PANEL_HEADER, AUTOFILL, SUGGESTIONS, CHIP, UNDO, NUMBER_ROW, TOOLBAR }
+/**
+ * What the strip shows; exactly one at a time, decided by [StripModeRules]. [EMPTY] is the side buttons
+ * alone, the moment between a space-bar cursor drag and the strip for the new cursor position.
+ */
+enum class StripMode { PANEL_HEADER, AUTOFILL, SUGGESTIONS, CHIP, UNDO, NUMBER_ROW, TOOLBAR, EMPTY }
+
+/**
+ * The strip around a space-bar cursor drag, as in Gboard's rec_accent_cursor: [FROZEN] while the space
+ * bar is a trackpad (the strip keeps what it showed when the drag began: no rebuild, taps ignored), then
+ * [SETTLING] for [StripModeRules.SETTLE_MS] (an empty strip), then [LIVE] again.
+ */
+enum class StripHold { LIVE, FROZEN, SETTLING }
 
 /**
  * The single place that decides what the strip shows, as Gboard does:
  * an open panel's header first, then a password manager's chips, then suggestions while there are
  * words to show, then the centred chip (a recent clip, or Undo), then the number row of a password
- * field, and otherwise the toolbar. Pure, so every captured scene is a JVM test.
+ * field, and otherwise the toolbar. A space-bar cursor drag holds the strip ([StripHold]). Pure, so
+ * every captured scene is a JVM test.
  */
 object StripModeRules {
+    /** How long the strip stays empty after a cursor drag (Gboard: one frame, at most 250 ms). */
+    const val SETTLE_MS = 100L
+
     /** The field as far as the strip cares: its [inputType] (EditorInfo.inputType). */
     data class FieldInfo(val inputType: Int) {
         val password: Boolean get() = isPassword(inputType)
@@ -30,20 +44,38 @@ object StripModeRules {
         val autofill: Boolean = false,
         val words: Boolean = false,
         val chip: Strip.ChipKind? = null,
+        /** A cursor drag's hold, and what the strip showed when the drag began ([held]). */
+        val hold: StripHold = StripHold.LIVE,
+        val held: StripMode = StripMode.TOOLBAR,
     )
 
     fun resolve(field: FieldInfo, state: State): StripMode =
-        resolve(field.password, state.panelOpen, state.autofill, state.words, state.chip)
+        resolve(field.password, state.panelOpen, state.autofill, state.words, state.chip, state.hold, state.held)
 
-    /** Allocation-free form for drawing. */
-    fun resolve(password: Boolean, panelOpen: Boolean, autofill: Boolean, words: Boolean, chip: Strip.ChipKind?): StripMode = when {
-        panelOpen -> StripMode.PANEL_HEADER
-        autofill -> StripMode.AUTOFILL
-        words -> StripMode.SUGGESTIONS
-        chip == Strip.ChipKind.UNDO -> StripMode.UNDO
-        chip != null -> StripMode.CHIP
-        password -> StripMode.NUMBER_ROW
-        else -> StripMode.TOOLBAR
+    /**
+     * Allocation-free form for drawing. While a cursor drag [hold]s the strip it keeps [held] and then
+     * shows [StripMode.EMPTY]; an open panel and a password manager's chips are never held back.
+     */
+    fun resolve(
+        password: Boolean,
+        panelOpen: Boolean,
+        autofill: Boolean,
+        words: Boolean,
+        chip: Strip.ChipKind?,
+        hold: StripHold = StripHold.LIVE,
+        held: StripMode = StripMode.TOOLBAR,
+    ): StripMode {
+        val live = when {
+            panelOpen -> StripMode.PANEL_HEADER
+            autofill -> StripMode.AUTOFILL
+            words -> StripMode.SUGGESTIONS
+            chip == Strip.ChipKind.UNDO -> StripMode.UNDO
+            chip != null -> StripMode.CHIP
+            password -> StripMode.NUMBER_ROW
+            else -> StripMode.TOOLBAR
+        }
+        if (hold == StripHold.LIVE || live == StripMode.PANEL_HEADER || live == StripMode.AUTOFILL) return live
+        return if (hold == StripHold.FROZEN) held else StripMode.EMPTY
     }
 
     /** Text password fields (plain, visible and web): Gboard puts a 1-0 number row in the strip. */
@@ -70,8 +102,12 @@ object StripModeRules {
     /** Grid and Mac buttons: hidden in password fields (Gboard shows only the digits or the chip there). */
     fun showsSideButtons(mode: StripMode, password: Boolean): Boolean = mode == StripMode.PANEL_HEADER || !password
 
-    /** Stand-alone pads show only the keys unless a clip or a login is waiting. */
-    fun collapses(mode: StripMode, pad: Boolean): Boolean = pad && mode == StripMode.TOOLBAR
+    /**
+     * Stand-alone pads show only the keys unless a login is waiting: Gboard's number and phone pads
+     * offer no clip, number row or toolbar (rest_number, rest_phone with a clip on offer).
+     */
+    fun collapses(mode: StripMode, pad: Boolean): Boolean =
+        pad && mode != StripMode.AUTOFILL && mode != StripMode.PANEL_HEADER
 
     /** True when the slots hold something to draw: a toolbar shows instead of three empty slots. */
     fun hasWords(words: List<String>, emoji: List<String>): Boolean {
@@ -81,13 +117,60 @@ object StripModeRules {
     }
 }
 
+/**
+ * The hold a space-bar cursor drag puts on the strip ([StripHold]): [dragStart] freezes what the strip
+ * shows, [dragEnd] blanks it, [settle] (after [StripModeRules.SETTLE_MS]) lets it resolve again. While
+ * not [live] the strip is not rebuilt and ignores taps.
+ */
+class StripFreeze {
+    var hold: StripHold = StripHold.LIVE
+        private set
+
+    /** What the strip showed when the drag began, kept while [StripHold.FROZEN]. */
+    var held: StripMode = StripMode.TOOLBAR
+        private set
+
+    val live: Boolean get() = hold == StripHold.LIVE
+
+    /**
+     * The space bar became a trackpad while the strip showed [showing]. A drag that starts while the
+     * last one is still settling ([showing] is then [StripMode.EMPTY]) keeps what that one held: the
+     * strip was not rebuilt in between, so a quick second drag still shows the words.
+     */
+    fun dragStart(showing: StripMode) {
+        if (hold == StripHold.LIVE) held = showing
+        hold = StripHold.FROZEN
+    }
+
+    /** The drag ended: true when the strip turned empty and [settle] is due after [StripModeRules.SETTLE_MS]. */
+    fun dragEnd(): Boolean {
+        if (hold != StripHold.FROZEN) return false
+        hold = StripHold.SETTLING
+        return true
+    }
+
+    /** The empty moment is over: true when the strip must be rebuilt for the new cursor position. */
+    fun settle(): Boolean {
+        if (hold != StripHold.SETTLING) return false
+        hold = StripHold.LIVE
+        return true
+    }
+
+    /** A new field: live again at once. True when a hold was dropped. */
+    fun reset(): Boolean {
+        if (hold == StripHold.LIVE) return false
+        hold = StripHold.LIVE
+        return true
+    }
+}
+
 /** What a touch on the strip's content row lands on, before the strip refines it (which tool, slot or digit). */
 enum class StripHit { NONE, MENU, MAC, CHIP, DIGIT, TOOLS, SUGGESTIONS }
 
 /**
  * The strip's measured layout in px, plain Kotlin so it is unit-tested. Numbers are Gboard's on a
  * 1080 px, 360 dp screen (3 px per dp): side anchors 22.8 / 23.2 dp in, the chip 32 dp tall and at
- * most 130 dp wide with its glyph centred 13.8 dp in and its text starting 28 dp in, digits of the
+ * most 129.7 dp wide with its glyph centred 13.8 dp in and its text starting 28 dp in, digits of the
  * password number row over the top-row key centres.
  */
 class StripGeometry(
@@ -116,7 +199,7 @@ class StripGeometry(
     /** Square the chip glyph is drawn in (its board fills about 46 x 51 px of it at 3x). */
     val chipIconBox: Float get() = dp(CHIP_ICON_BOX_DP)
 
-    /** Widest chip this strip allows: Gboard's 130 dp, kept clear of the side buttons. */
+    /** Widest chip this strip allows: Gboard's 129.7 dp, kept clear of the side buttons. */
     private val chipMaxWidth: Float get() = min(dp(CHIP_MAX_DP), width - 2f * (sideHit + dp(4f)))
 
     /** True when text [textWidth] px wide fits the chip without an ellipsis. */
@@ -129,11 +212,17 @@ class StripGeometry(
         return (dp(CHIP_TEXT_DP) + textWidth + dp(CHIP_END_DP)).coerceIn(dp(64f), max)
     }
 
-    fun chipLeft(chipWidth: Float): Float = round((width - chipWidth) / 2f)
+    /** Gboard centres the chip on its left pixel column: 345..733 for its 389 px chip. */
+    fun chipLeft(chipWidth: Float): Float = floor((width - chipWidth) / 2f)
     fun chipIconCenterX(chipLeft: Float): Float = chipLeft + dp(CHIP_ICON_DP)
     fun chipTextX(chipLeft: Float): Float = chipLeft + dp(CHIP_TEXT_DP)
 
-    /** Right edge the label may reach: the ellipsis of a long clip ends 50 px (16.7 dp) before the edge. */
+    /**
+     * Right edge the label may reach. A long clip's label (with its ellipsis) may run to 32 px before
+     * the edge: 273 px of the widest chip, midway between "Call Anna b…" (261 px at 14.9 sp with its
+     * letter spacing) and "Call Anna ba…" (285 px), so a sub-pixel difference on a device cannot move
+     * the cut. "Call Anna back" is cut to Gboard's "Call Anna b…", whose ink ends 50 px before the edge.
+     */
     fun chipTextLimit(chipRight: Float, fits: Boolean): Float = chipRight - dp(if (fits) CHIP_END_DP else CHIP_ELLIPSIS_END_DP)
 
     // Password number row ------------------------------------------------------------------------------
@@ -168,7 +257,7 @@ class StripGeometry(
         if (sides && x < sideHit) return StripHit.MENU
         if (sides && x > width - sideHit) return StripHit.MAC
         return when (mode) {
-            StripMode.PANEL_HEADER, StripMode.AUTOFILL -> StripHit.NONE
+            StripMode.PANEL_HEADER, StripMode.AUTOFILL, StripMode.EMPTY -> StripHit.NONE
             StripMode.NUMBER_ROW -> StripHit.DIGIT
             StripMode.SUGGESTIONS -> StripHit.SUGGESTIONS
             StripMode.CHIP, StripMode.UNDO ->
@@ -179,22 +268,38 @@ class StripGeometry(
 
     companion object {
         const val CHIP_HEIGHT_DP = 32f
-        const val CHIP_MAX_DP = 130f
+        /** Gboard's widest chip: 389 px (x 345..733) at 3 px per dp. */
+        const val CHIP_MAX_DP = 389f / 3f
         const val CHIP_ICON_DP = 41.5f / 3f
         const val CHIP_ICON_BOX_DP = 18f
         /** Text origin: Gboard's first glyph ink sits 86 px in, 2 px of it side bearing. */
         const val CHIP_TEXT_DP = 28f
         /** Room after a label that fits ("Undo": 225 px chip). */
         const val CHIP_END_DP = 12f
-        const val CHIP_ELLIPSIS_END_DP = 50f / 3f
+        const val CHIP_ELLIPSIS_END_DP = 32f / 3f
 
-        /** Gboard's chip text: "Call" 70 px wide where Frog's 15 sp drew 77 px (13.6 sp). */
-        const val CHIP_TEXT_SP = 13.6f
+        /**
+         * Gboard's chip text, regular weight: "Call" 69 x 34 px and "Call Anna b…" 253 px of ink at 3x,
+         * which the key face draws at 14.9 sp with 0.0125 em between letters.
+         */
+        const val CHIP_TEXT_SP = 14.9f
+        const val CHIP_LETTER_SPACING = 0.0125f
 
-        /** Gboard's emoji suggestions are 48 px wide where the word-sized ones were 43 px. */
-        const val EMOJI_SCALE = 48f / 43f
+        /**
+         * Suggestion words, scaled by [KeyboardTheme.widthScale]: "helo" 98 x 43 px and "th" 44 x 42 px in
+         * Gboard's typo_helo and typing_partial at 360 dp.
+         */
+        const val SUGGESTION_TEXT_DP = 21.6f
 
-        fun emojiTextSize(wordTextSize: Float): Float = wordTextSize * EMOJI_SCALE
+        /**
+         * Emoji suggestions keep Gboard's 48 px glyphs: 48/43 of the 18.6 dp word size they were fitted to,
+         * now independent of the larger words.
+         */
+        const val EMOJI_TEXT_DP = 18.6f * 48f / 43f
+
+        fun suggestionTextSize(density: Float, widthScale: Float): Float = SUGGESTION_TEXT_DP * widthScale * density
+
+        fun emojiTextSize(density: Float, widthScale: Float): Float = EMOJI_TEXT_DP * widthScale * density
 
         private val DIGITS = charArrayOf('1', '2', '3', '4', '5', '6', '7', '8', '9', '0')
     }

@@ -6,6 +6,15 @@ Baseline: Frog 1.2.7 against Gboard on an Android 16 emulator at 360 dp (1080×2
 
 Priorities: P0 typing feel / daily use, P1 frequent, P2 occasional, P3 rare. Effort: S/M/L/XL.
 
+### Capturing the Mac extras on an emulator (debug builds only)
+
+An emulator has no paired Mac and no password manager, so the debug build can pretend both. Neither demo is in release builds.
+
+- A connected Mac (green Mac button, "Connected" on the Mac page) and a clip from it waiting in the strip:
+  `adb shell am start -n com.tillo.frogcompanion/xyz.beffa.frog.companion.debug.KeyboardPlaygroundActivity --es field text --es mac_demo connected --es mac_clip 'Dinner at 8?'`.
+  `mac_demo` also takes `bluetooth`, `searching`, `offline` and `unpaired`; `--es mac_demo off` ends the demo, and it ends by itself an hour after the playground last set it. Each `mac_clip` is offered once.
+- Password-manager chips: `adb shell settings put secure autofill_service com.tillo.frogcompanion/xyz.beffa.frog.companion.debug.DemoAutofillService`, then open the playground with `--es field password`. `adb shell settings delete secure autofill_service` turns it off.
+
 ## Glide
 
 | # | Feature | Status | Pri | Gap | Round |
