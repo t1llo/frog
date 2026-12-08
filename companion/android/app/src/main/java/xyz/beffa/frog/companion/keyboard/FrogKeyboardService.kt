@@ -501,7 +501,7 @@ class FrogKeyboardService :
             }
             this.enterLook = enterLook
             spaceLabel = SuggestionLanguage.spaceLabel(suggestionLanguages)
-            spaceLongPressEnabled = suggestionLanguages.size > 1
+            spaceLongPressAvailable = languageCardOnSpace
             this.shift = shift
             // A new field opens on the letters; a rebuilt view reopening a symbols page keeps its state.
             if (layout.name != "symbols" && layout.name != "more") symbolReturn.onLeaveSymbols()
@@ -915,7 +915,10 @@ class FrogKeyboardService :
     }
 
     /** Space and Enter return from a symbols page only once a symbol was typed there (LatinIME's switch states). */
-    private val symbolReturn = SymbolReturn(chordHeld = { keys?.isSymbolKeyHeld == true })
+    private val symbolReturn = SymbolReturn(
+        chordHeld = { keys?.isSymbolKeyHeld == true },
+        showingSymbols = { keys?.layout?.name.let { it == "symbols" || it == "more" } },
+    )
 
     /** Back to the letters from a symbols page: after a symbol and Space/Enter, a switch-back character, or a ?123 chord. */
     private fun returnToLetters() {
@@ -969,8 +972,6 @@ class FrogKeyboardService :
         keys?.apply {
             locale = primaryLanguage.locale
             spaceLabel = SuggestionLanguage.spaceLabel(suggestionLanguages)
-            // Gboard's space long-press switches language only when there is more than one.
-            spaceLongPressEnabled = suggestionLanguages.size > 1
             if (layout.name == "letters") {
                 layout = Layouts.letters(field, prefs.numberRow, keyLayout, suggestionLanguages, showLanguageKey)
             }
@@ -1029,9 +1030,17 @@ class FrogKeyboardService :
      * one, Gboard's held space does nothing). The touch machine already gave the one long-press haptic.
      */
     override fun onSpaceLongPress() {
-        if (emojiSearchActive || suggestionLanguages.size < 2) return
+        if (!languageCardOnSpace()) return
         languagePopup?.show(suggestionLanguages, primaryLanguage)
     }
+
+    /**
+     * Whether a held space may open the language card: 2+ languages (Gboard's rule) and not while emoji
+     * search owns the keys. The view asks on every touch-down, so a language toggled from the quick
+     * panel or an emoji search opened since is never stale, and a held space that would open nothing
+     * neither buzzes nor swallows its space.
+     */
+    private val languageCardOnSpace: () -> Boolean = { suggestionLanguages.size > 1 && !emojiSearchActive }
 
     /** The held space was dragged sideways after its long-press: the cursor drag wins, the card closes. */
     override fun onSpaceLongPressCancelled() {

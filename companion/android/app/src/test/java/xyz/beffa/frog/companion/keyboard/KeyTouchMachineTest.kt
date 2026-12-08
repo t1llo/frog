@@ -1036,6 +1036,29 @@ class KeyTouchMachineTest {
         assertFalse(events.contains("spaceLongPressCancelled"))
     }
 
+    @Test fun spaceLongPressSettingIsReadWhenSpaceGoesDown() {
+        // KeyboardView refreshes the setting on every touch-down (emoji search or a language toggled
+        // since): a space pressed while it is off neither buzzes nor swallows its space, and turning it
+        // on mid-hold changes nothing for the finger already down.
+        useCaptureDensity(languages = 2)
+        machine.config.spaceLongPressEnabled = false
+        down(0, "SPACE", 0)
+        machine.config.spaceLongPressEnabled = true
+        runTimersUntil(1_200)
+        assertFalse(events.contains("spaceLongPress"))
+        assertFalse(events.any { it.startsWith("haptic:") })
+        up(0, "SPACE", 1_200)
+        assertEquals(" ", typed.toString())
+
+        // The next press sees it on; turning it off mid-hold does not disarm that press either.
+        down(0, "SPACE", 2_000)
+        machine.config.spaceLongPressEnabled = false
+        runTimersUntil(2_500)
+        assertEquals(1, events.count { it == "spaceLongPress" })
+        lift(0, 2_600)
+        assertEquals(" ", typed.toString())
+    }
+
     @Test fun movingPastTouchSlopCancelsTheSpaceLongPress() {
         useCaptureDensity(languages = 2)
         val (x, y) = center("SPACE")
