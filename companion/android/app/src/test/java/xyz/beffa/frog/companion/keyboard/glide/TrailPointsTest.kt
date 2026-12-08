@@ -74,24 +74,64 @@ class TrailPointsTest {
         assertTrue(TrailPoints.widthAt(life - 50, life, head) < TrailPoints.widthAt(life - 300, life, head))
     }
 
-    @Test fun afterTheLiftTheRibbonNarrowsAndFadesAway() {
-        // Gboard, 'world' (~250 ms stroke): every trace of the ribbon, the newest end included, gone
-        // about 370 ms after the lift; 'gentle fade after lift', not a cut and not a slow age-out.
-        assertEquals(1f, TrailPoints.liftFade(0), 0f)
-        assertEquals(0.5f, TrailPoints.liftFade(150), 0.01f)
-        assertEquals(0f, TrailPoints.liftFade(300), 0f)
-        assertEquals(0f, TrailPoints.liftFade(1_000), 0f)
-        assertTrue(TrailPoints.LIFT_FADE_MS in 250f..300f)
-        var last = Float.MAX_VALUE
-        for (t in 0L..320L) {
-            val f = TrailPoints.liftFade(t)
-            assertTrue(f <= last)
-            last = f
+    /**
+     * The ink of a ribbon [sinceLift] ms after the lift, as counted on the recordings: the area (px²)
+     * of the trail whose colour differs from the keys by more than 30 of 255. The accent differs from
+     * the light keys by about 160 at full strength, so a part counts while its opacity is above 30/160.
+     * The stroke is Gboard's 'world' in rec_glide: 930 ms at an even pace, lifted at its end; the
+     * ribbon stops ageing at the lift (GlideTrail), so each part keeps the age it had then.
+     */
+    private fun inkAfterLift(sinceLift: Long, strokeMs: Long = 930): Float {
+        var ink = 0f
+        for (age in 0..strokeMs) {
+            val alpha = TrailPoints.alphaAt(age, life, GlideTrail.HEAD_ALPHA) * TrailPoints.liftAlpha(sinceLift)
+            if (alpha * 160f > 30f) ink += TrailPoints.widthAt(age, life, head) * TrailPoints.liftWidth(sinceLift)
         }
-        // The head at the lift (39 px, 97%) is half as wide and half as strong 150 ms later.
-        val f = TrailPoints.liftFade(150)
-        assertEquals(19.5f, TrailPoints.widthAt(0, life, head) * f, 0.5f)
-        assertEquals(0.485f, TrailPoints.alphaAt(0, life, GlideTrail.HEAD_ALPHA) * f, 0.01f)
+        return ink
+    }
+
+    @Test fun afterTheLiftTheInkFadesGentlyAsGboards() {
+        // Gboard (rec_glide, both glides): 48% of the ink left 200 ms after the lift, 17% at 400 ms, 4%
+        // at 650 ms, none by 850 ms; a gentle fade, neither a cut nor a slow age-out.
+        val atLift = inkAfterLift(0)
+        for ((t, share) in listOf(200L to 0.48f, 400L to 0.17f, 650L to 0.04f)) {
+            assertEquals("ink at +$t ms", share, inkAfterLift(t) / atLift, 0.06f)
+        }
+        assertEquals(0f, inkAfterLift(850), 0f)
+        assertEquals(0f, inkAfterLift(2_000), 0f)
+        // A shorter stroke ('hello' on Gboard took ~700 ms) fades the same way.
+        val hello = inkAfterLift(0, strokeMs = 700)
+        assertEquals(0.48f, inkAfterLift(200, strokeMs = 700) / hello, 0.08f)
+        var last = Float.MAX_VALUE
+        for (t in 0L..900L step 10) {
+            val ink = inkAfterLift(t)
+            assertTrue("never grows back at +$t ms", ink <= last)
+            last = ink
+        }
+    }
+
+    @Test fun afterTheLiftTheHeadThinsQuicklyThenGentlyAndLosesColourEvenly() {
+        assertEquals(1f, TrailPoints.liftWidth(0), 0f)
+        assertEquals(1f, TrailPoints.liftAlpha(0), 0f)
+        // Gboard's head colour after the lift (its strongest pixel against the one at the lift): 78% at
+        // 200 ms, 56% at 400 ms, 32% at 650 ms.
+        assertEquals(0.78f, TrailPoints.liftAlpha(200), 0.03f)
+        assertEquals(0.56f, TrailPoints.liftAlpha(400), 0.03f)
+        assertEquals(0.32f, TrailPoints.liftAlpha(650), 0.05f)
+        // The width halves in under 200 ms and keeps thinning ever more slowly.
+        assertEquals(0.45f, TrailPoints.liftWidth(200), 0.02f)
+        assertTrue(TrailPoints.liftWidth(100) - TrailPoints.liftWidth(200) > TrailPoints.liftWidth(500) - TrailPoints.liftWidth(600))
+        assertEquals(0f, TrailPoints.liftWidth(TrailPoints.LIFT_FADE_MS.toLong()), 0f)
+        assertEquals(0f, TrailPoints.liftAlpha(TrailPoints.LIFT_FADE_MS.toLong()), 0f)
+        var lastW = Float.MAX_VALUE
+        var lastA = Float.MAX_VALUE
+        for (t in -10L..1_000L) {
+            val w = TrailPoints.liftWidth(t)
+            val a = TrailPoints.liftAlpha(t)
+            assertTrue(w <= lastW && a <= lastA)
+            lastW = w
+            lastA = a
+        }
     }
 
     @Test fun smoothedPointsFollowTheSamplesInOrder() {

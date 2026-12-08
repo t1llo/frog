@@ -9,6 +9,7 @@ import xyz.beffa.frog.companion.keyboard.glide.CoreWords
 import xyz.beffa.frog.companion.keyboard.glide.GestureDecoder
 import xyz.beffa.frog.companion.keyboard.glide.GlideIndex
 import xyz.beffa.frog.companion.keyboard.glide.GlideLexicon
+import xyz.beffa.frog.companion.keyboard.glide.GlideRules
 import xyz.beffa.frog.companion.keyboard.glide.LearnedLexicon
 
 /**
@@ -81,18 +82,22 @@ class GlideEngine {
                 mainDecoder = it
                 mainDecoderFor = current
             }
-        return decoder.decode(stroke.keyboard, stroke.xs, stroke.ys, stroke.size, context)
+        // The word and, for the strip, at least two alternatives (a second, wider look when the first
+        // finds fewer; about a millisecond at most, once per glide).
+        return decoder.decodeWithAlternatives(stroke.keyboard, stroke.xs, stroke.ys, stroke.size, context)
     }
 
     /**
-     * Emoji for a glided [word] ("world" -> 🌎 🌍), from the first language that has some; [strict] keeps
-     * only those the word names ([GlideLexicon.emojiFor]). Main thread.
+     * Emoji for a glided [word], from the first language that has some (its strict lookup, the emoji the
+     * word names), of those only the ones typing it shows too and that depict something
+     * ([GlideRules.afterGlideEmoji] with the panel's [catalog]), as Gboard after a glide: globes for
+     * "world", nothing for "hello". Main thread.
      */
-    fun emojiFor(word: String, strict: Boolean = false): List<String> {
+    fun emojiFor(word: String, catalog: EmojiCatalog?): List<String> {
         val current = indexes ?: return emptyList()
         for (source in current.sources) {
-            val emoji = source.emojiFor(word, strict)
-            if (emoji.isNotEmpty()) return emoji
+            val emoji = source.emojiFor(word, strict = true)
+            if (emoji.isNotEmpty()) return GlideRules.afterGlideEmoji(emoji, source.emojiFor(word), catalog)
         }
         return emptyList()
     }
@@ -108,7 +113,8 @@ class GlideEngine {
                     workerDecoder = it
                     workerDecoderFor = current
                 }
-            val result = decoder.decode(stroke.keyboard, stroke.xs, stroke.ys, stroke.size, context, max = 3)
+            // Enough candidates for GlideRules.liveGuess to pass over a rare name.
+            val result = decoder.decode(stroke.keyboard, stroke.xs, stroke.ys, stroke.size, context, max = LIVE_CANDIDATES)
             main.post { if (seq == liveSeq) onResult(result) }
         }, LIVE, SystemClock.uptimeMillis())
     }
@@ -127,6 +133,7 @@ class GlideEngine {
     private companion object {
         const val TAG = "FrogGlide"
         val LIVE = Any()
+        const val LIVE_CANDIDATES = 6
         /** Typed this often before a word the dictionary lacks glides too. */
         const val LEARNED_MIN_COUNT = 3
     }

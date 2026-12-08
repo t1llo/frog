@@ -49,7 +49,11 @@ class GlideInput(private val host: Host) {
     interface Listener {
         fun onGlideStart()
 
-        /** The glide so far, about every 100 ms while it grows, for live suggestions. */
+        /**
+         * The glide so far, for live suggestions: the moment it is recognised as a glide (right after
+         * [onGlideStart]), then about every [UPDATE_MS] while it grows. Gboard has its first live word
+         * up within a frame or two of the trail.
+         */
         fun onGlideUpdate(stroke: GlideStroke)
 
         /** The glide lifted; returns true when it typed a word, false when it found none (the key is typed instead). */
@@ -159,7 +163,7 @@ class GlideInput(private val host: Host) {
         if (isGliding) {
             host.invalidateTrail()
             val kb = keyboard
-            if (kb != null && eventTime - lastUpdateTime >= UPDATE_MS && pathLength - lastUpdateLength >= kb.keyWidth * 0.5f) {
+            if (kb != null && eventTime - lastUpdateTime >= UPDATE_MS && pathLength - lastUpdateLength >= kb.keyWidth * UPDATE_KEYS) {
                 lastUpdateTime = eventTime
                 lastUpdateLength = pathLength
                 listener?.onGlideUpdate(snapshot(kb))
@@ -234,7 +238,7 @@ class GlideInput(private val host: Host) {
     private fun begin(time: Long) {
         isGliding = true
         lastUpdateTime = time
-        lastUpdateLength = 0f
+        lastUpdateLength = pathLength
         host.onGlideStarted(pointerId)
         trail = if (showTrail) host.glideTrail(trailOffset) else null
         trail?.let { tr ->
@@ -243,6 +247,8 @@ class GlideInput(private val host: Host) {
         }
         host.invalidateTrail()
         listener?.onGlideStart()
+        // The first live word right away, not one update interval later.
+        keyboard?.let { kb -> if (isGliding) listener?.onGlideUpdate(snapshot(kb)) }
     }
 
     private fun record(x: Float, y: Float, time: Long, force: Boolean) {
@@ -273,7 +279,10 @@ class GlideInput(private val host: Host) {
 
     private companion object {
         const val NO_POINTER = -1
-        const val UPDATE_MS = 100L
+        /** Live updates at most this often (the decode runs on a worker; stale results are dropped)... */
+        const val UPDATE_MS = 50L
+        /** ...and only once the path has grown this many key widths. */
+        const val UPDATE_KEYS = 0.25f
         /** How far from the start key's centre (in key widths / rows) counts as having left it. */
         const val LEAVE_KEYS = 0.65f
         /** Up to this path length (key widths) a glide that found no word falls back to typing a key. */
