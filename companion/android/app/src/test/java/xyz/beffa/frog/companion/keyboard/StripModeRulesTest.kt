@@ -136,7 +136,6 @@ class StripModeRulesTest {
             return WordPredictor.Result(typed, listOf("${typed}ay", "${typed}hat"), null, false, emptyList())
         }
         override fun predict(context: TypingContext, limit: Int): List<String> = emptyList()
-        override fun emojiFor(word: String): List<String> = emptyList()
         override fun noteCommitted(word: String) {}
     }
 
