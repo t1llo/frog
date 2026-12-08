@@ -366,13 +366,81 @@ class WordPredictorTest {
         assertEquals(TextRules.StripSlots(listOf("pizza", "", "Pizza"), -1, "\uD83C\uDF55"), strip)
     }
 
-    /** "world": world / 🌍 / …, the Europe-Africa globe first, as in Google's picker. */
+    /** "world": world / 🌍 / worlds, the Europe-Africa globe first, as in Google's picker. */
     @Test fun worldShowsTheEuropeAfricaGlobe() {
-        val strip = typingStrip("world", committed("hello "))
-        assertEquals("\uD83C\uDF0D", strip.emoji)
-        assertEquals("world", strip.words[0])
-        // Gboard shows "worlds" on the right, never the typed word again in capitals.
-        assertTrue(strip.words[2], strip.words[2].startsWith("world") && strip.words[2] != "World")
+        // rec_typing: "hello how are you teh world" (Gboard leaves "teh"); also after "the" and "hello".
+        for (before in listOf("hello how are you teh ", "hello how are you the ", "hello ")) {
+            val strip = typingStrip("world", TextRules.typingContext(before))
+            // Gboard shows the plural, not the typed word again in capitals ("World"), its possessive
+            // ("world's") or the longer "worldwide".
+            assertEquals(before, TextRules.StripSlots(listOf("world", "", "worlds"), -1, "🌍"), strip)
+        }
+    }
+
+    /**
+     * rec_typing, "hello" at the field start: Gboard shows hello / 🤗 / hellos. The shipped dictionary lacks
+     * "hellos" (AOSP frequency 25, outside its 100,000 words) and no other common word continues "hello",
+     * so the capitalised word fills the slot, as "Pizza" does; never a correction such as "help".
+     */
+    @Test fun helloAtTheFieldStartShowsAnInflectionOrElseItsCapital() {
+        val strip = typingStrip("hello", TypingContext.START)
+        assertEquals(listOf("hello", ""), strip.words.take(2))
+        assertEquals("🤗", strip.emoji)
+        assertTrue(strip.words[2], strip.words[2] in setOf("hellos", "Hello"))
+    }
+
+    /** The capitalised typed word ("He", "World") only fills a slot no common continuing word takes. */
+    @Test fun theCapitalisedWordNeverPushesOutACommonContinuation() {
+        // rec_typing: Gboard shows he / hey / he's, never "He" while hey, help or hell are there.
+        for (before in listOf("", "hello how are you teh ", "hello how are you the ", "I think ")) {
+            val r = en.suggest("he", TextRules.typingContext(before))
+            assertFalse("'$before': ${r.suggestions}", r.suggestions.contains("He"))
+            assertTrue("'$before': ${r.suggestions}", r.suggestions.take(2).all { it.startsWith("he") && it != "he" })
+        }
+        // Nor "The", "World", "Cat" or "Love" while "they", "worlds", "catch" or "loved" are there.
+        for ((typed, twin) in listOf("the" to "The", "world" to "World", "cat" to "Cat", "love" to "Love")) {
+            val r = en.suggest(typed, TypingContext.NONE)
+            assertFalse("$typed: ${r.suggestions}", r.suggestions.take(3).contains(twin))
+        }
+        // When only rare words continue it ("pizzas", "pizzazz"), the capital leads, as on Gboard.
+        assertEquals("Pizza", en.suggest("pizza", TextRules.typingContext("I love ")).suggestions.first())
+        // A name the dictionary writes with a capital is no twin: it is the word's own spelling.
+        assertEquals("London", en.suggest("london", TypingContext.NONE).autoCorrection)
+    }
+
+    /**
+     * A word typed right is being completed or respelt with an apostrophe, not cut short: rec_typing's
+     * "hel" gives hel / hell / help on Gboard, never "he", which the person typed past.
+     */
+    @Test fun aWordTypedRightOffersItsContinuationsBeforeShorterWordsAndItsCapital() {
+        for (before in listOf("", "hello how are you the ")) {
+            val context = TextRules.typingContext(before)
+            val hel = en.suggest("hel", context).suggestions
+            assertTrue("'$before' hel: $hel", hel.take(2).all { it.startsWith("hel") })
+            val hell = typingStrip("hell", context)
+            assertEquals("'$before'", listOf("hell", "hello", "help"), hell.words)
+        }
+        // "were" -> "weren't", "we're": spelt with an apostrophe it is another common word, not "Were".
+        val were = en.suggest("were", TypingContext.NONE).suggestions
+        assertTrue("$were", were.take(2).containsAll(listOf("weren't", "we're")))
+    }
+
+    /**
+     * The right of the emoji follows the same rule whether the emoji comes from the dictionary or from the
+     * word's smiley faces ([StripEmoji]): the predictor gives it for every word typed right.
+     */
+    @Test fun theWordBesideTheEmojiIsSetForEveryWordTypedRight() {
+        for (typed in listOf("world", "cat", "pizza", "hello", "monkey", "rain")) {
+            val beside = en.suggest(typed, TypingContext.NONE).besideEmoji
+            assertTrue("$typed: $beside", beside != null && beside != typed)
+        }
+        // A typo or a pending correction has no emoji moment, so nothing beside it.
+        assertNull(en.suggest("helo", TypingContext.NONE).besideEmoji)
+        // The strip uses it with a face emoji too ("monkey" -> 🙈 from the faces table).
+        val monkey = en.suggest("monkey", TypingContext.NONE)
+        val strip = TextRules.arrangeStrip("monkey", monkey.suggestions, monkey.autoCorrection, "🙈", monkey.besideEmoji)
+        assertEquals(monkey.besideEmoji, strip.words[2])
+        assertFalse(strip.words[2], strip.words[2] == "Monkey" && monkey.suggestions.any { it.startsWith("monkey") && it != "monkey" })
     }
 
     /** "cat" (the emoji search strip): cat / 😺 / …, the grinning cat before the animals, "catch" not "Cat". */
