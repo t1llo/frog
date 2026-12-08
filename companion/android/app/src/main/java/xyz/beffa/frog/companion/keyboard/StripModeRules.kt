@@ -227,6 +227,13 @@ class FrameCoalescer(
         action()
     }
 
+    /** Drops a queued run (the service is going away). */
+    fun cancel() {
+        if (!pending) return
+        pending = false
+        unschedule()
+    }
+
     /** Runs the action now, for paths that must show the result before returning; a queued run is dropped. */
     fun runNow() {
         if (pending) {

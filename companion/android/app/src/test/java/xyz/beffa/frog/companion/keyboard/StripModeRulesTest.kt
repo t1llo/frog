@@ -178,4 +178,17 @@ class StripModeRulesTest {
         assertEquals(2, f.runs)
         assertEquals(1, f.unscheduled)
     }
+
+    @Test fun cancelDropsTheQueuedFrameWithoutRunning() {
+        val f = Frames()
+        f.coalescer.request()
+        f.coalescer.cancel()
+        assertEquals(1, f.unscheduled)
+        assertFalse(f.coalescer.pending)
+        // A frame callback that still comes (or a late one) does nothing after the service went away.
+        f.coalescer.frame()
+        assertEquals(0, f.runs)
+        f.coalescer.cancel()
+        assertEquals(1, f.unscheduled)
+    }
 }

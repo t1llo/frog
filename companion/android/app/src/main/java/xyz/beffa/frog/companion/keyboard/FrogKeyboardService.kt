@@ -186,8 +186,6 @@ class FrogKeyboardService :
         unschedule = { Choreographer.getInstance().removeFrameCallback(stripFrame) },
         action = { rebuildStrip() },
     )
-    /** Set by a delete: the strip refresh it asks for keeps the run of deletes (and its Undo) going. */
-    private var deleteRefresh = false
     /** The focused field as far as the strip cares (password fields get the number row). */
     private var stripField = StripModeRules.FieldInfo(0)
     /** Counts autofill responses and field changes, so a late inflate never shows another field's logins. */
@@ -235,6 +233,9 @@ class FrogKeyboardService :
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(stripRefresh)
+        // No strip rebuild after the engines below are closed.
+        stripRefresher.cancel()
+        strip?.removeCallbacks(chipTimer)
         sync.stop()
         suggestionEngine.close()
         glideEngine?.close()
@@ -559,6 +560,11 @@ class FrogKeyboardService :
             doubleSpaceUndo = false
             if (composing.isEmpty() && lastCommittedWord != null) recheckNextWordContext(newSelStart, newSelEnd)
         }
+        // The cursor left where the deletes put it (a tap in the app, a selection, the field cleared):
+        // their Undo goes. A swipe across Delete selects the words it takes, so it is left alone.
+        if (swipeDeleteAnchorEnd < 0 && clipChip.deleteUndo.onSelection(newSelStart, newSelEnd, SystemClock.elapsedRealtime())) {
+            refreshStrip()
+        }
         if (pendingRecomposeAfterDelete) {
             pendingRecomposeAfterDelete = false
             tryRecomposeWordBeforeCursor()
@@ -643,6 +649,7 @@ class FrogKeyboardService :
         }
         val ic = currentInputConnection ?: return
         strip?.toolbarForced = false
+        clipChip.endDeleteRun()
         if (settleGlide(null)) ic.endBatchEdit()
         correction = null
         doubleSpaceUndo = false
@@ -823,10 +830,9 @@ class FrogKeyboardService :
      * Keeps what a delete removed for Gboard's Undo chip ([DeleteUndo]); [wordGone]: it finished off a
      * whole word. Never in passwords (no copy of them is kept) or on the pads.
      */
-    private fun recordDelete(removed: CharSequence, wordGone: Boolean) {
+    private fun recordDelete(removed: CharSequence, wordGone: Boolean, cursorBefore: Int = selStart.takeIf { it == selEnd } ?: -1) {
         if (field == FieldKind.PASSWORD || !StripModeRules.deleteUndoAllowed(stripField.inputType)) return
-        clipChip.deleteUndo.record(removed, SystemClock.elapsedRealtime(), wordGone)
-        deleteRefresh = true
+        clipChip.deleteUndo.record(removed, SystemClock.elapsedRealtime(), wordGone, cursorBefore)
     }
 
     private fun rememberTapDelete(removed: String?) {
@@ -896,7 +902,7 @@ class FrogKeyboardService :
             autoSpace = false
             correction = null
             // The swiped words join the run: Gboard then offers Undo for all of them.
-            if (swiped != null) recordDelete(swiped, wordGone = true)
+            if (swiped != null) recordDelete(swiped, wordGone = true, cursorBefore = if (anchor >= 0) anchor else selStart)
         } else if (anchor >= 0) {
             ic.setSelection(anchor, anchor)
         }
@@ -933,6 +939,7 @@ class FrogKeyboardService :
         }
         val ic = currentInputConnection ?: return
         strip?.toolbarForced = false
+        clipChip.endDeleteRun()
         if (settleGlide(null)) ic.endBatchEdit()
         correction = null
         doubleSpaceUndo = false
@@ -1034,6 +1041,7 @@ class FrogKeyboardService :
 
     override fun onCursor(delta: Int) {
         val ic = currentInputConnection ?: return
+        clipChip.endDeleteRun()
         if (composing.isNotEmpty()) {
             ic.finishComposingText()
             composing.clear()
@@ -1188,6 +1196,7 @@ class FrogKeyboardService :
 
     override fun onPick(index: Int, word: String) {
         val ic = currentInputConnection ?: return
+        clipChip.endDeleteRun()
         if (pickGlideAlternative(word)) return
         val typed = composing.toString()
         val context = (if (typed.isNotEmpty()) composingContext else lastCommittedWord) ?: TypingContext.NONE
@@ -1210,6 +1219,7 @@ class FrogKeyboardService :
     /** An emoji from the strip follows the word being typed (corrected as on Space): "pizza 🍕". */
     override fun onPickEmojiSuggestion(emoji: String) {
         val ic = currentInputConnection ?: return
+        clipChip.endDeleteRun()
         ic.beginBatchEdit()
         if (composing.isNotEmpty()) finishWord(autocorrect = true, separator = " ")
         ic.commitText(emoji, 1)
@@ -1243,15 +1253,11 @@ class FrogKeyboardService :
     /**
      * Asks for the strip to be rebuilt on the next frame, after the key's edit reached the app: any number
      * of requests in between cost one rebuild, and the key handler does no editor reads for it. What the
-     * strip shows stays until then (and until a pending suggestion answer arrives). Anything but a delete
-     * (typing, a pick, a cursor move) ends a run of deletes and its Undo; a word taken up again after
-     * deleting into it is still part of the run.
+     * strip shows stays until then (and until a pending suggestion answer arrives). A refresh is not
+     * input: the input handlers end a run of deletes themselves, and a cursor that moved away from
+     * where the deletes left it ends it too ([DeleteUndo.onSelection]).
      */
-    private fun refreshStrip() {
-        if (!deleteRefresh && !(composingResumed && composing.isNotEmpty())) clipChip.endDeleteRun()
-        deleteRefresh = false
-        stripRefresher.request()
-    }
+    private fun refreshStrip() = stripRefresher.request()
 
     /** Rebuilds the strip before returning, for paths that show it at once (a new field, a panel). */
     private fun refreshStripNow() = stripRefresher.runNow()
@@ -1287,7 +1293,14 @@ class FrogKeyboardService :
         s.linkTone = linkTone()
         s.passwordField = stripField.password
         val now = SystemClock.elapsedRealtime()
-        val chip = clipChip.chip(now, password = field == FieldKind.PASSWORD)
+        // While a swipe across Delete selects its words, the selection is the swipe's own.
+        val swiping = swipeDeleteAnchorEnd >= 0
+        val chip = clipChip.chip(
+            now,
+            password = field == FieldKind.PASSWORD,
+            selStart = if (swiping) DeleteUndo.UNCHECKED else selStart,
+            selEnd = if (swiping) DeleteUndo.UNCHECKED else selEnd,
+        )
         s.chip = chip
         s.removeCallbacks(chipTimer)
         clipChip.msUntilChange(now)?.let { s.postDelayed(chipTimer, it) }
@@ -1335,7 +1348,13 @@ class FrogKeyboardService :
 
     override fun onChip() {
         val ic = currentInputConnection ?: return
-        when (val tap = clipChip.tap(SystemClock.elapsedRealtime()) ?: return) {
+        val tap = clipChip.tap(SystemClock.elapsedRealtime(), selStart, selEnd)
+        if (tap == null) {
+            // A delete's Undo whose cursor moved away was dropped instead: show what is left.
+            refreshStrip()
+            return
+        }
+        when (tap) {
             is ClipChipState.Tap.Undo -> {
                 // Gboard's Undo chip: take the paste back if it is still right before the cursor.
                 val n = ClipChipState.undoLength(tap.text, ic.getTextBeforeCursor(tap.text.length, 0))
@@ -1513,6 +1532,7 @@ class FrogKeyboardService :
 
     override fun onTextEdit(action: TextEditAction) {
         val ic = currentInputConnection ?: return
+        clipChip.endDeleteRun()
         finishComposingForPanel()
         correction = null
         doubleSpaceUndo = false
@@ -1797,6 +1817,7 @@ class FrogKeyboardService :
 
     override fun onPickClip(entry: ClipEntry) {
         val ic = currentInputConnection ?: return
+        clipChip.endDeleteRun()
         when {
             !entry.isImage && entry.text != null -> ic.commitText(entry.text, 1)
             entry.isImage && entry.imageUri != null -> {
@@ -1924,6 +1945,7 @@ class FrogKeyboardService :
 
     override fun onEmoji(emoji: String) {
         val ic = currentInputConnection ?: return
+        clipChip.endDeleteRun()
         correction = null
         doubleSpaceUndo = false
         autoSpace = false

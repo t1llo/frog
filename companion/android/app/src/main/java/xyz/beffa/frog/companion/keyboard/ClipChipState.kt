@@ -51,8 +51,17 @@ class ClipChipState {
      * The strip's chip at [now]. In password fields the clip is masked, one dot per character, so the
      * strip never holds the secret (the Undo chip shows no text).
      */
-    fun chip(now: Long, password: Boolean): Strip.Chip? {
-        deleteUndo.text(now)?.let { return Strip.Chip(it.take(PREVIEW_CHARS), Strip.ChipKind.UNDO) }
+    fun chip(
+        now: Long,
+        password: Boolean,
+        selStart: Int = DeleteUndo.UNCHECKED,
+        selEnd: Int = DeleteUndo.UNCHECKED,
+    ): Strip.Chip? {
+        deleteUndo.text(now)?.let {
+            // The cursor went elsewhere since the deletes: their Undo is gone (Gboard drops it too).
+            if (deleteUndo.stillAt(selStart, selEnd)) return Strip.Chip(it.take(PREVIEW_CHARS), Strip.ChipKind.UNDO)
+            deleteUndo.end()
+        }
         val r = current(now) ?: return null
         return if (password && !r.undo) {
             Strip.Chip(MASK.repeat(r.text.length.coerceIn(1, MAX_MASK)), kindOf(r), masked = true)
@@ -80,8 +89,17 @@ class ClipChipState {
      * A tap on the chip at [now]: says what to do and moves on (paste → Undo chip, undo → gone, a
      * delete's Undo → the deleted text back).
      */
-    fun tap(now: Long): Tap? {
-        deleteUndo.take(now)?.let { return Tap.Restore(it) }
+    fun tap(now: Long, selStart: Int = DeleteUndo.UNCHECKED, selEnd: Int = DeleteUndo.UNCHECKED): Tap? {
+        if (deleteUndo.text(now) != null) {
+            // Put back only where the deletes left the cursor, never at another spot or over a selection.
+            if (!deleteUndo.stillAt(selStart, selEnd)) {
+                deleteUndo.end()
+                return null
+            }
+            deleteUndo.take(now)?.let { return Tap.Restore(it) }
+        }
+        // A paste (or its Undo) is input too: any run of deletes is over.
+        deleteUndo.end()
         val r = current(now) ?: return null
         return if (r.undo) {
             recent = null
@@ -149,6 +167,11 @@ class ClipChipState {
  * word being typed went entirely, a word's start was crossed, the field start was reached, or a
  * swipe deleted words) and the deleting paused for [SETTLE_MS], the strip offers Undo, which puts the
  * text back at the cursor. A backspace over a single character offers nothing.
+ *
+ * The run also keeps where its deletes left the cursor ([cursor]), counted from the first delete's
+ * cursor by the deletes alone. Once the deleting has settled, a selection anywhere else (a tap in the
+ * app, a selection, the app clearing the field, typed text the caller did not report) ends the run,
+ * so Undo never puts the text back in the wrong place or over a selection ([stillAt], [onSelection]).
  */
 class DeleteUndo {
     private val removed = StringBuilder()
@@ -159,19 +182,26 @@ class DeleteUndo {
     private var lastLength = 0
     private var wholeBefore = false
 
+    /** Where the run's deletes left the cursor; -1 when the first delete's cursor was not known. */
+    var cursor = -1
+        private set
+
     /** True while a run of deletes is being tracked. */
     val active: Boolean get() = running
 
     /**
      * [deleted] went from just before the cursor at [now]. [wordGone]: it finished off a whole word (the
      * word being typed went entirely, a word was deleted at once, or the delete reached a word's start).
+     * [cursorBefore] is the cursor before this delete; only the run's first delete uses it, later ones
+     * move the run's own [cursor] back, so a stale reading mid-run cannot shift it.
      */
-    fun record(deleted: CharSequence, now: Long, wordGone: Boolean = false) {
+    fun record(deleted: CharSequence, now: Long, wordGone: Boolean = false, cursorBefore: Int = -1) {
         if (deleted.isEmpty()) return
         if (!running) {
             removed.setLength(0)
             wholeWord = false
             running = true
+            cursor = if (cursorBefore >= 0) cursorBefore else -1
         }
         if (removed.length + deleted.length > MAX_CHARS) {
             // Too much to give back reliably: this run offers nothing.
@@ -182,11 +212,13 @@ class DeleteUndo {
         wholeBefore = wholeWord
         removed.insert(0, deleted)
         lastAt = now
+        if (cursor >= 0) cursor = (cursor - deleted.length).coerceAtLeast(0)
         if (wordGone || crossesWordStart(removed)) wholeWord = true
     }
 
     /** A swipe across the delete key removed [deleted] (one or more words). */
-    fun swiped(deleted: CharSequence, now: Long) = record(deleted, now, wordGone = true)
+    fun swiped(deleted: CharSequence, now: Long, cursorBefore: Int = -1) =
+        record(deleted, now, wordGone = true, cursorBefore = cursorBefore)
 
     /** The latest delete was put back (the press turned into a swipe): forgets it. */
     fun unrecordLast(restored: CharSequence) {
@@ -195,6 +227,7 @@ class DeleteUndo {
         removed.delete(0, restored.length)
         wholeWord = wholeBefore
         lastLength = removed.length
+        if (cursor >= 0) cursor += restored.length
     }
 
     /** Any other input: the run is over and its Undo gone. */
@@ -202,6 +235,26 @@ class DeleteUndo {
         running = false
         removed.setLength(0)
         wholeWord = false
+        cursor = -1
+    }
+
+    /**
+     * Whether the selection [selStart]..[selEnd] is the bare cursor where the run's deletes left it.
+     * [UNCHECKED] skips the check (a swipe is still selecting the words it will take).
+     */
+    fun stillAt(selStart: Int, selEnd: Int): Boolean {
+        if (selStart == UNCHECKED || selEnd == UNCHECKED) return true
+        return selStart == selEnd && (cursor < 0 || selStart == cursor)
+    }
+
+    /**
+     * The editor reported a selection at [now]. Echoes of the run's own deletes can arrive late, so only
+     * once the deleting settled does a selection away from [cursor] end the run. True when it did.
+     */
+    fun onSelection(selStart: Int, selEnd: Int, now: Long): Boolean {
+        if (!running || now - lastAt < SETTLE_MS || stillAt(selStart, selEnd)) return false
+        end()
+        return true
     }
 
     private fun offered(): Boolean = running && wholeWord && removed.length >= MIN_CHARS
@@ -224,6 +277,8 @@ class DeleteUndo {
     }
 
     companion object {
+        /** A selection argument that is not checked against the run's cursor ([stillAt]). */
+        const val UNCHECKED = Int.MIN_VALUE
         /** Gboard shows a delete's Undo about half a second after the last delete (rec_typing: 0.5 s). */
         const val SETTLE_MS = 500L
         /** A single character is never worth an Undo chip. */

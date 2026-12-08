@@ -250,6 +250,107 @@ class ClipChipStateTest {
         assertEquals("two", s.chip(last + settle, password = false)?.text)
     }
 
+    // The cursor where the deletes left it ---------------------------------------------------------------
+
+    /** "I said helo|" (cursor 11): "helo" backspaced away, which leaves the cursor at 7. */
+    private fun ClipChipState.deleteHeloAt11(start: Long): Long {
+        var at = start
+        var cursor = 11
+        for (i in 3 downTo 0) {
+            deleteUndo.record("helo".substring(i, i + 1), at, wordGone = i == 0, cursorBefore = cursor)
+            cursor--
+            at += 80L
+        }
+        return at - 80L
+    }
+
+    @Test fun theRunKnowsWhereItLeftTheCursor() {
+        val s = ClipChipState()
+        val last = s.deleteHeloAt11(t0)
+        assertEquals(7, s.deleteUndo.cursor)
+        assertEquals(Strip.Chip("helo", Strip.ChipKind.UNDO), s.chip(last + settle, password = false, selStart = 7, selEnd = 7))
+        assertEquals(ClipChipState.Tap.Restore("helo"), s.tap(last + settle, selStart = 7, selEnd = 7))
+    }
+
+    @Test fun laterReadingsOfTheCursorDoNotShiftTheRun() {
+        val s = ClipChipState()
+        // A stale cursor (the echo of an earlier delete) on a later delete is ignored: the run counts.
+        s.deleteUndo.record("o", t0, cursorBefore = 11)
+        s.deleteUndo.record("l", t0 + 50, cursorBefore = 11)
+        assertEquals(9, s.deleteUndo.cursor)
+    }
+
+    @Test fun aCursorMovedAwayAfterTheRunDropsTheUndo() {
+        val s = ClipChipState()
+        val last = s.deleteHeloAt11(t0)
+        assertTrue(!s.deleteUndo.onSelection(7, 7, last + settle))
+        // A tap earlier in the text, after the deleting settled: the Undo goes and nothing is put back.
+        assertTrue(s.deleteUndo.onSelection(2, 2, last + settle + 1_000))
+        assertTrue(!s.deleteUndo.active)
+        assertNull(s.chip(last + settle + 1_001, password = false, selStart = 2, selEnd = 2))
+        assertNull(s.tap(last + settle + 1_002, selStart = 2, selEnd = 2))
+    }
+
+    @Test fun theAppClearingTheFieldDropsTheUndo() {
+        val s = ClipChipState()
+        val last = s.deleteHeloAt11(t0)
+        assertTrue(s.deleteUndo.onSelection(0, 0, last + settle + 300))
+        assertNull(s.chip(last + settle + 301, password = false, selStart = 0, selEnd = 0))
+    }
+
+    @Test fun lateEchoesOfTheDeletesKeepTheRun() {
+        val s = ClipChipState()
+        val last = s.deleteHeloAt11(t0)
+        // The editor reports the cursor after the second delete while the deleting goes on.
+        assertTrue(!s.deleteUndo.onSelection(9, 9, last + 20))
+        assertTrue(s.deleteUndo.active)
+        assertEquals("helo", s.chip(last + settle, password = false, selStart = 7, selEnd = 7)?.text)
+    }
+
+    @Test fun aCursorMovedWhileDeletingIsCaughtWhenTheChipWouldShow() {
+        val s = ClipChipState()
+        val last = s.deleteHeloAt11(t0)
+        // Moved within the settle time (not acted on then); the chip's own check drops the Undo.
+        assertTrue(!s.deleteUndo.onSelection(3, 3, last + 100))
+        assertNull(s.chip(last + settle, password = false, selStart = 3, selEnd = 3))
+        assertTrue(!s.deleteUndo.active)
+    }
+
+    @Test fun aTapOverASelectionPutsNothingBack() {
+        val s = ClipChipState()
+        val last = s.deleteHeloAt11(t0)
+        assertNull(s.tap(last + settle, selStart = 2, selEnd = 7))
+        assertTrue(!s.deleteUndo.active)
+        assertNull(s.chip(last + settle + 1, password = false, selStart = 7, selEnd = 7))
+    }
+
+    @Test fun aMovedCursorBringsBackTheClipNotTheUndo() {
+        val s = ClipChipState()
+        s.onLocalCopy("link", historyOn = true, now = t0)
+        val last = s.deleteHeloAt11(t0 + 1_000)
+        assertEquals(Strip.Chip("link", Strip.ChipKind.CLIP), s.chip(last + settle, password = false, selStart = 4, selEnd = 4))
+    }
+
+    @Test fun aSwipeCountsFromTheCursorThePressPutBack() {
+        val s = ClipChipState()
+        // "hello world!|" (cursor 12): the press took "!", the swipe kept it and took "world!" instead.
+        s.deleteUndo.record("!", t0, cursorBefore = 12)
+        assertEquals(11, s.deleteUndo.cursor)
+        s.deleteUndo.unrecordLast("!")
+        assertEquals(12, s.deleteUndo.cursor)
+        s.deleteUndo.swiped("world!", t0 + 300, cursorBefore = 12)
+        assertEquals(6, s.deleteUndo.cursor)
+        assertEquals(ClipChipState.Tap.Restore("world!"), s.tap(t0 + 300 + settle, selStart = 6, selEnd = 6))
+    }
+
+    @Test fun aPasteEndsTheRun() {
+        val s = ClipChipState()
+        s.onLocalCopy("Call Anna", historyOn = true, now = t0)
+        s.deleteUndo.record("o", t0 + 10, cursorBefore = 5)
+        assertEquals(ClipChipState.Tap.Paste("Call Anna"), s.tap(t0 + 20, selStart = 4, selEnd = 4))
+        assertTrue(!s.deleteUndo.active)
+    }
+
     @Test fun wordStarts() {
         assertTrue(DeleteUndo.crossesWordStart("o w"))
         assertTrue(DeleteUndo.crossesWordStart(" world"))
