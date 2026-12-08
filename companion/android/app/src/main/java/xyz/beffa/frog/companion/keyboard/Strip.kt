@@ -30,6 +30,8 @@ import kotlin.math.round
  * - Number row: password fields show the digits 1-0 over the top-row keys, without the side buttons.
  * - Autofill: the password manager's chips cover the middle (drawn by [AutofillRow]).
  * - Panel header: back circle, title and the panel's own header actions.
+ * - Empty: the side buttons alone, for a moment after a space-bar cursor drag, during which the strip
+ *   keeps what it showed ([holdForCursorDrag]).
  * Everything sits on Gboard's content row, [KeyboardTheme.stripRowCenter] below the strip top, and
  * switches between kinds in one frame, as Gboard does (its recordings show no crossfade).
  */
@@ -146,7 +148,28 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
 
     /** What the strip shows now (see [StripModeRules]). */
     val mode: StripMode
-        get() = StripModeRules.resolve(passwordField, panelOpen, autofillShowing, hasWords, chip?.kind)
+        get() = StripModeRules.resolve(passwordField, panelOpen, autofillShowing, hasWords, chip?.kind, freeze.hold, freeze.held)
+
+    /** A space-bar cursor drag's hold: while not live the strip is not rebuilt and ignores taps. */
+    private val freeze = StripFreeze()
+    val live: Boolean get() = freeze.live
+
+    /** The space bar became a cursor trackpad: the strip keeps what it shows now (Gboard keeps its words). */
+    fun holdForCursorDrag() {
+        freeze.dragStart(mode)
+        clearPress()
+    }
+
+    /** The drag ended: true when the strip went empty and [settleCursorDrag] is due after [StripModeRules.SETTLE_MS]. */
+    fun releaseCursorDrag(): Boolean = freeze.dragEnd().also { if (it) invalidate() }
+
+    /** The empty moment is over: true when the strip must now be rebuilt for the new cursor position. */
+    fun settleCursorDrag(): Boolean = freeze.settle().also { if (it) invalidate() }
+
+    /** A new field: no hold. */
+    fun resetHold() {
+        if (freeze.reset()) invalidate()
+    }
 
     private var hasWords = false
 
@@ -364,8 +387,21 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
 
     private fun secondActionX() = rightAnchorX - theme.dp(46f)
 
+    private fun clearPress() {
+        removeCallbacks(longPress)
+        longPressFired = false
+        pressedArea = null
+        pressedIndex = -1
+        invalidate()
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!freeze.live) {
+            // A cursor drag holds the strip: what it shows is not live, so it takes no taps.
+            if (pressedArea != null || longPressFired) clearPress()
+            return true
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 pressedArea = areaAt(event.x, event.y)
@@ -463,7 +499,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
             StripMode.CHIP, StripMode.UNDO -> drawChip(canvas, cy)
             StripMode.NUMBER_ROW -> drawNumberRow(canvas, cy)
             StripMode.TOOLBAR -> drawToolbarIcons(canvas, cy)
-            StripMode.AUTOFILL, StripMode.PANEL_HEADER -> Unit
+            StripMode.AUTOFILL, StripMode.PANEL_HEADER, StripMode.EMPTY -> Unit
         }
     }
 

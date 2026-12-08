@@ -116,6 +116,66 @@ class StripModeRulesTest {
         assertEquals(StripMode.UNDO, mode(text, StripModeRules.State(chip = Strip.ChipKind.UNDO)))
     }
 
+    // Space-bar cursor drag ------------------------------------------------------------------------------------
+
+    @Test fun aCursorDragFreezesThenEmptiesThenResolves() {
+        val f = StripFreeze()
+        // rec_accent_cursor: "é | everything | enjoy" when the space bar becomes a trackpad.
+        val typing = StripModeRules.State(words = true)
+        f.dragStart(mode(text, typing))
+        assertEquals(StripHold.FROZEN, f.hold)
+        assertFalse(f.live)
+        // The drag finished the word: live, the strip would be the toolbar, but it keeps the words.
+        val moved = StripModeRules.State(hold = f.hold, held = f.held)
+        assertEquals(StripMode.SUGGESTIONS, mode(text, moved))
+        // A second start while frozen keeps what the strip showed first.
+        f.dragStart(StripMode.TOOLBAR)
+        assertEquals(StripMode.SUGGESTIONS, f.held)
+        assertTrue(f.dragEnd())
+        assertEquals(StripMode.EMPTY, mode(text, StripModeRules.State(hold = f.hold, held = f.held)))
+        assertFalse(f.dragEnd())
+        assertTrue(f.settle())
+        assertTrue(f.live)
+        assertEquals(StripMode.TOOLBAR, mode(text, StripModeRules.State(hold = f.hold, held = f.held)))
+        assertFalse(f.settle())
+    }
+
+    @Test fun neverTheToolbarWhileFrozen() {
+        val held = listOf(StripMode.SUGGESTIONS, StripMode.CHIP, StripMode.UNDO, StripMode.NUMBER_ROW)
+        val inputs = listOf(
+            StripModeRules.State(),
+            StripModeRules.State(words = true),
+            StripModeRules.State(chip = Strip.ChipKind.CLIP),
+            StripModeRules.State(chip = Strip.ChipKind.UNDO),
+        )
+        for (h in held) for (i in inputs) {
+            val frozen = i.copy(hold = StripHold.FROZEN, held = h)
+            assertEquals("held $h with $i", h, mode(text, frozen))
+            assertEquals(StripMode.EMPTY, mode(text, i.copy(hold = StripHold.SETTLING, held = h)))
+        }
+        // An open panel and a password manager's logins are never held back.
+        assertEquals(StripMode.PANEL_HEADER, mode(text, StripModeRules.State(panelOpen = true, hold = StripHold.FROZEN, held = StripMode.SUGGESTIONS)))
+        assertEquals(StripMode.AUTOFILL, mode(text, StripModeRules.State(autofill = true, hold = StripHold.SETTLING)))
+    }
+
+    @Test fun aNewFieldDropsTheHold() {
+        val f = StripFreeze()
+        assertFalse(f.reset())
+        f.dragStart(StripMode.SUGGESTIONS)
+        assertTrue(f.reset())
+        assertTrue(f.live)
+        f.dragStart(StripMode.CHIP)
+        f.dragEnd()
+        assertTrue(f.reset())
+        assertFalse(f.settle())
+    }
+
+    @Test fun theEmptyStripTakesNoTaps() {
+        val g = StripGeometry(1080f, 156f, 3f, 360f / 411f, 65.5f, 6f)
+        assertEquals(StripHit.NONE, g.hit(540f, 64f, StripMode.EMPTY, sides = true))
+        assertTrue(StripModeRules.SETTLE_MS in 1L..250L)
+    }
+
     @Test fun deleteUndoNeverInPasswordsOrPads() {
         assertTrue(StripModeRules.deleteUndoAllowed(text))
         assertTrue(StripModeRules.deleteUndoAllowed(message))

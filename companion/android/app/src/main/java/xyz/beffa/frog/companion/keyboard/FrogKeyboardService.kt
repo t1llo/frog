@@ -182,6 +182,11 @@ class FrogKeyboardService :
     private val clipChip = ClipChipState()
     /** Wakes the strip when its chip changes by itself: a clip expires or a delete's Undo shows up. */
     private val chipTimer = Runnable { stripRefresher.request() }
+    /** Ends the empty moment after a space-bar cursor drag: the strip resolves for the new cursor. */
+    private val stripSettle = Runnable {
+        val s = strip
+        if (s != null && s.isAttachedToWindow && s.settleCursorDrag()) refreshStripNow()
+    }
     /** The strip is rebuilt once per frame, after a key's edit reached the app ([refreshStrip]). */
     private val stripFrame: Choreographer.FrameCallback = Choreographer.FrameCallback { stripRefresher.frame() }
     private val stripRefresher: FrameCoalescer = FrameCoalescer(
@@ -489,6 +494,8 @@ class FrogKeyboardService :
         stripField = StripModeRules.FieldInfo(info.inputType)
         // The clip on offer follows into the new field (Gboard); an Undo stays with the old one.
         clipChip.onNewField()
+        strip?.removeCallbacks(stripSettle)
+        strip?.resetHold()
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
         val variation = info.inputType and InputType.TYPE_MASK_VARIATION
         val flags = info.inputType and InputType.TYPE_MASK_FLAGS
@@ -1139,10 +1146,17 @@ class FrogKeyboardService :
     override fun onCursorDragStart() {
         // One read per trackpad drag instead of one per step: how far the cursor may still go right.
         cursorRoomAfter = currentInputConnection?.getTextAfterCursor(CURSOR_LOOKAHEAD, 0)?.length ?: -1
+        // Gboard keeps the strip's words for the whole drag: no rebuild, and a late answer is dropped.
+        strip?.removeCallbacks(stripSettle)
+        strip?.holdForCursorDrag()
+        stripQuery = null
     }
 
     override fun onCursorDragEnd() {
         cursorRoomAfter = -1
+        // Then one empty strip, then the strip for the new cursor position.
+        val s = strip ?: return
+        if (s.releaseCursorDrag()) s.postDelayed(stripSettle, StripModeRules.SETTLE_MS)
     }
 
     override fun onCursor(delta: Int) {
@@ -1445,6 +1459,8 @@ class FrogKeyboardService :
 
     private fun rebuildStrip() {
         val s = strip ?: return
+        // A space-bar cursor drag holds the strip; it is rebuilt once the drag has settled.
+        if (!s.live) return
         val undoShown = refreshToolbar(s)
         updatePadStrip()
 

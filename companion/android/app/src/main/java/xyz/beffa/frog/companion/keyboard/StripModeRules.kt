@@ -5,16 +5,30 @@ import kotlin.math.floor
 import kotlin.math.min
 import kotlin.math.round
 
-/** What the strip shows; exactly one at a time, decided by [StripModeRules]. */
-enum class StripMode { PANEL_HEADER, AUTOFILL, SUGGESTIONS, CHIP, UNDO, NUMBER_ROW, TOOLBAR }
+/**
+ * What the strip shows; exactly one at a time, decided by [StripModeRules]. [EMPTY] is the side buttons
+ * alone, the moment between a space-bar cursor drag and the strip for the new cursor position.
+ */
+enum class StripMode { PANEL_HEADER, AUTOFILL, SUGGESTIONS, CHIP, UNDO, NUMBER_ROW, TOOLBAR, EMPTY }
+
+/**
+ * The strip around a space-bar cursor drag, as in Gboard's rec_accent_cursor: [FROZEN] while the space
+ * bar is a trackpad (the strip keeps what it showed when the drag began: no rebuild, taps ignored), then
+ * [SETTLING] for [StripModeRules.SETTLE_MS] (an empty strip), then [LIVE] again.
+ */
+enum class StripHold { LIVE, FROZEN, SETTLING }
 
 /**
  * The single place that decides what the strip shows, as Gboard does:
  * an open panel's header first, then a password manager's chips, then suggestions while there are
  * words to show, then the centred chip (a recent clip, or Undo), then the number row of a password
- * field, and otherwise the toolbar. Pure, so every captured scene is a JVM test.
+ * field, and otherwise the toolbar. A space-bar cursor drag holds the strip ([StripHold]). Pure, so
+ * every captured scene is a JVM test.
  */
 object StripModeRules {
+    /** How long the strip stays empty after a cursor drag (Gboard: one frame, at most 250 ms). */
+    const val SETTLE_MS = 100L
+
     /** The field as far as the strip cares: its [inputType] (EditorInfo.inputType). */
     data class FieldInfo(val inputType: Int) {
         val password: Boolean get() = isPassword(inputType)
@@ -30,20 +44,38 @@ object StripModeRules {
         val autofill: Boolean = false,
         val words: Boolean = false,
         val chip: Strip.ChipKind? = null,
+        /** A cursor drag's hold, and what the strip showed when the drag began ([held]). */
+        val hold: StripHold = StripHold.LIVE,
+        val held: StripMode = StripMode.TOOLBAR,
     )
 
     fun resolve(field: FieldInfo, state: State): StripMode =
-        resolve(field.password, state.panelOpen, state.autofill, state.words, state.chip)
+        resolve(field.password, state.panelOpen, state.autofill, state.words, state.chip, state.hold, state.held)
 
-    /** Allocation-free form for drawing. */
-    fun resolve(password: Boolean, panelOpen: Boolean, autofill: Boolean, words: Boolean, chip: Strip.ChipKind?): StripMode = when {
-        panelOpen -> StripMode.PANEL_HEADER
-        autofill -> StripMode.AUTOFILL
-        words -> StripMode.SUGGESTIONS
-        chip == Strip.ChipKind.UNDO -> StripMode.UNDO
-        chip != null -> StripMode.CHIP
-        password -> StripMode.NUMBER_ROW
-        else -> StripMode.TOOLBAR
+    /**
+     * Allocation-free form for drawing. While a cursor drag [hold]s the strip it keeps [held] and then
+     * shows [StripMode.EMPTY]; an open panel and a password manager's chips are never held back.
+     */
+    fun resolve(
+        password: Boolean,
+        panelOpen: Boolean,
+        autofill: Boolean,
+        words: Boolean,
+        chip: Strip.ChipKind?,
+        hold: StripHold = StripHold.LIVE,
+        held: StripMode = StripMode.TOOLBAR,
+    ): StripMode {
+        val live = when {
+            panelOpen -> StripMode.PANEL_HEADER
+            autofill -> StripMode.AUTOFILL
+            words -> StripMode.SUGGESTIONS
+            chip == Strip.ChipKind.UNDO -> StripMode.UNDO
+            chip != null -> StripMode.CHIP
+            password -> StripMode.NUMBER_ROW
+            else -> StripMode.TOOLBAR
+        }
+        if (hold == StripHold.LIVE || live == StripMode.PANEL_HEADER || live == StripMode.AUTOFILL) return live
+        return if (hold == StripHold.FROZEN) held else StripMode.EMPTY
     }
 
     /** Text password fields (plain, visible and web): Gboard puts a 1-0 number row in the strip. */
@@ -82,6 +114,50 @@ object StripModeRules {
         if (emoji.isNotEmpty()) return true
         for (i in words.indices) if (words[i].isNotEmpty()) return true
         return false
+    }
+}
+
+/**
+ * The hold a space-bar cursor drag puts on the strip ([StripHold]): [dragStart] freezes what the strip
+ * shows, [dragEnd] blanks it, [settle] (after [StripModeRules.SETTLE_MS]) lets it resolve again. While
+ * not [live] the strip is not rebuilt and ignores taps.
+ */
+class StripFreeze {
+    var hold: StripHold = StripHold.LIVE
+        private set
+
+    /** What the strip showed when the drag began, kept while [StripHold.FROZEN]. */
+    var held: StripMode = StripMode.TOOLBAR
+        private set
+
+    val live: Boolean get() = hold == StripHold.LIVE
+
+    /** The space bar became a trackpad while the strip showed [showing]. */
+    fun dragStart(showing: StripMode) {
+        if (hold == StripHold.FROZEN) return
+        held = showing
+        hold = StripHold.FROZEN
+    }
+
+    /** The drag ended: true when the strip turned empty and [settle] is due after [StripModeRules.SETTLE_MS]. */
+    fun dragEnd(): Boolean {
+        if (hold != StripHold.FROZEN) return false
+        hold = StripHold.SETTLING
+        return true
+    }
+
+    /** The empty moment is over: true when the strip must be rebuilt for the new cursor position. */
+    fun settle(): Boolean {
+        if (hold != StripHold.SETTLING) return false
+        hold = StripHold.LIVE
+        return true
+    }
+
+    /** A new field: live again at once. True when a hold was dropped. */
+    fun reset(): Boolean {
+        if (hold == StripHold.LIVE) return false
+        hold = StripHold.LIVE
+        return true
     }
 }
 
@@ -176,7 +252,7 @@ class StripGeometry(
         if (sides && x < sideHit) return StripHit.MENU
         if (sides && x > width - sideHit) return StripHit.MAC
         return when (mode) {
-            StripMode.PANEL_HEADER, StripMode.AUTOFILL -> StripHit.NONE
+            StripMode.PANEL_HEADER, StripMode.AUTOFILL, StripMode.EMPTY -> StripHit.NONE
             StripMode.NUMBER_ROW -> StripHit.DIGIT
             StripMode.SUGGESTIONS -> StripHit.SUGGESTIONS
             StripMode.CHIP, StripMode.UNDO ->
