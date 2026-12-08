@@ -212,6 +212,37 @@ class TrailPointsTest {
         }
     }
 
+    @Test fun theRibbonReachesTheFingertip() {
+        val p = TrailPoints(256)
+        // Sparse samples, a key apart, as the eval's injected events come.
+        val xs = floatArrayOf(0f, 107f, 214f, 321f)
+        for (i in xs.indices) p.add(xs[i], 0f, i * 33L, minStep = 3f, subStep = 9f)
+        assertTrue(p.hasHead)
+        val pieces = ArrayList<FloatArray>()
+        p.forEachPiece { x0, y0, t0, x1, y1, t1 -> pieces.add(floatArrayOf(x0, y0, t0.toFloat(), x1, y1, t1.toFloat())) }
+        assertEquals(p.drawnSize - 1, pieces.size)
+        // One after the other, oldest first, from the first sample to the fingertip: no dot a sample ahead.
+        assertEquals(0f, pieces.first()[0], 0f)
+        for (i in 1 until pieces.size) {
+            assertEquals(pieces[i - 1][3], pieces[i][0], 0f)
+            assertTrue(pieces[i][2] >= pieces[i - 1][2])
+        }
+        val last = pieces.last()
+        assertEquals(p.headX, last[3], 0f)
+        assertEquals(p.headY, last[4], 0f)
+        assertEquals(99f, last[5], 0f)
+        // Its straight last piece starts where the smoothed ribbon ends (the sample before the head).
+        assertEquals(p.x(p.size - 1), last[0], 0f)
+        assertEquals(214f, last[0], 1e-3f)
+        // A single point has no pieces: GlideTrail draws it as a dot.
+        val one = TrailPoints(16)
+        one.add(5f, 5f, 0L, minStep = 3f, subStep = 9f)
+        var count = 0
+        one.forEachPiece { _, _, _, _, _, _ -> count++ }
+        assertEquals(1, one.drawnSize)
+        assertEquals(0, count)
+    }
+
     @Test fun smoothedPointsFollowTheSamplesInOrder() {
         val p = TrailPoints(256)
         // A right angle sampled coarsely: (0,0) → (40,0) → (80,0) → (80,40) → (80,80).

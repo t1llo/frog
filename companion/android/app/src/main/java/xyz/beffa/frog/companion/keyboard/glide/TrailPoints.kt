@@ -11,7 +11,8 @@ import kotlin.math.sqrt
  * The points of a glide trail, smoothed and timestamped, in a fixed ring (no allocation after
  * construction). Touch samples come in with [add]; each segment between samples is filled in along a
  * Catmull-Rom curve once the sample after it is known, so the drawn trail is a smooth curve even at a
- * 60 Hz touch rate. The newest sample ([headX], [headY]) is not smoothed yet and is drawn as the tip.
+ * 60 Hz touch rate. The newest sample ([headX], [headY]) is not smoothed yet; [forEachPiece] joins it
+ * to the ribbon with a straight piece, so the ribbon always reaches the fingertip.
  */
 class TrailPoints(private val capacity: Int = 512) {
     private val px = FloatArray(capacity)
@@ -39,6 +40,23 @@ class TrailPoints(private val capacity: Int = 512) {
     fun x(i: Int): Float = px[(first + i) % capacity]
     fun y(i: Int): Float = py[(first + i) % capacity]
     fun time(i: Int): Long = pt[(first + i) % capacity]
+
+    /** Points drawn: the smoothed ones, then the head while there is one ([pointX], [pointY], [pointTime]). */
+    val drawnSize: Int get() = size + if (pendingHead) 1 else 0
+    fun pointX(i: Int): Float = if (i < size) x(i) else headX
+    fun pointY(i: Int): Float = if (i < size) y(i) else headY
+    fun pointTime(i: Int): Long = if (i < size) time(i) else headTime
+
+    /**
+     * The pieces of the trail as drawn, oldest first: each pair of neighbouring smoothed points, then a
+     * straight piece from the newest of them to the head, so the ribbon reaches the fingertip instead of
+     * trailing it by a sample with a dot ahead (once the next sample comes the head is smoothed in and the
+     * piece becomes part of the curve). [piece] gets each piece's ends and their times; a trail of one
+     * point has none (it is drawn as a dot).
+     */
+    inline fun forEachPiece(piece: (x0: Float, y0: Float, t0: Long, x1: Float, y1: Float, t1: Long) -> Unit) {
+        for (i in 1 until drawnSize) piece(pointX(i - 1), pointY(i - 1), pointTime(i - 1), pointX(i), pointY(i), pointTime(i))
+    }
 
     fun clear() {
         first = 0
