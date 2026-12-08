@@ -136,6 +136,86 @@ class EmojiPanelLayoutTest {
         assertEquals(1585f, second + EmojiPanelLayout.SECTION_HEIGHT_DP * 3f + (135f - 93f) / 2f, eps)
     }
 
+    @Test fun rowsKeepGboardsWholePixelPitch() {
+        // emoji__gboard (both themes): the plain faces' ink tops, 21 px under each 135 px row's top.
+        val sectionTop = 1275f
+        val inkTops = listOf(1373f, 1508f, 1643f, 1778f, 1913f, 2048f)
+        inkTops.forEachIndexed { row, y -> assertEquals(y, EmojiPanelLayout.rowTop(sectionTop, row, 3f) + 21f, 0.5f) }
+    }
+
+    @Test fun sectionLabelTracksToGboardsWidth() {
+        // "SMILEYS AND EMOTIONS" at 12 sp (36 px): Frog's ink ran x 38-540 at 0.102 em, Gboard's 37-529.
+        val steps = "SMILEYS AND EMOTIONS".length - 1
+        val textPx = 36f
+        val oldWidth = 540f - 38f + 1f
+        val width = oldWidth - steps * (0.102f - EmojiPanelLayout.LABEL_TRACKING_EM) * textPx
+        assertEquals(529f - 37f + 1f, width, 1f)
+        // The first glyph starts half a tracking step after the drawing x; it was at 38 with x 12.3 dp.
+        val oldStart = 12.3f * 3f + 0.102f * textPx / 2f
+        val start = EmojiPanelLayout.LABEL_X_DP * 3f + EmojiPanelLayout.LABEL_TRACKING_EM * textPx / 2f
+        assertEquals(37f, 38f + (start - oldStart), 0.5f)
+    }
+
+    @Test fun skinToneMarkSitsInGboardsCorner() {
+        // skin_tone__gboard: marks 12.5 px a side, right edges 129.75 / 246.75 / 362.75 for the first three
+        // columns, bottoms 1485.75 for the row from 1352 (and every 135 px below it).
+        assertEquals(12.5f, EmojiPanelLayout.MARK_SIZE_DP * 3f, 0.01f)
+        val cellW = (1080f - 2 * 15f) / 9f
+        listOf(129.75f, 246.75f, 362.75f).forEachIndexed { col, right ->
+            assertEquals(right, EmojiPanelLayout.markRight(15f + (col + 0.5f) * cellW, 3f), 0.7f)
+        }
+        for (row in 0 until 5) {
+            val cy = EmojiPanelLayout.rowTop(1275f, row, 3f) + 67.5f
+            assertEquals(1485.75f + row * 135f, EmojiPanelLayout.markBottom(cy, 3f), 0.5f)
+        }
+    }
+
+    @Test fun scrollThumbShowsOnOpeningThenFadesLikeThePlatforms() {
+        // Opening holds it past Gboard's 1.2 s capture; a scroll later gets the platform's own delay.
+        assertEquals(EmojiPanelLayout.OPEN_THUMB_MS.toInt(), EmojiPanelLayout.thumbDelay(1200, 0L))
+        assertTrue(EmojiPanelLayout.thumbDelay(300, 1200L) + 1200L >= 1500L)
+        assertTrue(EmojiPanelLayout.OPEN_THUMB_MS + 250L < 2000L)
+        assertEquals(300, EmojiPanelLayout.thumbDelay(300, 5000L))
+        assertEquals(300, EmojiPanelLayout.thumbDelay(300, -1L))
+    }
+
+    @Test fun tabJumpNeverWakesTheThumbEvenOnItsFlingFrame() {
+        val gate = EmojiPanelLayout.ThumbGate()
+        gate.jumpStarted()
+        assertEquals("scrollTo's wake-up", -1, gate.delayFor(300, 10_000L))
+        gate.jumpEnded()
+        // ScrollView.computeScroll calls awakenScrollBars() before the override's scrollComputed() runs.
+        assertEquals("the zero-velocity fling's first computeScroll", -1, gate.delayFor(300, 10_016L))
+        gate.scrollComputed()
+        // After that frame the jump is over: a finger scroll gets the platform's delay again.
+        assertEquals(300, gate.delayFor(300, 10_200L))
+    }
+
+    @Test fun openingShowsTheThumbEvenRightAfterItsOwnJump() {
+        val gate = EmojiPanelLayout.ThumbGate()
+        // open() rebuilds (a jump to the opening section), then shows the thumb.
+        gate.jumpStarted()
+        gate.jumpEnded()
+        assertEquals(EmojiPanelLayout.OPEN_THUMB_MS.toInt(), gate.opened(5_000L))
+        assertEquals(-1, gate.delayFor(300, 5_016L))
+        gate.scrollComputed()
+        // A drag soon after opening keeps the opening hold; later ones get the platform's delay.
+        assertEquals((EmojiPanelLayout.OPEN_THUMB_MS - 500L).toInt(), gate.delayFor(300, 5_500L))
+        assertEquals(300, gate.delayFor(300, 9_000L))
+    }
+
+    @Test fun aTouchEndsAJumpsQuietWhenItsFlingWasNeverComputed() {
+        val gate = EmojiPanelLayout.ThumbGate()
+        gate.jumpStarted()
+        gate.jumpEnded()
+        // The finger's ACTION_DOWN aborts the fling before any frame computed it.
+        gate.touched()
+        assertEquals(300, gate.delayFor(300, 1_000L))
+        // A computeScroll with no jump pending changes nothing.
+        gate.scrollComputed()
+        assertEquals(300, gate.delayFor(300, 1_100L))
+    }
+
     /** The People tab's first cell, long-pressed at (71, 1413) in the captures: Gboard's popup. */
     private fun topRowPopup(anchorTop: Float = 1352f, rows: Int = 3, cols: Int = 6): EmojiPanelLayout.PopupBox {
         val density = 3f

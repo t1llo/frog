@@ -17,6 +17,7 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.animation.AnimationUtils
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ScrollView
@@ -95,8 +96,20 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
             ContextCompat.getColor(context, android.R.color.system_surface_container_lowest_dark)
         else -> ColorUtils.blendARGB(theme.background, 0xFF000000.toInt(), 0.55f)
     }
-    private val labelColor = ColorUtils.blendARGB(theme.hintInk, gridBg, 0.27f)
-    private val markColor = ColorUtils.blendARGB(theme.hintInk, gridBg, 0.55f)
+    /**
+     * Section labels and the skin-tone corner marks share Material's outline tone on Gboard (#75777F /
+     * #8F9099 in the captures): the wallpaper's on Dynamic Color, else the hint ink toward the grid.
+     */
+    private val labelColor: Int =
+        if (theme.style == KeyboardThemeStyle.DYNAMIC && Build.VERSION.SDK_INT >= 31) {
+            ContextCompat.getColor(context, if (theme.dark) android.R.color.system_neutral2_400 else android.R.color.system_neutral2_500)
+        } else {
+            ColorUtils.blendARGB(theme.hintInk, gridBg, 0.27f)
+        }
+    /** The corner marks: the outline tone on Dynamic Color (measured), else the lighter blend as before. */
+    private val markColor =
+        if (theme.style == KeyboardThemeStyle.DYNAMIC && Build.VERSION.SDK_INT >= 31) labelColor
+        else ColorUtils.blendARGB(theme.hintInk, gridBg, 0.55f)
     private val iconColor = theme.hintInk
     /** A pressed or long-pressed cell: Gboard's state layer (#C6C6C8 on white, #424349 on near-black). */
     private val pressedCell = ColorUtils.blendARGB(gridBg, theme.ink, EmojiPanelLayout.PRESSED_INK)
@@ -152,11 +165,12 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
     }
     private val grid = Grid()
     private var jumping = false
-    private val scroll = ScrollView(context).apply {
+    private val scroll = GridScroll().apply {
         setBackgroundColor(gridBg)
         isVerticalScrollBarEnabled = true
-        // Gboard's thumb stays on screen at rest: 4 dp wide at the right edge, at least 8 dp long.
-        isScrollbarFadingEnabled = false
+        // Gboard's thumb, 4 dp wide at the right edge and at least 8 dp long, shows on opening and while
+        // the finger scrolls, then fades like any Android scroll bar ([EmojiPanelLayout.OPEN_THUMB_MS]).
+        isScrollbarFadingEnabled = true
         scrollBarStyle = SCROLLBARS_INSIDE_OVERLAY
         overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
         if (Build.VERSION.SDK_INT >= 29) {
@@ -238,6 +252,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
             }
         }
         rebuild()
+        scroll.showThumbOnOpen()
         // Warm up the search index while the panel is open, so Search answers from the first letter.
         EmojiData.prepare(context, prefs.suggestionLanguages)
     }
@@ -323,10 +338,43 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
     /** Jumps without animation (Gboard does not animate tab jumps) and stops any fling in progress. */
     private fun jumpTo(y: Int) {
         jumping = true
+        // A jump does not wake the scroll thumb (Gboard's is gone from the People tab after its jump).
+        scroll.thumb.jumpStarted()
         scroll.scrollTo(0, y)
         // A zero-velocity fling from the new position replaces a running fling, so it cannot pull back.
+        // Its first computeScroll wakes the thumb too, so the gate stays quiet until that has run.
         scroll.fling(0)
+        scroll.thumb.jumpEnded()
         jumping = false
+    }
+
+    /**
+     * The grid's scroll view. Its thumb wakes only when the panel opens ([showThumbOnOpen], held for
+     * [EmojiPanelLayout.OPEN_THUMB_MS]) and when the finger scrolls, never for a jump
+     * ([EmojiPanelLayout.ThumbGate]).
+     */
+    @SuppressLint("ViewConstructor")
+    private inner class GridScroll : ScrollView(context) {
+        val thumb = EmojiPanelLayout.ThumbGate()
+
+        fun showThumbOnOpen() {
+            super.awakenScrollBars(thumb.opened(AnimationUtils.currentAnimationTimeMillis()), true)
+        }
+
+        override fun awakenScrollBars(startDelay: Int, invalidate: Boolean): Boolean {
+            val delay = thumb.delayFor(startDelay, AnimationUtils.currentAnimationTimeMillis())
+            return delay >= 0 && super.awakenScrollBars(delay, invalidate)
+        }
+
+        override fun computeScroll() {
+            super.computeScroll()
+            thumb.scrollComputed()
+        }
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN) thumb.touched()
+            return super.onInterceptTouchEvent(ev)
+        }
     }
 
     private fun setMode(m: Mode) {
@@ -522,6 +570,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         private val labelPaint = labelPaint()
         private val pressPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pressedCell }
         private val markPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = markColor }
+        private val markSize = dp(EmojiPanelLayout.MARK_SIZE_DP)
 
         private var pressedSection = -1
         private var pressedIndex = -1
@@ -541,7 +590,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
 
         init {
             // Corner mark for emoji with variants: a small right triangle, drawn translated per cell.
-            val m = dp(4.5f)
+            val m = markSize
             mark.moveTo(m, 0f)
             mark.lineTo(m, m)
             mark.lineTo(0f, m)
@@ -615,7 +664,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
                 val firstRow = ((clip.top - top - sectionH) / rowH).toInt().coerceAtLeast(0)
                 val lastRow = ((clip.bottom - top - sectionH) / rowH).toInt().coerceAtMost(rows - 1)
                 for (row in firstRow..lastRow) {
-                    val cy = top + sectionH + (row + 0.5f) * rowH
+                    val cy = EmojiPanelLayout.rowTop(top, row, theme.density) + rowH / 2f
                     val start = row * columns
                     val end = min(sec.items.size, start + columns)
                     for (i in start until end) {
@@ -636,7 +685,10 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
                             canvas.drawText(sec.items[i], cx, cy + emojiDy, emojiPaint)
                             if (sec.cells?.get(i)?.hasVariants == true) {
                                 canvas.save()
-                                canvas.translate(cx + glyphPx / 2f - dp(1.5f), cy + glyphPx / 2f - dp(1.5f))
+                                canvas.translate(
+                                    EmojiPanelLayout.markRight(cx, theme.density) - markSize,
+                                    EmojiPanelLayout.markBottom(cy, theme.density) - markSize,
+                                )
                                 canvas.drawPath(mark, markPaint)
                                 canvas.restore()
                             }
@@ -1197,19 +1249,22 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
                     path.close()
                     canvas.drawPath(path, fill)
                 }
-                2 -> { // person waving
-                    canvas.drawCircle(13.2f, 3.9f, 2.2f, fill)
-                    stroke.strokeWidth = 2.6f
+                2 -> { // person waving: upright, one arm raised in a hook, the other angled down
+                    canvas.drawCircle(12.22f, 4f, 2.01f, fill)
+                    // Torso to the hips, then two legs with a gap between them.
+                    canvas.drawRect(9.27f, 7.02f, 15.18f, 16f, fill)
+                    canvas.drawRect(9.27f, 15.9f, 11.18f, 21.99f, fill)
+                    canvas.drawRect(13.27f, 15.9f, 15.18f, 21.99f, fill)
+                    // Arms: square-cut where they end, rounded where they meet the shoulders.
+                    stroke.strokeCap = Paint.Cap.BUTT
+                    stroke.strokeWidth = 2f
                     path.reset()
-                    path.moveTo(7.6f, 3.4f); path.lineTo(9.2f, 8.4f); path.lineTo(12.4f, 9.4f)
-                    path.lineTo(16.6f, 12.4f)
+                    path.moveTo(5.16f, 1.98f); path.quadTo(5.79f, 7.78f, 11.74f, 8.07f)
                     canvas.drawPath(path, stroke)
-                    stroke.strokeWidth = 3.4f
-                    canvas.drawLine(12.4f, 9.6f, 12.2f, 15f, stroke)
-                    stroke.strokeWidth = 2.6f
-                    path.reset()
-                    path.moveTo(10.2f, 21f); path.lineTo(11.4f, 15f); path.lineTo(13.2f, 15f); path.lineTo(14.6f, 21f)
-                    canvas.drawPath(path, stroke)
+                    canvas.drawCircle(11.74f, 8.07f, 1f, fill)
+                    canvas.drawLine(14.67f, 8.09f, 19.91f, 13.25f, stroke)
+                    canvas.drawCircle(14.67f, 8.09f, 1f, fill)
+                    stroke.strokeCap = Paint.Cap.ROUND
                 }
                 3 -> { // paw
                     oval.set(3.4f, 8.2f, 7.4f, 13f); canvas.drawOval(oval, fill)

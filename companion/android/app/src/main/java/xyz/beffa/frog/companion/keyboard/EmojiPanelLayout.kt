@@ -128,13 +128,43 @@ object EmojiPanelLayout {
     const val BAR_HEIGHT_DP = 134f / 3f
     /** A section's label band: 77 px, so labels and rows land where Gboard's do (rows 45 dp below it). */
     const val SECTION_HEIGHT_DP = 77f / 3f
+    /**
+     * Gboard's rows are a whole 135 px apart at density 3, not 135.67: on emoji__gboard the plain faces'
+     * ink tops sit at y 1373, 1508, 1643, 1778, 1913 and 2048 (21 px under each row's top). The odd row
+     * that looks 1-3 px off (rolling on the floor, the tongue faces, melting face, hearts) is that
+     * glyph's own drawing in Gboard's bundled emoji font, not the row.
+     */
     const val ROW_HEIGHT_DP = 45f
-    /** Section label: cap tops 25 px below the section top, glyphs from x 38 (1.5 px of tracking per letter). */
-    const val LABEL_X_DP = 12.3f
+    /**
+     * Section label: cap tops 25 px below the section top. "SMILEYS AND EMOTIONS" spans x 37-529
+     * (493 px) on Gboard; at 0.102 em of tracking Frog's ran 38-540 (503 px). 20 letters put 19
+     * tracking steps between the first and last glyph, so 10 px less is 10 / 19 / 36 px = 0.0146 em
+     * less; the start moves left by 1 px, half of it from the smaller half-step before the first glyph.
+     */
+    const val LABEL_X_DP = 36.17f / 3f
     const val LABEL_BASELINE_DP = 17.17f
-    const val LABEL_TRACKING_EM = 0.102f
+    const val LABEL_TRACKING_EM = 0.0874f
     /** Emoji sit 1 px lower than their row's centre by font metrics, as Gboard's do (21 px under a 135 px row's top). */
     const val EMOJI_DROP_DP = 1f / 3f
+
+    /** Top of row [row] of a section whose label band starts at [sectionTop] (px). */
+    fun rowTop(sectionTop: Float, row: Int, density: Float): Float =
+        sectionTop + (SECTION_HEIGHT_DP + row * ROW_HEIGHT_DP) * density
+
+    /**
+     * The corner mark of an emoji with skin tones or genders: a right triangle with 12.5 px legs at
+     * density 3, its right edge 56.4 px right of the cell's centre and its bottom 66.25 px under the
+     * row's centre (1.25 px above the row's bottom), in Material's outline tone. Measured on
+     * skin_tone__gboard: edges at x 129.75 / 246.75 / 362.75 for the first three columns and y 1485.75
+     * for the row from 1352, in both themes.
+     */
+    const val MARK_SIZE_DP = 12.5f / 3f
+    const val MARK_RIGHT_DP = 56.42f / 3f
+    const val MARK_BOTTOM_DP = 66.25f / 3f
+
+    /** The mark's right edge for a cell centred at [cx], and its bottom for a row centred at [cy] (px). */
+    fun markRight(cx: Float, density: Float) = cx + MARK_RIGHT_DP * density
+    fun markBottom(cy: Float, density: Float) = cy + MARK_BOTTOM_DP * density
 
     // Skin tone and gender popup ---------------------------------------------------------------------------
 
@@ -203,6 +233,70 @@ object EmojiPanelLayout {
         return PopupBox(left, top, left + w, top + h, cw, ch, pad, scale)
     }
 
+    // Scroll thumb ------------------------------------------------------------------------------------
+
+    /**
+     * Gboard's thumb is on screen 1.2 s after the panel opens (emoji__gboard, every round) but gone
+     * from skin_tone__gboard, taken 2 s after a tab jump: it shows on opening, then fades like any
+     * Android scroll bar. Frog holds it this long after opening, then lets the platform fade it.
+     * Tab jumps do not wake it; a scroll by the finger does, with the platform's own delay.
+     */
+    const val OPEN_THUMB_MS = 1700L
+
+    /** How long to keep the thumb up when the platform asks for [requested] ms, [sinceOpen] ms after opening. */
+    fun thumbDelay(requested: Int, sinceOpen: Long): Int {
+        val hold = OPEN_THUMB_MS - sinceOpen
+        return if (sinceOpen >= 0 && hold > requested) hold.toInt() else requested
+    }
+
+    /**
+     * Decides which of the grid scroll view's thumb wake-ups to honour. A tab jump wakes the thumb
+     * twice: `scrollTo` does at once, and the zero-velocity fling that stops a running one does on the
+     * next frame, when `ScrollView.computeScroll` sees the scroller still running. So a jump stays
+     * quiet from [jumpStarted] until the first [scrollComputed] after [jumpEnded] (or a touch, which
+     * aborts that fling before it is computed). Opening ([opened]) always shows the thumb and holds it
+     * for [OPEN_THUMB_MS]; any other wake-up (the finger) gets the platform's delay.
+     */
+    class ThumbGate {
+        private var openedAt = -1L
+        private var quiet = false
+        private var settling = false
+
+        /** The panel opened at [now]: show the thumb (even mid-jump) for this many ms. */
+        fun opened(now: Long): Int {
+            openedAt = now
+            return OPEN_THUMB_MS.toInt()
+        }
+
+        fun jumpStarted() {
+            quiet = true
+            settling = false
+        }
+
+        /** The jump's own calls are done; its fling still wakes the thumb on the next computeScroll. */
+        fun jumpEnded() {
+            if (quiet) settling = true
+        }
+
+        /** After `ScrollView.computeScroll`: the jump's fling has been computed and has finished. */
+        fun scrollComputed() {
+            if (settling) {
+                settling = false
+                quiet = false
+            }
+        }
+
+        /** A finger went down on the grid: it aborts any pending fling, so stop swallowing wake-ups. */
+        fun touched() {
+            settling = false
+            quiet = false
+        }
+
+        /** The delay to show the thumb for a platform wake-up asking [requested] ms, or -1 to ignore it. */
+        fun delayFor(requested: Int, now: Long): Int =
+            if (quiet) -1 else thumbDelay(requested, if (openedAt < 0) -1L else now - openedAt)
+    }
+
     // Opening tab --------------------------------------------------------------------------------------
 
     const val TAB_RECENT = 0
@@ -262,6 +356,13 @@ object EmojiSearchLayout {
     /** The query's baseline below the field's centre. */
     const val QUERY_BASELINE_DP = 17f / 3f
     const val CARET_WIDTH_DP = 2f
+
+    /**
+     * The caret's left edge for a query whose text starts at [textX] and advances [advance] px: right
+     * where the text ends, on a whole pixel. Gboard's 'cat' starts at x 145 and its caret covers x 210-215
+     * (both themes); a 1 dp gap after the advance put Frog's at 213-218.
+     */
+    fun caretX(textX: Float, advance: Float): Float = floor(textX + advance)
     const val CARET_HEIGHT_DP = 70f / 3f
     const val CLEAR_CX_FROM_RIGHT_DP = 19f
     const val CLEAR_RADIUS_DP = 23f / 3f

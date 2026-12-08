@@ -359,7 +359,7 @@ class EmojiSearchBar(
             val baseline = fieldCy + dp(EmojiSearchLayout.QUERY_BASELINE_DP)
             if (shownText.isNotEmpty()) canvas.drawText(shownText, textX, baseline, textPaint)
             if (caretOn) {
-                val x = textX + shownAdvance + dp(1f)
+                val x = EmojiSearchLayout.caretX(textX, shownAdvance)
                 val half = dp(EmojiSearchLayout.CARET_HEIGHT_DP) / 2f
                 canvas.drawRect(x, fieldCy - half, x + dp(EmojiSearchLayout.CARET_WIDTH_DP), fieldCy + half, caretPaint)
             }
