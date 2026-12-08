@@ -61,6 +61,9 @@ final class LocalModels: ObservableObject {
     private var measuring: Task<Void, Never>?
     /// One idle timer per kind of model, so the speech model can follow its own delay.
     private var unloadTasks: [LocalModelDescriptor.Kind: Task<Void, Never>] = [:]
+    /// Every scheduled idle unload until it ends. One past its interval leaves `unloadTasks`
+    /// before it releases the model, so `waitForIdleUnload` must find it here.
+    private var runningUnloads: [UUID: Task<Void, Never>] = [:]
     private var memoryPressure: DispatchSourceMemoryPressure?
     private var residencyHolds = Set<UUID>()
     /// Seconds an idle model stays loaded; `WorkflowPreferences.keepLoaded` starts no timer.
@@ -360,7 +363,10 @@ final class LocalModels: ObservableObject {
         }
     }
     func waitForDownload(_ id: String) async { await downloads[id]?.value }
-    func waitForIdleUnload() async { for task in Array(unloadTasks.values) { await task.value } }
+    func waitForIdleUnload() async {
+        // The unloads scheduled so far, also one that has left `unloadTasks` and is releasing.
+        for task in Array(runningUnloads.values) { await task.value }
+    }
     func holdResidency() -> UUID {
         let id = UUID(); residencyHolds.insert(id)
         cancelUnloads()
@@ -483,7 +489,9 @@ final class LocalModels: ObservableObject {
         for kind in Set(loaded.map(kind)) {
             let delay = idleDelay(kind)
             guard delay != WorkflowPreferences.keepLoaded else { continue }
-            unloadTasks[kind] = Task { [weak self] in
+            let token = UUID()
+            let task = Task { [weak self] in
+                defer { self?.runningUnloads[token] = nil }
                 do { try await Task.sleep(for: .seconds(max(0, delay))) } catch { return }
                 guard !Task.isCancelled else { return }
                 // Do not cancel this very task while unloading: the native engine
@@ -491,6 +499,7 @@ final class LocalModels: ObservableObject {
                 self?.unloadTasks[kind] = nil
                 await self?.unloadIdle(kind)
             }
+            unloadTasks[kind] = task; runningUnloads[token] = task
         }
     }
     /// The end of a kind's idle interval: only the models of that kind leave memory.
