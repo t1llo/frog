@@ -1,6 +1,7 @@
 package xyz.beffa.frog.companion.keyboard.glide
 
 import kotlin.math.ceil
+import kotlin.math.pow
 import kotlin.math.sqrt
 
 /**
@@ -129,17 +130,24 @@ class TrailPoints(private val capacity: Int = 512) {
         }
 
         /**
-         * Width of the trail at a point [ageMs] old: full [maxWidth] at the fingertip, thinning to 15% of
-         * it as the point reaches [lifetimeMs], then gone (0).
+         * Width of the trail at a point [ageMs] old: [headWidth] at the fingertip, narrowing evenly to
+         * nothing at [lifetimeMs], as Gboard's ribbon does (see GlideTrail for the measurements).
          */
-        fun widthAt(ageMs: Long, lifetimeMs: Long, maxWidth: Float): Float {
+        fun widthAt(ageMs: Long, lifetimeMs: Long, headWidth: Float): Float {
             if (ageMs >= lifetimeMs) return 0f
-            val f = 1f - ageMs.coerceAtLeast(0L).toFloat() / lifetimeMs
-            return maxWidth * (0.15f + 0.85f * f)
+            return headWidth * (1f - ageMs.coerceAtLeast(0L).toFloat() / lifetimeMs)
         }
 
-        /** Opacity (0..1) of the whole trail [sinceLiftMs] after the finger lifted, over [fadeMs]. */
-        fun fadeAfterLift(sinceLiftMs: Long, fadeMs: Long): Float =
-            if (sinceLiftMs <= 0L) 1f else (1f - sinceLiftMs.toFloat() / fadeMs).coerceIn(0f, 1f)
+        /**
+         * Opacity (0..1) of the trail at a point [ageMs] old: [headAlpha] at the fingertip, fading slowly
+         * at first and faster towards [lifetimeMs] (1 - t^1.3 of the age fraction t), then 0.
+         */
+        fun alphaAt(ageMs: Long, lifetimeMs: Long, headAlpha: Float): Float {
+            if (ageMs >= lifetimeMs) return 0f
+            val t = ageMs.coerceAtLeast(0L).toFloat() / lifetimeMs
+            return headAlpha * (1f - t.toDouble().pow(ALPHA_EXPONENT).toFloat())
+        }
+
+        private const val ALPHA_EXPONENT = 1.3
     }
 }

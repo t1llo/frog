@@ -2,125 +2,120 @@ package xyz.beffa.frog.companion.keyboard
 
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import xyz.beffa.frog.companion.keyboard.glide.TrailPoints
-import kotlin.math.sqrt
+import kotlin.math.max
+import kotlin.math.min
 
 /**
- * The glide trail Gboard draws under the finger: a comet in the theme's accent colour, round at the
- * fingertip and tapering to a thin tail, each part fading out [LIFETIME_MS] after the finger passed and
- * the whole trail fading over [LIFT_FADE_MS] once it lifts. Drawn by [KeyOverlay] as one filled
- * outline per frame; nothing is allocated while drawing.
+ * The glide trail Gboard draws under the finger: a ribbon in the theme's accent colour, [HEAD_WIDTH_DP]
+ * wide and nearly opaque at the fingertip, every point of it narrowing and fading as it ages until it is
+ * gone [LIFETIME_MS] after the finger passed ([TrailPoints.widthAt], [TrailPoints.alphaAt]). A word's
+ * whole path stays on screen while it is drawn; once the finger lifts the trail simply keeps ageing,
+ * its oldest end going first, as Gboard's does.
+ *
+ * Measured on Gboard's recording (rec_glide, 1080 px wide, h-e-l-l-o and w-o-r-l-d): 39 px wide and
+ * 97% of the accent at the head, 31 px and 80% at 200 ms, 24 px and 65% at 350 ms, 17 px and 50% at
+ * 480 ms, 9 px and 29% at 665 ms, gone by about 800 ms, the same after the lift as before it. Where
+ * the path crosses itself the newer part covers the older one, it does not darken.
+ *
+ * Drawn by [KeyOverlay] as one round-capped stroke per smoothed segment into a layer the size of the
+ * trail, each replacing what is under it (SRC), so joints and crossings never double up; nothing is
+ * allocated while drawing.
  */
 class GlideTrail(private val theme: KeyboardTheme) {
     private val points = TrailPoints(CAPACITY)
-    private val path = Path()
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val lx = FloatArray(CAPACITY + 1)
-    private val ly = FloatArray(CAPACITY + 1)
-    private val rx = FloatArray(CAPACITY + 1)
-    private val ry = FloatArray(CAPACITY + 1)
-    private val maxWidth = theme.dp(MAX_WIDTH_DP)
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC)
+    }
+    private val headWidth = theme.metrics.glyph(HEAD_WIDTH_DP)
     private val minStep = theme.dp(1f)
     private val subStep = theme.dp(3f)
-    private var liftedAt = 0L
+    private var lifted = false
 
     /** Starts a new trail, dropping what is left of the last one. */
     fun start() {
         points.clear()
-        liftedAt = 0L
+        lifted = false
     }
 
     fun add(x: Float, y: Float, time: Long) {
-        if (liftedAt != 0L) return
+        if (lifted) return
         points.add(x, y, time, minStep, subStep)
     }
 
-    /** The finger lifted at [time]: the trail fades out from here. */
+    /** The finger lifted at [time]: the trail stops growing and ages out. */
+    @Suppress("UNUSED_PARAMETER")
     fun lift(time: Long) {
-        if (liftedAt != 0L) return
+        if (lifted) return
         points.finish(subStep)
-        liftedAt = time
+        lifted = true
     }
 
     fun clear() {
         points.clear()
-        liftedAt = 0L
+        lifted = false
     }
 
     /** Draws the trail as of [now]; true while it still needs frames. */
     fun draw(canvas: Canvas, now: Long): Boolean {
         points.dropOlderThan(now - LIFETIME_MS)
-        val fade = if (liftedAt == 0L) 1f else TrailPoints.fadeAfterLift(now - liftedAt, LIFT_FADE_MS)
         val n = points.size + if (points.hasHead) 1 else 0
-        // Nothing left to see (lifted and faded, or the finger has rested longer than a trail lives).
-        if (n == 0 || fade <= 0f || now - timeAt(n - 1) >= LIFETIME_MS) {
-            if (liftedAt != 0L) clear()
+        // Nothing left to see (aged out, or the finger has rested longer than a trail lives).
+        if (n == 0 || now - timeAt(n - 1) >= LIFETIME_MS) {
+            if (lifted) clear()
             return false
         }
-        paint.color = theme.accent
-        paint.alpha = (fade * 255f).toInt().coerceIn(0, 255)
-
-        // Offset each point sideways by half its width along the local normal: left edge forward,
-        // right edge back, one closed outline.
-        var count = 0
+        var left = Float.MAX_VALUE
+        var top = Float.MAX_VALUE
+        var right = -Float.MAX_VALUE
+        var bottom = -Float.MAX_VALUE
         for (i in 0 until n) {
-            val w = TrailPoints.widthAt(now - timeAt(i), LIFETIME_MS, maxWidth) / 2f
-            val prev = if (i > 0) i - 1 else i
-            val next = if (i < n - 1) i + 1 else i
-            var dx = xAt(next) - xAt(prev)
-            var dy = yAt(next) - yAt(prev)
-            val len = sqrt(dx * dx + dy * dy)
-            if (len < 1e-3f) {
-                if (count == 0) {
-                    dx = 1f
-                    dy = 0f
-                } else {
-                    // A turn back on itself: keep the previous normal.
-                    dx = lx[count - 1] - rx[count - 1]
-                    dy = ly[count - 1] - ry[count - 1]
-                    val l = sqrt(dx * dx + dy * dy).coerceAtLeast(1e-3f)
-                    val nx = dx / l
-                    val ny = dy / l
-                    lx[count] = xAt(i) + nx * w
-                    ly[count] = yAt(i) + ny * w
-                    rx[count] = xAt(i) - nx * w
-                    ry[count] = yAt(i) - ny * w
-                    count++
-                    continue
-                }
-            } else {
-                dx /= len
-                dy /= len
+            left = min(left, xAt(i))
+            right = max(right, xAt(i))
+            top = min(top, yAt(i))
+            bottom = max(bottom, yAt(i))
+        }
+        val pad = headWidth
+        val saved = canvas.saveLayer(left - pad, top - pad, right + pad, bottom + pad, null)
+        paint.color = theme.accent
+        if (n == 1) {
+            setStyleFor(now - timeAt(0), now - timeAt(0))
+            canvas.drawPoint(xAt(0), yAt(0), paint)
+        } else {
+            // Oldest first: each segment replaces whatever older part of the trail lies under it.
+            for (i in 1 until n) {
+                setStyleFor(now - timeAt(i - 1), now - timeAt(i))
+                if (paint.strokeWidth <= 0f) continue
+                canvas.drawLine(xAt(i - 1), yAt(i - 1), xAt(i), yAt(i), paint)
             }
-            lx[count] = xAt(i) - dy * w
-            ly[count] = yAt(i) + dx * w
-            rx[count] = xAt(i) + dy * w
-            ry[count] = yAt(i) - dx * w
-            count++
         }
-        if (count >= 2) {
-            path.rewind()
-            path.moveTo(lx[0], ly[0])
-            for (i in 1 until count) path.lineTo(lx[i], ly[i])
-            for (i in count - 1 downTo 0) path.lineTo(rx[i], ry[i])
-            path.close()
-            canvas.drawPath(path, paint)
-        }
-        // Round fingertip.
-        val tipW = TrailPoints.widthAt(now - timeAt(n - 1), LIFETIME_MS, maxWidth) / 2f
-        if (tipW > 0f) canvas.drawCircle(xAt(n - 1), yAt(n - 1), tipW, paint)
+        canvas.restoreToCount(saved)
         return true
+    }
+
+    /** Width and opacity of a segment between points [olderAge] and [newerAge] ms old. */
+    private fun setStyleFor(olderAge: Long, newerAge: Long) {
+        val w = (TrailPoints.widthAt(olderAge, LIFETIME_MS, headWidth) + TrailPoints.widthAt(newerAge, LIFETIME_MS, headWidth)) / 2f
+        paint.strokeWidth = w
+        paint.alpha = (TrailPoints.alphaAt(newerAge, LIFETIME_MS, HEAD_ALPHA) * 255f).toInt().coerceIn(0, 255)
     }
 
     private fun xAt(i: Int): Float = if (i < points.size) points.x(i) else points.headX
     private fun yAt(i: Int): Float = if (i < points.size) points.y(i) else points.headY
     private fun timeAt(i: Int): Long = if (i < points.size) points.time(i) else points.headTime
 
-    private companion object {
+    companion object {
         const val CAPACITY = 512
-        const val MAX_WIDTH_DP = 5.5f
-        const val LIFETIME_MS = 260L
-        const val LIFT_FADE_MS = 200L
+        /** Width at the fingertip in key-area dp (39 px on a 1080 px wide phone, as Gboard's). */
+        const val HEAD_WIDTH_DP = 13f
+        /** Opacity of the accent at the fingertip. */
+        const val HEAD_ALPHA = 0.97f
+        /** How long after the finger passed a point of the trail is gone. */
+        const val LIFETIME_MS = 850L
     }
 }
