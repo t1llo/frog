@@ -145,9 +145,16 @@ class KeyboardTheme(
      * Sans Text when it has one, otherwise Frog Key Sans, Google Sans Flex (SIL OFL 1.1) fitted glyph by
      * glyph to Gboard's key labels (tools/key_font). The strip and panels keep [keyFace].
      */
-    val keyLabelFace: Typeface = systemFace("google-sans-text")
-        ?: bundledFace(context, R.font.key_label_regular)
-        ?: keyFace
+    private val systemKeyLabelFace: Typeface? = systemFace("google-sans-text")
+    private val fittedKeyLabelFace: Typeface? =
+        if (systemKeyLabelFace == null) bundledFace(context, R.font.key_label_regular) else null
+    val keyLabelFace: Typeface = systemKeyLabelFace ?: fittedKeyLabelFace ?: keyFace
+
+    /**
+     * Whether keys draw with Frog Key Sans, the face KeyLabels' per-glyph shifts and the vector ';'
+     * were measured with; Gboard's own Google Sans Text (or a plain fallback) takes none of them.
+     */
+    val keyLabelsFitted: Boolean = fittedKeyLabelFace != null
 
     /** Page-switch labels (?123, ABC, =\<, 12/34) and corner hint digits, fitted like [keyLabelFace]. */
     val keyLabelMediumFace: Typeface = systemFace("google-sans-text-medium")

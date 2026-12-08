@@ -374,9 +374,11 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             slot.lowercaseLetter = base.length == 1 && base[0].isLowerCase()
             slot.upperLetter = base.length == 1 && slot.upper.length == 1 && slot.upper[0].isUpperCase()
             if (key.type == KeyType.CHAR) {
-                val dx = if (layout.padStyle) KeyLabels::padGlyphDx else KeyLabels::glyphDx
-                labelInkDx[slot.row][slot.col] = inkCentreDx(slot.label) * inkScale + dx(slot.label) * text.glyphUnit
-                upperInkDx[slot.row][slot.col] = inkCentreDx(slot.upper) * inkScale + dx(slot.upper) * text.glyphUnit
+                val fitted = theme.keyLabelsFitted
+                labelInkDx[slot.row][slot.col] = inkCentreDx(slot.label) * inkScale +
+                    KeyLabels.glyphShiftDx(slot.label, layout.name, layout.padStyle, fitted) * text.glyphUnit
+                upperInkDx[slot.row][slot.col] = inkCentreDx(slot.upper) * inkScale +
+                    KeyLabels.glyphShiftDx(slot.upper, layout.name, layout.padStyle, fitted) * text.glyphUnit
             }
             slot.hintDx = key.hint?.let { hint ->
                 // Right-align the glyph's ink, not its advance, 6.5 reference px inside the face (less
@@ -586,7 +588,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.CHECK, cx, cy, unit, labelPaint.color, iconPaint, KeyLabels.textGlyphWeight(KeyGlyphs.Glyph.CHECK, theme.dark))
             return
         }
-        if (label == ";" && !layout.padStyle) {
+        if (label == ";" && KeyLabels.vectorSemicolon(layout.padStyle, theme.keyLabelsFitted)) {
             // The key font's semicolon curls its tail; Gboard's is a straight wedge under a round dot.
             KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.SEMICOLON, cx, cy, unit, labelPaint.color, iconPaint, KeyLabels.textGlyphWeight(KeyGlyphs.Glyph.SEMICOLON, theme.dark))
             return
@@ -615,9 +617,9 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         if (label == "©") {
             // Small and raised like ® and ™ (the font's © is full size).
             labelPaint.textSize = text.letterSize * text.copyrightScale
-            canvas.drawText(label, cx, cy + text.letterCap / 2f + text.copyrightRise * text.letterSize, labelPaint)
+            canvas.drawText(label, cx, cy + KeyLabels.copyrightBaseline(text.letterCap, text.letterSize, text.copyrightRise), labelPaint)
         } else if (sub == null) {
-            val dy = if (lower || layout.padStyle) 0f else KeyLabels.glyphDy(label) * unit * scale
+            val dy = if (lower || layout.padStyle) 0f else KeyLabels.glyphShiftDy(label, layout.name, theme.keyLabelsFitted) * unit * scale
             canvas.drawText(label, cx + inkDx, baseline + dy, labelPaint)
         } else {
             // Phone pad: digit left of centre ("1" too), its letters right of it in the hint colour (the
@@ -679,9 +681,16 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         val shifted = shift != ShiftState.OFF
         val lower = if (shifted) !slot.upperLetter && slot.lowercaseLetter else slot.lowercaseLetter
         val label = display(slot.key.text)
-        val size = if (label.length > 1) text.subSize * PREVIEW_SCALE else text.letterSize * PREVIEW_SCALE
+        val copyright = label == "©"
+        val size = when {
+            label.length > 1 -> text.subSize
+            copyright -> text.letterSize * text.copyrightScale
+            else -> text.letterSize
+        } * PREVIEW_SCALE
         val baseline = when {
             label.length > 1 -> text.subCap / 2f
+            // The key's small raised ©, scaled up like every preview glyph.
+            copyright -> KeyLabels.copyrightBaseline(text.letterCap, text.letterSize, text.copyrightRise)
             lower -> text.letterX / 2f
             else -> text.letterCap / 2f
         } * PREVIEW_SCALE + PREVIEW_GLYPH_DY * text.glyphUnit

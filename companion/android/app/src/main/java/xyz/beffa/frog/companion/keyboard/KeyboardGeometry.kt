@@ -264,7 +264,7 @@ object KeyLabels {
      * each is the shift that lands the ink centre within half a pixel. "y" splits the difference
      * between its arms (a pixel left of Gboard's) and its longer tail.
      */
-    fun glyphDx(label: String): Float = when (label) {
+    fun letterGlyphDx(label: String): Float = when (label) {
         "r" -> 1.5f
         "k" -> 1.5f
         "c", "e" -> 1f
@@ -281,14 +281,21 @@ object KeyLabels {
         "H", "N" -> 0.75f
         "P", "U" -> -0.75f
         "T" -> -0.5f
-        // Symbols pages: whole-pixel moves onto Gboard's ink (r04 symbols and symbols2 captures).
+        else -> 0f
+    }
+
+    /**
+     * [letterGlyphDx] for the symbols pages: whole-pixel moves onto Gboard's ink (r04 symbols and
+     * symbols2 captures). Not for the letters page's number row, which was never measured.
+     */
+    fun symbolsGlyphDx(label: String): Float = when (label) {
         "5", "6", "7", "8", "*", "/", "÷", "\\" -> -1f
         "#", "'", "!", "•", "§", "]", "®" -> 1f
         else -> 0f
     }
 
     /**
-     * [glyphDx] for the number and phone pads, whose digits sit about a pixel right of Gboard's (the
+     * [letterGlyphDx] for the number and phone pads, whose digits sit about a pixel right of Gboard's (the
      * pads' own ink centres; "5" lands within half a pixel, "9" is off by its shape, not its place).
      */
     fun padGlyphDx(label: String): Float = when (label) {
@@ -298,7 +305,7 @@ object KeyLabels {
 
     /**
      * How far lower (reference px) a symbols-page glyph is drawn than the cap-centred baseline puts
-     * it: whole-pixel moves onto Gboard's ink, measured like [glyphDx] (the key font's ¢ sits low).
+     * it: whole-pixel moves onto Gboard's ink, measured like [symbolsGlyphDx] (the key font's ¢ sits low).
      */
     fun glyphDy(label: String): Float = when (label) {
         "@", "(", ")", "~", "°", "§", "™" -> 1f
@@ -307,6 +314,28 @@ object KeyLabels {
         "¢" -> CENT_DY
         else -> 0f
     }
+
+    /**
+     * The shift tables above (and the vector ';') were measured with the bundled Frog Key Sans against
+     * Gboard, which draws with Google Sans Text: on a device that has that face ([fittedFace] false)
+     * the keys draw Gboard's own glyphs, which need no correcting. Letters take [letterGlyphDx] only on
+     * the letters page, symbols [symbolsGlyphDx] only on the two symbols pages ([page] is the layout's
+     * name), the pads [padGlyphDx].
+     */
+    fun glyphShiftDx(label: String, page: String, pad: Boolean, fittedFace: Boolean): Float = when {
+        !fittedFace -> 0f
+        pad -> padGlyphDx(label)
+        page == "symbols" || page == "more" -> symbolsGlyphDx(label)
+        page == "letters" -> letterGlyphDx(label)
+        else -> 0f
+    }
+
+    /** [glyphDy] where it was measured: the symbols pages, drawn with the bundled face. */
+    fun glyphShiftDy(label: String, page: String, fittedFace: Boolean): Float =
+        if (fittedFace && (page == "symbols" || page == "more")) glyphDy(label) else 0f
+
+    /** Whether ';' is drawn as [KeyGlyphs.Glyph.SEMICOLON], only in place of the bundled face's curled one. */
+    fun vectorSemicolon(pad: Boolean, fittedFace: Boolean): Boolean = fittedFace && !pad
 
     /** Gboard's bottom-row @ / < > sit this much left of the key centre (their advance is centred there). */
     const val BOTTOM_SYMBOL_DX = -1.25f
@@ -319,6 +348,13 @@ object KeyLabels {
 
     /** ...and this much larger than ® (Gboard draws both 34 px tall at the r04 captures' size). */
     const val COPYRIGHT_GROW = 1f
+
+    /**
+     * Where © is drawn, below the key's (or preview bubble's) centre: the cap-centred baseline moved by
+     * [rise] (a fraction of [letterSize], the face's measured shift). The bundled face's © sits above
+     * cap height, so the preview uses this too, at its own scale, instead of the plain cap rule.
+     */
+    fun copyrightBaseline(letterCap: Float, letterSize: Float, rise: Float): Float = letterCap / 2f + rise * letterSize
 
     /**
      * How much wider (reference px) the vector glyphs that stand in for font glyphs are outlined:

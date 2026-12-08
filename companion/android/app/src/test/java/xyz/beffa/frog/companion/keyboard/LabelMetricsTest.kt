@@ -290,14 +290,14 @@ class LabelMetricsTest {
      */
     @Test
     fun lettersShiftToGboardsInkCentres() {
-        assertEquals(1.5f, KeyLabels.glyphDx("r"), 0f)
-        assertEquals(1.5f, KeyLabels.glyphDx("k"), 0f)
-        assertEquals(2.5f, KeyLabels.glyphDx("G"), 0f)
-        assertEquals(-1.25f, KeyLabels.glyphDx("j"), 0f)
+        assertEquals(1.5f, KeyLabels.letterGlyphDx("r"), 0f)
+        assertEquals(1.5f, KeyLabels.letterGlyphDx("k"), 0f)
+        assertEquals(2.5f, KeyLabels.letterGlyphDx("G"), 0f)
+        assertEquals(-1.25f, KeyLabels.letterGlyphDx("j"), 0f)
         // Symmetric glyphs and everything unmeasured stay ink-centred.
-        for (s in listOf("o", "w", "m", "O", "@", "1", "")) assertEquals(s, 0f, KeyLabels.glyphDx(s), 0f)
+        for (s in listOf("o", "w", "m", "O", "@", "1", "")) assertEquals(s, 0f, KeyLabels.letterGlyphDx(s), 0f)
         // Never more than Gboard's largest measured offset.
-        for (c in ('a'..'z') + ('A'..'Z')) assert(kotlin.math.abs(KeyLabels.glyphDx(c.toString())) <= 2.5f)
+        for (c in ('a'..'z') + ('A'..'Z')) assert(kotlin.math.abs(KeyLabels.letterGlyphDx(c.toString())) <= 2.5f)
     }
 
     /**
@@ -307,9 +307,9 @@ class LabelMetricsTest {
      */
     @Test
     fun symbolsAndPadDigitsShiftToGboardsInk() {
-        assertEquals(-1f, KeyLabels.glyphDx("6"), 0f)
-        assertEquals(1f, KeyLabels.glyphDx("#"), 0f)
-        assertEquals(0f, KeyLabels.glyphDx("1"), 0f)
+        assertEquals(-1f, KeyLabels.symbolsGlyphDx("6"), 0f)
+        assertEquals(1f, KeyLabels.symbolsGlyphDx("#"), 0f)
+        assertEquals(0f, KeyLabels.symbolsGlyphDx("1"), 0f)
         assertEquals(-1f, KeyLabels.padGlyphDx("3"), 0f)
         assertEquals(0f, KeyLabels.padGlyphDx("9"), 0f)
         // Pads don't take the letters' and symbols' table, nor the symbols' theirs.
@@ -320,7 +320,71 @@ class LabelMetricsTest {
         assertEquals(KeyLabels.CENT_DY, KeyLabels.glyphDy("¢"), 0f)
         for (s in listOf("a", "A", "1", "?", "")) assertEquals(s, 0f, KeyLabels.glyphDy(s), 0f)
         for (s in "1234567890@#\$_&-+()/*\"':;!?~`|•√π÷×§∆£¢€¥^°={}\\%©®™✓[]".map { it.toString() }) {
-            assert(kotlin.math.abs(KeyLabels.glyphDx(s)) <= 1f && kotlin.math.abs(KeyLabels.glyphDy(s)) <= 2f) { s }
+            assert(kotlin.math.abs(KeyLabels.symbolsGlyphDx(s)) <= 1f && kotlin.math.abs(KeyLabels.glyphDy(s)) <= 2f) { s }
         }
+    }
+
+    /**
+     * Each table applies only where it was measured: letters on the letters page, symbols on the two
+     * symbols pages (the letters page's number row keeps its digits ink-centred), digits on the pads.
+     */
+    @Test
+    fun glyphShiftsApplyOnlyOnTheirOwnPage() {
+        assertEquals(1.5f, KeyLabels.glyphShiftDx("k", "letters", pad = false, fittedFace = true), 0f)
+        assertEquals(-1f, KeyLabels.glyphShiftDx("6", "symbols", pad = false, fittedFace = true), 0f)
+        assertEquals(1f, KeyLabels.glyphShiftDx("®", "more", pad = false, fittedFace = true), 0f)
+        assertEquals(-1f, KeyLabels.glyphShiftDx("3", "numbers", pad = true, fittedFace = true), 0f)
+        for (d in "1234567890".map { it.toString() }) {
+            assertEquals(d, 0f, KeyLabels.glyphShiftDx(d, "letters", pad = false, fittedFace = true), 0f)
+        }
+        assertEquals(1f, KeyLabels.glyphShiftDy("(", "symbols", fittedFace = true), 0f)
+        assertEquals(0f, KeyLabels.glyphShiftDy("(", "letters", fittedFace = true), 0f)
+        assertEquals(KeyLabels.CENT_DY, KeyLabels.glyphShiftDy("¢", "more", fittedFace = true), 0f)
+        assertTrue(KeyLabels.vectorSemicolon(pad = false, fittedFace = true))
+        assertFalse(KeyLabels.vectorSemicolon(pad = true, fittedFace = true))
+    }
+
+    /**
+     * The bundled face's © (Flex's copyright.alt, scaled) sits above cap height, so the key and its
+     * preview both place it by [KeyLabels.copyrightBaseline]: its ink is ®'s height with its top on
+     * ®'s, at the key's size and at the preview's alike (key_label_regular at 1000 px: ® -750..-271.5,
+     * © -905.5..-148.5, cap 716). The plain cap rule would draw it 1.6x too tall in the bubble.
+     */
+    @Test
+    fun copyrightPreviewIsTheKeysRaisedGlyphScaledUp() {
+        val regTop = -750f
+        val regBottom = -271.5f
+        val copyTop = -905.5f
+        val copyBottom = -148.5f
+        val cap = 716f
+        // As KeyboardView.computeTextMetrics.
+        val scale = (regBottom - regTop) / (copyBottom - copyTop) * KeyLabels.COPYRIGHT_GROW
+        val rise = (regTop - copyTop * scale) / 1000f
+        for (letterSize in listOf(60f, 60f * 1.167f, 100f)) {
+            val letterCap = cap / 1000f * letterSize
+            val baseline = KeyLabels.copyrightBaseline(letterCap, letterSize, rise)
+            val size = letterSize * scale
+            val inkTop = baseline + copyTop / 1000f * size
+            val inkBottom = baseline + copyBottom / 1000f * size
+            val regInkTop = letterCap / 2f + regTop / 1000f * letterSize
+            val regInkBottom = letterCap / 2f + regBottom / 1000f * letterSize
+            assertEquals(regInkTop, inkTop, 1e-3f)
+            assertEquals(regInkBottom - regInkTop, inkBottom - inkTop, 1e-3f)
+        }
+    }
+
+    /**
+     * With the device's own Google Sans Text (Pixel firmware, Gboard's face) the keys draw Gboard's
+     * glyphs as they are: no shift, and ';' goes through drawText, not the fitted vector.
+     */
+    @Test
+    fun gboardsOwnFaceTakesNoGlyphCorrections() {
+        val labels = (('a'..'z') + ('A'..'Z')).map { it.toString() } +
+            "1234567890@#\$_&-+()/*\"':;!?~`|•√π÷×§∆£¢€¥^°={}\\%©®™✓[]".map { it.toString() }
+        for (page in listOf("letters", "symbols", "more", "numbers")) for (s in labels) {
+            assertEquals("$page $s", 0f, KeyLabels.glyphShiftDx(s, page, pad = page == "numbers", fittedFace = false), 0f)
+            assertEquals("$page $s", 0f, KeyLabels.glyphShiftDy(s, page, fittedFace = false), 0f)
+        }
+        assertFalse(KeyLabels.vectorSemicolon(pad = false, fittedFace = false))
     }
 }
