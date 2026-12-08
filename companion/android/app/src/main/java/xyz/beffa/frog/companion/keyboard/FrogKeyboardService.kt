@@ -407,7 +407,6 @@ class FrogKeyboardService :
                 when (reopenPanel) {
                     Strip.ActivePanel.CLIPBOARD -> openClipPanel(animate = false)
                     Strip.ActivePanel.LANGUAGE -> openQuickPanel(QuickPanel.Mode.LANGUAGE, animate = false)
-                    Strip.ActivePanel.APPEARANCE -> Unit
                     Strip.ActivePanel.EMOJI -> openEmoji(animate = false)
                     Strip.ActivePanel.MENU -> openMenu(animate = false)
                     Strip.ActivePanel.TEXT_EDIT -> openTextEdit(animate = false)

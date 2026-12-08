@@ -60,7 +60,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         fun onStripText(text: String)
     }
 
-    enum class ActivePanel { NONE, CLIPBOARD, LANGUAGE, APPEARANCE, EMOJI, MENU, TEXT_EDIT, RESIZE, MAC }
+    enum class ActivePanel { NONE, CLIPBOARD, LANGUAGE, EMOJI, MENU, TEXT_EDIT, RESIZE, MAC }
     enum class ClipHeaderAction { TOGGLE, EDIT, PIN, DELETE }
 
     /** What the centred chip offers: a clip (plain, link or from the Mac) or Undo after a paste or delete. */
@@ -355,7 +355,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
                 !clipEditing && kotlin.math.abs(x - geometry.clipToggleX) < theme.dp(25f) -> Area.CLIP_TOGGLE
                 else -> null
             }
-            ActivePanel.LANGUAGE, ActivePanel.APPEARANCE, ActivePanel.MAC ->
+            ActivePanel.LANGUAGE, ActivePanel.MAC ->
                 if (x > width - sideHit) Area.GEAR else null
             else -> null
         }
@@ -481,7 +481,6 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
                 else -> "$clipSelectedCount selected"
             }
             ActivePanel.LANGUAGE -> "Languages"
-            ActivePanel.APPEARANCE -> "Theme & size"
             ActivePanel.EMOJI -> "Emoji"
             ActivePanel.MENU -> ""
             ActivePanel.TEXT_EDIT -> "Text editing"
@@ -495,7 +494,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         val titleX = bx + theme.dp(29f)
         val actionsLeft = when (activePanel) {
             ActivePanel.CLIPBOARD -> if (clipEdit) secondActionX() - theme.dp(22f) else geometry.clipToggleX - theme.dp(17f)
-            ActivePanel.LANGUAGE, ActivePanel.APPEARANCE, ActivePanel.MAC -> width - sideHit
+            ActivePanel.LANGUAGE, ActivePanel.MAC -> width - sideHit
             else -> width - theme.dp(12f)
         }
         // Caps centred on the row (Gboard: 45 px caps, 1.5 px above the circles' centre).
@@ -523,7 +522,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
                     ToolbarIcons.draw(canvas, ToolbarIcons.Kind.PENCIL, rightAnchorX, cy, iconBox, disabledInk(), iconPaint)
                 }
             }
-            ActivePanel.LANGUAGE, ActivePanel.APPEARANCE, ActivePanel.MAC ->
+            ActivePanel.LANGUAGE, ActivePanel.MAC ->
                 drawIcon(canvas, Area.GEAR, ToolbarIcons.Kind.GEAR, rightAnchorX, cy, theme.ink)
             else -> Unit
         }
