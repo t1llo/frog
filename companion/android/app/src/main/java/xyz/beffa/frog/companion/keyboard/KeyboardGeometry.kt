@@ -157,6 +157,17 @@ object KeyLabels {
     const val HINT_CAP = 22.5f
 
     /**
+     * How far Gboard's corner hint sits from flush right (reference pixels, negative is further in):
+     * its "1", "2" and "5" end short of where the other digits' ink does.
+     */
+    fun hintDx(hint: String): Float = when (hint) {
+        "1" -> -2.75f
+        "2" -> -1f
+        "5" -> -1.5f
+        else -> 0f
+    }
+
+    /**
      * Capitals, digits and symbols sit this much above a cap-centred baseline (Gboard's capitals are
      * centred 0.5-1 px above the face centre); lower-case letters keep their x-height rule.
      */
@@ -167,6 +178,9 @@ object KeyLabels {
      * origin, is centred there: Gboard centres every key glyph's ink, not its advance ([advance]).
      */
     fun inkCentreDx(left: Float, right: Float, advance: Float): Float = advance / 2f - (left + right) / 2f
+
+    /** Gboard's bottom-row @ / < > sit this much left of the key centre (their advance is centred there). */
+    const val BOTTOM_SYMBOL_DX = -1.25f
 
     /** Gboard's bottom-row < and > sit this much lower than a cap-centred glyph would. */
     const val ANGLE_BRACKET_DY = 2.5f
@@ -186,6 +200,7 @@ object KeyLabels {
         KeyGlyphs.Glyph.COMMA -> if (dark) 0.4f else 0.15f
         KeyGlyphs.Glyph.PAD_COMMA -> if (dark) 0.35f else 0f
         KeyGlyphs.Glyph.UNDERSCORE -> if (dark) 0.2f else 0f
+        KeyGlyphs.Glyph.PAD_DASH -> if (dark) 0.3f else 0f
         KeyGlyphs.Glyph.CHECK -> if (dark) 0.5f else 0.2f
         KeyGlyphs.Glyph.PI -> if (dark) 0.3f else 0f
         KeyGlyphs.Glyph.DELTA -> if (dark) 0.2f else 0f
@@ -217,9 +232,6 @@ object KeyLabels {
      */
     const val PAD_PLUS_HEIGHT = 25.5f
     const val PAD_PLUS_DY = 4.5f
-
-    /** The pads' dash ("–") sits this much lower than the font draws it. */
-    const val PAD_DASH_DY = 4f
 
     /** Where a phone-pad digit's ink is centred, for a face centred at [faceCenterX]. */
     fun padDigitX(faceCenterX: Float, digit: String, unit: Float): Float =

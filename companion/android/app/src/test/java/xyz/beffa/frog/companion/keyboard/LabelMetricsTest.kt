@@ -206,10 +206,10 @@ class LabelMetricsTest {
 
     @Test
     fun textStandInGlyphsAreHeavierOnDark() {
-        // Gboard draws , ✓ π ∆ _ and the pad's comma as text, which renders heavier light on dark than a path does.
+        // Gboard draws , ✓ π ∆ _ and the pads' comma and dash as text, which renders heavier light on dark than a path does.
         val standIns = listOf(
             KeyGlyphs.Glyph.COMMA, KeyGlyphs.Glyph.CHECK, KeyGlyphs.Glyph.PI, KeyGlyphs.Glyph.DELTA,
-            KeyGlyphs.Glyph.PAD_COMMA, KeyGlyphs.Glyph.UNDERSCORE,
+            KeyGlyphs.Glyph.PAD_COMMA, KeyGlyphs.Glyph.UNDERSCORE, KeyGlyphs.Glyph.PAD_DASH,
         )
         for (g in standIns) {
             val light = KeyLabels.textGlyphWeight(g, dark = false)
@@ -223,6 +223,17 @@ class LabelMetricsTest {
             assertEquals(0f, KeyLabels.textGlyphWeight(g, dark = true), 0f)
             assertEquals(0f, KeyLabels.textGlyphWeight(g, dark = false), 0f)
         }
+    }
+
+    @Test
+    fun cornerHintOneSitsFurthestIn() {
+        // Gboard's "1" ends 2.75 px short of the other hints' flush-right ink, its "2" and "5" a little.
+        assertEquals(-2.75f, KeyLabels.hintDx("1"), 0f)
+        for (h in listOf("2", "3", "4", "5", "6", "7", "8", "9", "0", "é")) {
+            val dx = KeyLabels.hintDx(h)
+            assert(dx > KeyLabels.hintDx("1") && dx <= 0f) { "$h: $dx" }
+        }
+        assertEquals(0f, KeyLabels.hintDx("0"), 0f)
     }
 
     @Test
