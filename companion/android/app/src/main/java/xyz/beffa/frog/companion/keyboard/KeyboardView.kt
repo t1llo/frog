@@ -3,6 +3,7 @@ package xyz.beffa.frog.companion.keyboard
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
@@ -531,7 +532,9 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
 
     /**
      * Shows the key's preview bubble. Gboard draws the glyph 1.167x the key label on the same
-     * baseline rule, with three dots under it when the key has long-press choices. Numpads show none.
+     * baseline rule, 7 reference px lower in the bubble than that rule puts it ("e" of x-height 44
+     * from 14.5 px above the bubble centre), with three dots under it when the key has long-press
+     * choices. Numpads show none.
      */
     private fun showPreviewFor(pointerId: Int, slot: Slot) {
         val o = overlay ?: return
@@ -544,8 +547,9 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             label.length > 1 -> text.subCap / 2f
             lower -> text.letterX / 2f
             else -> text.letterCap / 2f
-        } * PREVIEW_SCALE
-        o.showPreview(pointerId, faceInOverlay(slot), label, KeyOverlay.PreviewStyle(size, baseline, slot.key.popup.isNotEmpty()))
+        } * PREVIEW_SCALE + PREVIEW_GLYPH_DY * text.glyphUnit
+        val keyId = slot.row * PREVIEW_KEY_ROW_STRIDE + slot.col
+        o.showPreview(pointerId, faceInOverlay(slot), label, KeyOverlay.PreviewStyle(size, baseline, slot.key.popup.isNotEmpty()), keyId)
     }
 
     /** A character as typed now: upper case while Shift is on, preserving ß in popups cleanly. */
@@ -922,6 +926,10 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
 
     private companion object {
         const val PREVIEW_SCALE = 1.167f
+        /** How much lower than the key's baseline rule Gboard sets a preview glyph, in reference px. */
+        const val PREVIEW_GLYPH_DY = 7f
+        /** Bubble identity per key: row * stride + column. */
+        const val PREVIEW_KEY_ROW_STRIDE = 1_000
         const val NUM_KEY_TOP = "12"
         const val NUM_KEY_BOTTOM = "34"
         const val RESET_NONE = 0
@@ -957,12 +965,12 @@ private class KeyText {
 }
 
 /**
- * Key previews and long-press panels drawn above the keyboard and strip. Previews pop in, linger
- * 70 ms after release and shrink away, and the next key going down removes every released one at
- * once ([PreviewTiming.Pool]), so fast typing shows one bubble, never a trail of fading ghosts.
- * While a long-press panel is open the whole keyboard is dimmed behind it, as Gboard does; the panel
- * itself is Gboard's: the key colour, no shadow, rounded ends and a round accent selection
- * ([MoreKeysStyle]).
+ * Key previews and long-press panels drawn above the keyboard and strip. Previews pop in, stay fully
+ * opaque for [PreviewTiming.LINGER_MS] after their own key-up and then go in a single frame, each on
+ * its own ([PreviewTiming.Pool]), so fast typing shows two or three solid bubbles at once, the newest
+ * on top, as Gboard does. While a long-press panel is open the whole keyboard is dimmed behind it;
+ * the panel itself is Gboard's: the key colour, no shadow, rounded ends and a round accent selection,
+ * popping in from its bottom centre and closing at once ([MoreKeysStyle]).
  */
 @SuppressLint("ViewConstructor")
 class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(context) {
@@ -989,10 +997,14 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
     var scrimRadius = 0f
     private val scrimRect = RectF()
 
-    /** A small pool, one bubble per finger at most; nothing is allocated per key. */
+    /** A small pool of bubbles, held and lingering; nothing is allocated per key. */
     private val pool = PreviewTiming.Pool(MAX_PREVIEWS)
     private val previews = Array(MAX_PREVIEWS) { PreviewEntry() }
+    /** Visible bubbles, oldest first, filled per frame by [PreviewTiming.Pool.drawOrder]. */
+    private val previewOrder = IntArray(MAX_PREVIEWS)
     private var choicesPanel: MoreKeysPanel? = null
+    /** When the panel opened, for its pop-in ([MoreKeysStyle.popInScale]). */
+    private var choicesShownAt = 0L
     private var choicesDx = 0f
     private var choicesDy = 0f
     private var choices: List<String> = emptyList()
@@ -1032,15 +1044,16 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
     /**
      * Shows Gboard's key preview: a 54 dp circle in the key colour, centred 53.3 dp above the key and
      * free to rise above the keyboard's top edge, shifted sideways only to stay on screen. Bubbles of
-     * keys already let go disappear now.
+     * keys already let go keep lingering; [keyId] (any stable number per key) lets a key pressed again
+     * while its bubble lingers take that bubble back instead of stacking a second one.
      */
-    fun showPreview(pointerId: Int, key: RectF, label: String, style: PreviewStyle? = null) {
+    fun showPreview(pointerId: Int, key: RectF, label: String, style: PreviewStyle? = null, keyId: Int = PreviewTiming.Pool.NO_KEY) {
         val now = SystemClock.uptimeMillis()
         val m = theme.metrics
         val d = m.glyph(PREVIEW_DIAMETER_DP)
         val cx = key.centerX().coerceIn(d / 2f, max(d / 2f, width - d / 2f))
         val cy = key.centerY() - m.glyph(PREVIEW_RISE_DP)
-        val e = previews[pool.show(pointerId, now)]
+        val e = previews[pool.show(pointerId, now, keyId)]
         e.rect.set(cx - d / 2f, cy - d / 2f, cx + d / 2f, cy + d / 2f)
         e.label = label
         e.style = style
@@ -1059,6 +1072,7 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
         choices = items
         choiceKinds = Array(items.size) { Choice.shortcutOf(items[it]) }
         selected = panel.selected
+        choicesShownAt = SystemClock.uptimeMillis()
         measureChoiceText()
         invalidate()
     }
@@ -1100,8 +1114,11 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
     override fun onDraw(canvas: Canvas) {
         val now = SystemClock.uptimeMillis()
         var needsNextFrame = glideTrail.draw(canvas, now)
-        for (i in previews.indices) {
-            if (!pool.isVisible(i, now)) continue
+        // Oldest first, so the newest bubble is drawn on top. A lingering bubble keeps frames coming
+        // (isAnimating) until the frame in which it is gone.
+        val count = pool.drawOrder(now, previewOrder)
+        for (k in 0 until count) {
+            val i = previewOrder[k]
             if (pool.isAnimating(i, now)) needsNextFrame = true
             drawPreview(canvas, previews[i], (pool.alpha(i, now) * 255f).toInt().coerceIn(0, 255), pool.scale(i, now))
         }
@@ -1109,7 +1126,7 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
         text.alpha = 255
 
         val panel = choicesPanel
-        if (panel != null) drawChoices(canvas, panel)
+        if (panel != null && drawChoices(canvas, panel, now)) needsNextFrame = true
         if (needsNextFrame) postInvalidateOnAnimation()
     }
 
@@ -1120,7 +1137,11 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
         canvas.scale(scale, scale, r.centerX(), r.bottom)
         bg.color = theme.key
         bg.alpha = alpha
-        bg.setShadowLayer(m.glyph(6f), 0f, m.glyph(4f), ((PREVIEW_SHADOW_ALPHA * alpha) / 255) shl 24)
+        // Gboard's bubble casts two soft shadows: a tight contact shadow and a wider one further down
+        // (fitted to its light-theme bubble: 193 right under the edge on a 238 strip, gone by 30 px).
+        bg.setShadowLayer(m.glyph(PREVIEW_SHADOW_NEAR_RADIUS_DP), 0f, m.glyph(PREVIEW_SHADOW_NEAR_DY_DP), ((PREVIEW_SHADOW_NEAR_ALPHA * alpha) / 255) shl 24)
+        canvas.drawCircle(r.centerX(), r.centerY(), r.width() / 2f, bg)
+        bg.setShadowLayer(m.glyph(PREVIEW_SHADOW_FAR_RADIUS_DP), 0f, m.glyph(PREVIEW_SHADOW_FAR_DY_DP), ((PREVIEW_SHADOW_FAR_ALPHA * alpha) / 255) shl 24)
         canvas.drawCircle(r.centerX(), r.centerY(), r.width() / 2f, bg)
         bg.clearShadowLayer()
         text.color = theme.ink
@@ -1147,7 +1168,8 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
         canvas.restoreToCount(saved)
     }
 
-    private fun drawChoices(canvas: Canvas, panel: MoreKeysPanel) {
+    /** Draws the panel at [now]; true while it is still popping in. */
+    private fun drawChoices(canvas: Canvas, panel: MoreKeysPanel, now: Long): Boolean {
         bg.color = scrim
         if (scrimRadius > 0f) {
             scrimRect.set(0f, scrimTop, width.toFloat(), height.toFloat())
@@ -1158,22 +1180,40 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
         val dx = choicesDx
         val dy = choicesDy
         panelRect.set(panel.left + dx, panel.top + dy, panel.right + dx, panel.bottom + dy)
+        // Gboard's pop-in: from a third of its size and translucent to full over 75 ms, about the
+        // panel's bottom centre. Only the drawing grows; the cells are hit-tested at full size at once.
+        val elapsed = now - choicesShownAt
+        val popping = elapsed < MoreKeysStyle.POP_IN_MS
+        val popAlpha = if (popping) (MoreKeysStyle.popInAlpha(elapsed) * 255f).toInt().coerceIn(0, 255) else 255
+        val saved = canvas.save()
+        if (popping) {
+            val s = MoreKeysStyle.popInScale(elapsed)
+            canvas.scale(s, s, panelRect.centerX(), panelRect.bottom)
+        }
         bg.color = theme.key
+        bg.alpha = popAlpha
         val radius = MoreKeysStyle.panelRadius(panelRect.height(), theme.metrics)
         canvas.drawRoundRect(panelRect, radius, radius, bg)
         text.typeface = theme.keyFace
         val unit = theme.metrics.glyph(1f / 3f)
+        val panelScale = MoreKeysStyle.glyphScale(panel.columns > MoreKeysPanel.MAX_AUTO_COLUMNS)
         val count = min(min(choices.size, choiceKinds.size), panel.count)
+        val sel = selected
         for (i in 0 until count) {
             cellRect.set(panel.cellLeft(i) + dx, panel.cellTop(i) + dy, panel.cellRight(i) + dx, panel.cellBottom(i) + dy)
             val cx = cellRect.centerX()
             val cy = cellRect.centerY()
-            val isSelected = i == selected
-            if (isSelected) {
+            if (i == sel) {
                 bg.color = theme.accent
+                bg.alpha = popAlpha
                 canvas.drawCircle(cx, cy, MoreKeysStyle.highlightDiameter(cellRect.width(), cellRect.height()) / 2f, bg)
             }
-            val color = if (isSelected) theme.onAccent else theme.ink
+            // Gboard's look, kept as it is: the default cell keeps its selected look (enlarged, in the
+            // on-accent colour) without its circle once the finger moves on, and the newly selected
+            // cell is enlarged in the normal ink colour.
+            val enlarged = MoreKeysStyle.isEnlarged(i, sel)
+            val base = if (MoreKeysStyle.usesAccentInk(i)) theme.onAccent else theme.ink
+            val color = if (popAlpha == 255) base else ColorUtils.setAlphaComponent(base, Color.alpha(base) * popAlpha / 255)
             val kind = choiceKinds[i]
             if (kind != null) {
                 val glyph = when (kind) {
@@ -1182,14 +1222,24 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
                     ShortcutKind.SETTINGS -> KeyGlyphs.Glyph.GEAR
                 }
                 KeyGlyphs.draw(canvas, glyph, cx, cy, unit, color, iconPaint)
-            } else {
-                val s = choices[i]
-                val scale = if (s.length > 2) MoreKeysStyle.TEXT_CHOICE_SCALE else 1f
-                text.color = color
-                text.textSize = choiceTextSize * scale
-                canvas.drawText(s, cx, cy + choiceCap * scale / 2f, text)
+                continue
             }
+            val s = choices[i]
+            val scale = panelScale * (if (s.length > 2) MoreKeysStyle.TEXT_CHOICE_SCALE else 1f) *
+                (if (enlarged) MoreKeysStyle.SELECTED_GLYPH_SCALE else 1f)
+            if (enlarged && s == ",") {
+                // Enlarged, Gboard's comma is the slanted stroke of its comma key, not the font's round one.
+                val u = unit * COMMA_CHOICE_SCALE * scale / MoreKeysStyle.SELECTED_GLYPH_SCALE
+                KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.COMMA, cx + COMMA_CHOICE_DX * u, cy + COMMA_CHOICE_DY * u, u, color, iconPaint)
+                continue
+            }
+            text.color = color
+            text.textSize = choiceTextSize * scale
+            canvas.drawText(s, cx, cy + choiceCap * scale / 2f, text)
         }
+        canvas.restoreToCount(saved)
+        bg.alpha = 255
+        return popping
     }
 
     private companion object {
@@ -1197,8 +1247,23 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
         const val PREVIEW_RISE_DP = 160f / 3f
         const val PREVIEW_DOT_STEP_DP = 11.5f / 3f
         const val PREVIEW_DOT_DY_DP = 59.5f / 3f
-        const val PREVIEW_SHADOW_ALPHA = 0x48
-        const val MAX_PREVIEWS = 8
+        // Two shadow layers (blur radius, drop, alpha), fitted to Gboard's light-theme bubble.
+        const val PREVIEW_SHADOW_NEAR_RADIUS_DP = 0.7f
+        const val PREVIEW_SHADOW_NEAR_DY_DP = 1.2f
+        const val PREVIEW_SHADOW_NEAR_ALPHA = 20
+        const val PREVIEW_SHADOW_FAR_RADIUS_DP = 4f
+        const val PREVIEW_SHADOW_FAR_DY_DP = 5f
+        const val PREVIEW_SHADOW_FAR_ALPHA = 31
+        /** Gboard showed at most four bubbles at once; past that the oldest released one goes. */
+        const val MAX_PREVIEWS = 4
+        /**
+         * The enlarged comma: [KeyGlyphs.Glyph.COMMA] at this size against the key's (Gboard's selected
+         * comma in the period panel is 13 x 18 px of ink, its top 14 px below the cell centre), and its
+         * offset in its own units.
+         */
+        const val COMMA_CHOICE_SCALE = 1.535f
+        const val COMMA_CHOICE_DX = 0.4f
+        const val COMMA_CHOICE_DY = -5f
         const val SCRIM_ALPHA = 153
     }
 }

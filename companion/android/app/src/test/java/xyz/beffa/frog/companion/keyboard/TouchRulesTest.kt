@@ -63,19 +63,22 @@ class TouchRulesTest {
         assertTrue(dense.touchSlop < dense.trackpadStart)
     }
 
-    @Test fun previewPopsLingersAndShrinksAway() {
+    @Test fun previewPopsThenLingersOpaqueAndGoesInOneFrame() {
         // Shown at 0: 98% then full size after 17 ms.
         assertEquals(0.98f, PreviewTiming.scale(0, shownAt = 0, releasedAt = 0), 0.001f)
         assertEquals(1f, PreviewTiming.scale(17, shownAt = 0, releasedAt = 0), 0.001f)
-        // Released at 100: fully visible for 70 ms...
-        assertEquals(1f, PreviewTiming.alpha(169, releasedAt = 100), 0.001f)
-        assertEquals(1f, PreviewTiming.scale(169, shownAt = 0, releasedAt = 100), 0.001f)
-        assertFalse(PreviewTiming.isGone(169, releasedAt = 100))
-        // ...then shrinks to 94% and fades out over 53 ms.
-        assertEquals(0.94f, PreviewTiming.scale(223, shownAt = 0, releasedAt = 100), 0.001f)
-        assertEquals(0f, PreviewTiming.alpha(223, releasedAt = 100), 0.001f)
-        assertTrue(PreviewTiming.isGone(223, releasedAt = 100))
+        // Released at 100: opaque and full size for its whole 100 ms linger...
+        for (now in 100L until 200L) {
+            assertEquals(1f, PreviewTiming.alpha(now, releasedAt = 100), 0f)
+            assertEquals(1f, PreviewTiming.scale(now, shownAt = 0, releasedAt = 100), 0f)
+            assertFalse(PreviewTiming.isGone(now, releasedAt = 100))
+        }
+        // ...then gone at once, with no shrink or fade on the way.
+        assertEquals(0L, PreviewTiming.DISMISS_MS)
+        assertTrue(PreviewTiming.isGone(200, releasedAt = 100))
+        // It keeps asking for frames while it lingers, so its removal frame comes on time.
         assertTrue(PreviewTiming.isAnimating(150, shownAt = 0, releasedAt = 100))
+        assertFalse(PreviewTiming.isAnimating(200, shownAt = 0, releasedAt = 100))
         assertFalse(PreviewTiming.isAnimating(50, shownAt = 0, releasedAt = 0))
     }
 }
