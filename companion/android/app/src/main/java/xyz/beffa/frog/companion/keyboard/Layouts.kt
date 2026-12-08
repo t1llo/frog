@@ -75,6 +75,21 @@ object Choice {
         }
         return null
     }
+
+    /** Where a committed long-press [choice] goes: an action to [onShortcut], text to [onText] (KeyboardView's commitChoice). */
+    inline fun route(choice: String, onShortcut: (ShortcutKind) -> Unit, onText: (String) -> Unit) {
+        val kind = shortcutOf(choice)
+        if (kind != null) onShortcut(kind) else onText(choice)
+    }
+
+    /** What each shortcut runs (the service's onShortcut): the emoji key's action, the toolbar's one-handed tool, settings. */
+    inline fun dispatch(kind: ShortcutKind, emoji: () -> Unit, tool: (ToolbarTool) -> Unit, settings: () -> Unit) {
+        when (kind) {
+            ShortcutKind.EMOJI -> emoji()
+            ShortcutKind.ONE_HANDED -> tool(ToolbarTool.ONE_HANDED)
+            ShortcutKind.SETTINGS -> settings()
+        }
+    }
 }
 
 /** How the editor wants its text, from EditorInfo, reduced to what changes the keyboard. */

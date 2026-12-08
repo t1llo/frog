@@ -2187,11 +2187,8 @@ class FrogKeyboardService :
     // region shortcuts
 
     /** A choice from the comma key's long-press panel: the same actions as the emoji key and the toolbar. */
-    override fun onShortcut(kind: ShortcutKind) = when (kind) {
-        ShortcutKind.EMOJI -> onEmojiButton()
-        ShortcutKind.ONE_HANDED -> onTool(ToolbarTool.ONE_HANDED)
-        ShortcutKind.SETTINGS -> onSettings()
-    }
+    override fun onShortcut(kind: ShortcutKind) =
+        Choice.dispatch(kind, emoji = { onEmojiButton() }, tool = { onTool(it) }, settings = { onSettings() })
 
     // endregion
 

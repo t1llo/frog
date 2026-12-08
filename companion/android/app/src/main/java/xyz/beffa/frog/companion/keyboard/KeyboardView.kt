@@ -594,12 +594,8 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             listener.onText(display(slot.key.text))
             listener.onKeyReleaseFeedback()
         }
-        override fun commitChoice(text: String) {
-            Choice.shortcutOf(text)?.let {
-                listener.onShortcut(it)
-                return
-            }
-            listener.onText(display(text))
+        override fun commitChoice(text: String) = Choice.route(text, onShortcut = { listener.onShortcut(it) }) {
+            listener.onText(display(it))
             listener.onKeyReleaseFeedback()
         }
         override fun delete(repeat: Int) = listener.onDelete(repeat)

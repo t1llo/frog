@@ -143,16 +143,13 @@ class LayoutsTest {
         override fun faceTop(slot: Int) = 0f
     }
 
-    /** Records what the machine commits; the comma's choice is routed like KeyboardView.commitChoice does. */
+    /** Records what the machine commits; choices go through Choice.route, as in KeyboardView.commitChoice. */
     private class Recorder : TouchOutput<Int> {
         val shortcuts = ArrayList<ShortcutKind>()
         val typed = StringBuilder()
         var panel: MoreKeysPanel? = null
 
-        override fun commitChoice(text: String) {
-            val kind = Choice.shortcutOf(text)
-            if (kind != null) shortcuts += kind else typed.append(text)
-        }
+        override fun commitChoice(text: String) = Choice.route(text, onShortcut = { shortcuts += it }) { typed.append(it) }
         override fun commitKey(slot: Int) = Unit
         override fun showMoreKeys(pointer: Int, slot: Int, items: List<String>, panel: MoreKeysPanel) { this.panel = panel }
         override fun press(slot: Int, down: Boolean) = Unit
@@ -201,5 +198,25 @@ class LayoutsTest {
         machine.up(1, sx, 25f, 1_400L)
         assertEquals(listOf(ShortcutKind.EMOJI, ShortcutKind.SETTINGS), out.shortcuts)
         assertEquals("", out.typed.toString())
+    }
+
+    @Test fun routeSendsShortcutsToTheirActionAndTextToTheEditor() {
+        val actions = ArrayList<ShortcutKind>()
+        val typed = ArrayList<String>()
+        for (kind in ShortcutKind.entries) Choice.route(Choice.shortcut(kind), { actions += it }) { typed += it }
+        for (text in listOf("é", "@", "/", "SETTINGS", "")) Choice.route(text, { actions += it }) { typed += it }
+        assertEquals(ShortcutKind.entries.toList(), actions)
+        // Text that merely spells a shortcut's name is typed; a marker never reaches the editor.
+        assertEquals(listOf("é", "@", "/", "SETTINGS", ""), typed)
+    }
+
+    @Test fun eachShortcutRunsItsOwnEntryPoint() {
+        val ran = ArrayList<String>()
+        fun run(kind: ShortcutKind) =
+            Choice.dispatch(kind, emoji = { ran += "emoji" }, tool = { ran += "tool:$it" }, settings = { ran += "settings" })
+        run(ShortcutKind.EMOJI)
+        run(ShortcutKind.ONE_HANDED)
+        run(ShortcutKind.SETTINGS)
+        assertEquals(listOf("emoji", "tool:${ToolbarTool.ONE_HANDED}", "settings"), ran)
     }
 }
