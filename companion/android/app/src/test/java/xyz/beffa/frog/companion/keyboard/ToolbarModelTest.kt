@@ -110,6 +110,18 @@ class ToolbarModelTest {
         assertEquals(next, ToolbarConfig.decode(next.encode()))
     }
 
+    @Test fun floatingTileIsCrossedOutWhileTheKeyboardFloats() {
+        // Gboard's Floating tile shows its glyph crossed out while the keyboard floats.
+        assertEquals(ToolbarIcons.Kind.FLOATING, ToolbarIcons.forTool(ToolbarTool.FLOATING))
+        assertEquals(ToolbarIcons.Kind.FLOATING, ToolbarIcons.forTool(ToolbarTool.FLOATING, floatingOn = false))
+        assertEquals(ToolbarIcons.Kind.FLOATING_OFF, ToolbarIcons.forTool(ToolbarTool.FLOATING, floatingOn = true))
+        // No other tool changes; One-handed keeps its one glyph in the bar and the menu.
+        for (tool in ToolbarTool.entries.filter { it != ToolbarTool.FLOATING }) {
+            assertEquals(ToolbarIcons.forTool(tool), ToolbarIcons.forTool(tool, floatingOn = true))
+        }
+        assertEquals(ToolbarIcons.Kind.ONE_HANDED, ToolbarIcons.forTool(ToolbarTool.ONE_HANDED))
+    }
+
     @Test fun savedBarsFromBeforeFloatingMigrate() {
         // The default bar as Frog saved it before Floating existed: unchanged, Floating joins the grid.
         val old = ToolbarConfig.decode("one_handed,text_editing,clipboard,settings,theme")

@@ -20,13 +20,17 @@ object ToolbarIcons {
         GRID, CLIPBOARD, CLIP_PLAIN, CLIP_LINK, GEAR, PALETTE, ONE_HANDED, TEXT_EDITING, RESIZE, EMOJI,
         UNDO, GLOBE, MAC, BACK, PENCIL, PIN, PIN_FILLED, TRASH, CHECK, CHEVRON_UP, CHEVRON_DOWN,
         CHEVRON_LEFT, CHEVRON_RIGHT, HOME, END, BACKSPACE, EXPAND, COPY, SELECT_ALL, CLOSE, KEYBOARD,
-        FLOATING, PENCIL_FILLED, SEND_TO_MAC, MAC_ADD, OPEN_APP,
+        FLOATING, FLOATING_OFF, PENCIL_FILLED, SEND_TO_MAC, MAC_ADD, OPEN_APP,
     }
 
-    fun forTool(tool: ToolbarTool): Kind = when (tool) {
+    /**
+     * [tool]'s glyph. While the floating keyboard is on ([floatingOn]) its tile shows the same glyph
+     * crossed out, as Gboard's does: tapping it docks the keyboard again.
+     */
+    fun forTool(tool: ToolbarTool, floatingOn: Boolean = false): Kind = when (tool) {
         ToolbarTool.ONE_HANDED -> Kind.ONE_HANDED
         ToolbarTool.TEXT_EDITING -> Kind.TEXT_EDITING
-        ToolbarTool.FLOATING -> Kind.FLOATING
+        ToolbarTool.FLOATING -> if (floatingOn) Kind.FLOATING_OFF else Kind.FLOATING
         ToolbarTool.RESIZE -> Kind.RESIZE
         ToolbarTool.EMOJI -> Kind.EMOJI
         ToolbarTool.UNDO -> Kind.UNDO
@@ -106,8 +110,23 @@ object ToolbarIcons {
                 rr(8.25f, 16.62f, 13.75f, 18.22f, 0f, fill)
             }
             Kind.CLIP_PLAIN -> {
-                rr(4f, 4.4f, 20f, 21f, 1.6f)
-                clipTab(fill, r)
+                // The plain clipboard of Gboard's second clipboard tip, fitted to it at the tips' 14 dp
+                // (32 x 39 px at 3x): a 2 unit board, a tab hanging from its top edge and a ring on
+                // top with a hole through it.
+                val body = Path()
+                r.set(4f - 1.015f, 2.98f - 1.015f, 20f + 1.015f, 21.02f + 1.015f)
+                body.addRoundRect(r, 2.515f, 2.515f, Path.Direction.CW)
+                val inside = Path()
+                r.set(4f + 1.015f, 2.98f + 1.015f, 20f - 1.015f, 21.02f - 1.015f)
+                inside.addRoundRect(r, 0.485f, 0.485f, Path.Direction.CW)
+                body.op(inside, Path.Op.DIFFERENCE)
+                val clasp = Path()
+                r.set(6.98f, 2f, 17.02f, 7.05f)
+                clasp.addRoundRect(r, 0.5f, 0.5f, Path.Direction.CW)
+                clasp.addCircle(12f, 2.8f, 2.5f, Path.Direction.CW)
+                body.op(clasp, Path.Op.UNION)
+                body.op(Path().apply { addCircle(12f, 2.75f, 0.8f, Path.Direction.CW) }, Path.Op.DIFFERENCE)
+                return Glyph(body, null, units)
             }
             Kind.CLIP_LINK -> {
                 line(8.4f, 21f, 5.2f, 21f, 4f, 19.8f, 4f, 5.6f, 5.2f, 4.4f, 18.8f, 4.4f, 20f, 5.6f, 20f, 10.6f)
@@ -151,19 +170,42 @@ object ToolbarIcons {
                 return Glyph(fill, null, units)
             }
             Kind.ONE_HANDED -> {
-                // A keyboard frame with a thumb resting on its right edge.
-                line(13.5f, 20.6f, 5f, 20.6f, 3.4f, 19f, 3.4f, 5f, 5f, 3.4f, 19f, 3.4f, 20.6f, 5f, 20.6f, 8f)
-                fill.moveTo(9.6f, 10.4f)
-                fill.lineTo(13.2f, 7.6f)
-                fill.quadTo(14.4f, 6.8f, 15.6f, 7.2f)
-                fill.lineTo(20.4f, 8.6f)
-                fill.quadTo(21.6f, 9f, 21.6f, 10.4f)
-                fill.lineTo(21.6f, 20.2f)
-                fill.quadTo(21.6f, 21.6f, 20.2f, 21.6f)
-                fill.lineTo(16.6f, 21.6f)
-                fill.quadTo(15.2f, 21.6f, 14.8f, 20.2f)
-                fill.lineTo(13.6f, 15.6f)
-                fill.close()
+                // A screen held in a right hand whose thumb reaches across it: a heavy frame, open at
+                // the bottom right where the hand wraps round it. Fitted to Gboard's One-handed tile
+                // glyph (50 x 50 px at 3x on the menu's 20 dp box), drawn as one filled shape.
+                val frame = Path()
+                r.set(2.27f, 2.09f, 19.6f, 20.8f)
+                frame.addRoundRect(r, 1.32f, 1.32f, Path.Direction.CW)
+                val inside = Path()
+                r.set(4.18f, 4f, 17.52f, 18.89f)
+                inside.addRoundRect(r, 0.6f, 0.6f, Path.Direction.CW)
+                frame.op(inside, Path.Op.DIFFERENCE)
+                // The frame's bottom edge stops short of the hand, with a rounded end.
+                frame.op(Path().apply { addRect(10.4f, 17.6f, 24f, 24f, Path.Direction.CW) }, Path.Op.DIFFERENCE)
+                val end = Path()
+                r.set(8f, 18.89f, 12.52f, 20.8f)
+                end.addRoundRect(r, 0.96f, 0.96f, Path.Direction.CW)
+                frame.op(end, Path.Op.UNION)
+                val hand = Path().apply {
+                    moveTo(19.6f, 2.56f)
+                    lineTo(21.64f, 12f)
+                    lineTo(21.68f, 20.64f)
+                    quadTo(21.68f, 21.92f, 20.4f, 21.92f)
+                    lineTo(16.8f, 21.92f)
+                    cubicTo(15f, 21.84f, 13.48f, 19.8f, 13.4f, 17.2f)
+                    // The thumb, its tip at the upper left.
+                    lineTo(9.16f, 12.24f)
+                    cubicTo(8.55f, 11.4f, 8.55f, 9.3f, 9.75f, 9.1f)
+                    quadTo(10f, 9.1f, 10.24f, 9.3f)
+                    lineTo(15.36f, 13.12f)
+                    quadTo(16.24f, 13.68f, 16.8f, 12.48f)
+                    quadTo(17.52f, 11.28f, 17.52f, 10f)
+                    lineTo(17.52f, 2.09f)
+                    lineTo(18.4f, 2.09f)
+                    close()
+                }
+                frame.op(hand, Path.Op.UNION)
+                return Glyph(frame, null, units)
             }
             Kind.TEXT_EDITING -> {
                 line(12f, 4f, 12f, 20f)
@@ -341,17 +383,30 @@ object ToolbarIcons {
                 line(8.4f, 15.4f, 15.6f, 15.4f)
                 units = 1.8f
             }
-            Kind.FLOATING -> {
-                // A small keyboard lifted off its own drag bar: the floating card and its handle.
-                rr(2.6f, 3.2f, 21.4f, 15.6f, 2f)
-                for (row in 0 until 2) {
-                    for (col in 0 until 5) {
-                        fill.addCircle(6.2f + col * 2.9f, 6.6f + row * 2.7f, 0.95f, Path.Direction.CW)
-                    }
-                }
-                line(8.4f, 12.2f, 15.6f, 12.2f)
-                rr(7.4f, 18.9f, 16.6f, 20.9f, 1f, fill)
-                units = 1.8f
+            Kind.FLOATING -> return Glyph(floatingBody(r), null, units)
+            Kind.FLOATING_OFF -> {
+                // Material's "off" form: a 2 unit slash from the top left to the bottom right, with a
+                // 1.5 unit gap cut out of the glyph along its lower left side.
+                val body = floatingBody(r)
+                val m = Matrix()
+                val length = Math.hypot((OFF_X1 - OFF_X0).toDouble(), (OFF_Y1 - OFF_Y0).toDouble()).toFloat()
+                val angle = Math.toDegrees(kotlin.math.atan2((OFF_Y1 - OFF_Y0).toDouble(), (OFF_X1 - OFF_X0).toDouble())).toFloat()
+                val shift = (1f + OFF_GAP / 2f) / kotlin.math.sqrt(2f)
+                val gap = Path()
+                r.set(-length / 2f, -OFF_GAP / 2f, length / 2f, OFF_GAP / 2f)
+                gap.addRect(r, Path.Direction.CW)
+                m.setRotate(angle)
+                m.postTranslate((OFF_X0 + OFF_X1) / 2f - shift, (OFF_Y0 + OFF_Y1) / 2f + shift)
+                gap.transform(m)
+                body.op(gap, Path.Op.DIFFERENCE)
+                val slash = Path()
+                r.set(-length / 2f - 1f, -1f, length / 2f + 1f, 1f)
+                slash.addRoundRect(r, 1f, 1f, Path.Direction.CW)
+                m.setRotate(angle)
+                m.postTranslate((OFF_X0 + OFF_X1) / 2f, (OFF_Y0 + OFF_Y1) / 2f)
+                slash.transform(m)
+                body.op(slash, Path.Op.UNION)
+                return Glyph(body, null, units)
             }
         }
         return Glyph(fill.takeUnless { it.isEmpty }, stroke.takeUnless { it.isEmpty }, units)
@@ -363,6 +418,40 @@ object ToolbarIcons {
      */
     private const val GRID_STROKE = 1.72f
     private const val GRID_RADIUS = 0.95f
+
+    /** The "off" slash's ends and the gap beside it, in box units. */
+    private const val OFF_X0 = 2.4f
+    private const val OFF_Y0 = 2f
+    private const val OFF_X1 = 21.8f
+    private const val OFF_Y1 = 21.4f
+    private const val OFF_GAP = 1.5f
+
+    /**
+     * The Floating tile's glyph as one filled shape, fitted to Gboard's (54 x 54 px at 3x on the menu's
+     * 20 dp box): a keyboard outlined with a 2 unit stroke, two rows of four square keys and a space
+     * bar inside, and under it a bar nearly as wide as the keyboard, the dock it lifts off.
+     */
+    private fun floatingBody(r: RectF): Path {
+        val body = Path()
+        r.set(1.43f, 1.81f, 22.57f, 18.69f)
+        body.addRoundRect(r, 3.51f, 3.51f, Path.Direction.CW)
+        val inside = Path()
+        r.set(3.45f, 3.83f, 20.55f, 16.67f)
+        inside.addRoundRect(r, 1.49f, 1.49f, Path.Direction.CW)
+        body.op(inside, Path.Op.DIFFERENCE)
+        for (x in FLOAT_KEY_X) {
+            for (y in FLOAT_KEY_Y) {
+                r.set(x - 0.97f, y - 0.97f, x + 0.97f, y + 0.97f)
+                body.addRoundRect(r, 0.15f, 0.15f, Path.Direction.CW)
+            }
+        }
+        body.addRect(8.36f, 13.98f, 15.64f, 15.22f, Path.Direction.CW)
+        body.addRect(3.82f, 21.4f, 20.18f, 22.92f, Path.Direction.CW)
+        return body
+    }
+
+    private val FLOAT_KEY_X = floatArrayOf(6.66f, 10.22f, 13.78f, 17.34f)
+    private val FLOAT_KEY_Y = floatArrayOf(8.4f, 11.32f)
 
     /** Gboard's clipboard clasp: a filled tab with a ring on top. */
     private fun clipTab(fill: Path, r: RectF) {
