@@ -277,4 +277,20 @@ class LabelMetricsTest {
         val ink = inkBox(listOf(k), 0.05f, 0f, dx, 0f)
         assertEquals(0f, (ink[0] + ink[2]) / 2f, 1e-4f)
     }
+
+    /**
+     * Rendered against r04's rest_text and shift (both themes), every letter's ink centre lands within
+     * a pixel of Gboard's once these shifts are added: r and k were 1.4-1.7 px left, G 2.6, C 1.7.
+     */
+    @Test
+    fun lettersShiftToGboardsInkCentres() {
+        assertEquals(1.5f, KeyLabels.glyphDx("r"), 0f)
+        assertEquals(1.5f, KeyLabels.glyphDx("k"), 0f)
+        assertEquals(2.5f, KeyLabels.glyphDx("G"), 0f)
+        assertEquals(-1.25f, KeyLabels.glyphDx("j"), 0f)
+        // Symmetric glyphs and everything unmeasured stay ink-centred.
+        for (s in listOf("o", "w", "m", "O", "@", "1", "")) assertEquals(s, 0f, KeyLabels.glyphDx(s), 0f)
+        // Never more than Gboard's largest measured offset.
+        for (c in ('a'..'z') + ('A'..'Z')) assert(kotlin.math.abs(KeyLabels.glyphDx(c.toString())) <= 2.5f)
+    }
 }

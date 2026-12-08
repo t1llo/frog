@@ -374,8 +374,8 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             slot.lowercaseLetter = base.length == 1 && base[0].isLowerCase()
             slot.upperLetter = base.length == 1 && slot.upper.length == 1 && slot.upper[0].isUpperCase()
             if (key.type == KeyType.CHAR) {
-                labelInkDx[slot.row][slot.col] = inkCentreDx(slot.label) * inkScale
-                upperInkDx[slot.row][slot.col] = inkCentreDx(slot.upper) * inkScale
+                labelInkDx[slot.row][slot.col] = inkCentreDx(slot.label) * inkScale + KeyLabels.glyphDx(slot.label) * text.glyphUnit
+                upperInkDx[slot.row][slot.col] = inkCentreDx(slot.upper) * inkScale + KeyLabels.glyphDx(slot.upper) * text.glyphUnit
             }
             slot.hintDx = key.hint?.let { hint ->
                 // Right-align the glyph's ink, not its advance, 6.5 reference px inside the face (less

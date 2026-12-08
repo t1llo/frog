@@ -256,6 +256,34 @@ object KeyLabels {
      */
     fun inkCentreDx(left: Float, right: Float, advance: Float): Float = advance / 2f - (left + right) / 2f
 
+    /**
+     * How far right (reference px) a letter is drawn after its ink box is centred: Gboard's glyphs
+     * differ from the key font's in shape, so their ink centres sit off the box centre by these
+     * (Gboard's "k" has its arms further right, its "G" its bar). Measured on the r04 rest_text and
+     * shift captures, both themes, against Frog's own rendering; labels are drawn at whole pixels, so
+     * each is the shift that lands the ink centre within half a pixel. "y" splits the difference
+     * between its arms (a pixel left of Gboard's) and its longer tail.
+     */
+    fun glyphDx(label: String): Float = when (label) {
+        "r" -> 1.5f
+        "k" -> 1.5f
+        "c", "e" -> 1f
+        "q", "u", "d", "h" -> 0.75f
+        "b", "n", "p" -> 0.5f
+        "a" -> 0.5f
+        "y" -> -0.5f
+        "f" -> -0.75f
+        "j" -> -1.25f
+        "G" -> 2.5f
+        "C" -> 1.75f
+        "V" -> 1.5f
+        "R" -> 1f
+        "H", "N" -> 0.75f
+        "P", "U" -> -0.75f
+        "T" -> -0.5f
+        else -> 0f
+    }
+
     /** Gboard's bottom-row @ / < > sit this much left of the key centre (their advance is centred there). */
     const val BOTTOM_SYMBOL_DX = -1.25f
 
