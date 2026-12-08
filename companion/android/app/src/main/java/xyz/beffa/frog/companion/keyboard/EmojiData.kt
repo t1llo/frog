@@ -38,6 +38,11 @@ object EmojiData {
     /** The catalog when it has finished loading, else null (call [prepare]). */
     fun catalogOrNull(): EmojiCatalog? = catalog
 
+    @Volatile private var stripFaces: StripEmoji.Faces? = null
+
+    /** The strip's smiley faces ([StripEmoji.Faces]), loaded with (and set before) the catalog. */
+    fun stripFacesOrNull(): StripEmoji.Faces? = stripFaces
+
     /** The search index for [languages] when it is ready, else null (call [prepare]). */
     fun searchOrNull(languages: List<SuggestionLanguage>): EmojiSearch? =
         search.takeIf { searchKey == langKey(languages) }
@@ -71,7 +76,11 @@ object EmojiData {
         pending[job] = callbacks
         worker.execute {
             val ok = try {
-                val cat = catalog ?: loadCatalog(app).also { catalog = it }
+                val cat = catalog ?: loadCatalog(app).also {
+                    // The strip's smiley faces load with the catalog, so they are there whenever it is.
+                    stripFaces = StripEmoji.Faces.parse(readAsset(app, "kw_en.txt").orEmpty())
+                    catalog = it
+                }
                 if (key != null && (searchKey != key || search == null)) {
                     search = buildSearch(app, cat, searchLanguages)
                     searchKey = key

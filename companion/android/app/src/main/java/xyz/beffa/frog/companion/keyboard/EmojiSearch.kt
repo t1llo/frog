@@ -94,32 +94,6 @@ class EmojiSearch private constructor(
             .map { emojis[it] }
     }
 
-    /**
-     * The smiley faces named after [word], for the strip's emoji ([StripEmoji]): emoji whose CLDR name is
-     * one word followed by [word] and that CLDR calls a face ("grinning cat" 😺 for "cat", "see-no-evil
-     * monkey" 🙈 for "monkey"), in panel order. Names are read in the first language that has one.
-     */
-    fun facesNamedAfter(word: String): List<String> {
-        val w = fold(word).trim()
-        if (w.length < 2) return emptyList()
-        val faces = exactKeyword[FACE] ?: return emptyList()
-        var out: ArrayList<Int>? = null
-        var i = lowerBound(w)
-        while (i < words.size && words[i] == w) {
-            val e = wordEmoji[i]
-            val name = names[e]
-            val space = name.indexOf(' ')
-            if (wordKind[i] == KIND_NAME && space > 0 && space == name.length - w.length - 1 && name.endsWith(w) && e in faces) {
-                if (out == null) out = ArrayList(4)
-                out.add(e)
-            }
-            i++
-        }
-        if (out == null) return emptyList()
-        out.sortBy { order[it] }
-        return out.map { emojis[it] }
-    }
-
     private class Ranked(val emoji: Int, val score: Float, val uses: Int)
 
     private fun lowerBound(token: String): Int {
@@ -215,8 +189,6 @@ class EmojiSearch private constructor(
     companion object {
         private const val KIND_NAME: Byte = 0
         private const val KIND_KEYWORD: Byte = 1
-        /** The CLDR keyword of the face emoji (English keywords are always loaded). */
-        private const val FACE = "face"
 
         private val marks = Regex("\\p{Mn}+")
 

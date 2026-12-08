@@ -302,7 +302,8 @@ class FrogKeyboardService :
         clipPanel = clips
         quickPanel = quick
         emoji = emojiPanel
-        EmojiData.prepare(this) // the emoji catalog loads in the background, once per process
+        // The emoji catalog loads in the background, once per process; the strip then gains its emoji.
+        if (EmojiData.catalogOrNull() == null) EmojiData.prepare(this) { refreshStrip() }
         autofill = autofillRow
         featuresMenu = menu
         textEditPanel = textEdit
@@ -1410,7 +1411,7 @@ class FrogKeyboardService :
      * the word's smiley faces ([StripEmoji]); none while the emoji catalog is still loading.
      */
     private fun stripEmojiFor(word: String, lexicon: List<String>): String? =
-        StripEmoji.forWord(word, lexicon, EmojiData.searchOrNull(suggestionLanguages), EmojiData.catalogOrNull(), ::canDrawEmoji)
+        StripEmoji.forWord(word, lexicon, EmojiData.stripFacesOrNull(), EmojiData.catalogOrNull(), ::canDrawEmoji)
 
     private fun showSlots(slots: TextRules.StripSlots) {
         val s = strip ?: return
