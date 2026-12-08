@@ -9,6 +9,8 @@ import xyz.beffa.frog.companion.keyboard.glide.CoreWords
 import xyz.beffa.frog.companion.keyboard.glide.GestureDecoder
 import xyz.beffa.frog.companion.keyboard.glide.GlideIndex
 import xyz.beffa.frog.companion.keyboard.glide.GlideLexicon
+import xyz.beffa.frog.companion.keyboard.glide.GlideRules
+import xyz.beffa.frog.companion.keyboard.glide.GlideStrokeLog
 import xyz.beffa.frog.companion.keyboard.glide.LearnedLexicon
 
 /**
@@ -18,7 +20,15 @@ import xyz.beffa.frog.companion.keyboard.glide.LearnedLexicon
  * on the background thread for the live strip, dropping results a newer request has overtaken.
  */
 class GlideEngine {
-    private class Indexes(val baseKey: String, val base: GlideIndex, val learned: GlideIndex?, val sources: List<GlideLexicon>) {
+    private class Indexes(
+        val baseKey: String,
+        val base: GlideIndex,
+        val learned: GlideIndex?,
+        val sources: List<GlideLexicon>,
+        /** For the debug stroke log only: the languages and the learned words this index was built from. */
+        val languages: List<String>,
+        val learnedWords: List<Pair<String, Int>>,
+    ) {
         val all: List<GlideIndex> = listOfNotNull(base, learned)
     }
 
@@ -67,7 +77,8 @@ class GlideEngine {
                 indexes = null
             } else {
                 val learnedIndex = if (learned.isEmpty()) null else GlideIndex.build(keyChars, listOf(LearnedLexicon(learned, minCount = LEARNED_MIN_COUNT)))
-                indexes = Indexes(baseKey, base, learnedIndex?.takeIf { it.wordCount > 0 }, sources)
+                val learnedWords = learned.filter { it.second >= LEARNED_MIN_COUNT }
+                indexes = Indexes(baseKey, base, learnedIndex?.takeIf { it.wordCount > 0 }, sources, languages, learnedWords)
             }
             main.post { onReady() }
         }
@@ -83,7 +94,19 @@ class GlideEngine {
             }
         // The word and, for the strip, at least two alternatives (a second, wider look when the first
         // finds fewer; about a millisecond at most, once per glide).
-        return decoder.decodeWithAlternatives(stroke.keyboard, stroke.xs, stroke.ys, stroke.size, context)
+        val result = decoder.decodeWithAlternatives(stroke.keyboard, stroke.xs, stroke.ys, stroke.size, context)
+        // Debug builds only, and off unless enabled (adb shell setprop log.tag.FrogGlideStroke DEBUG): the
+        // glide and all the decode used, as a JVM fixture line.
+        if (GlideStrokeTap.enabled()) {
+            val predictions = (context as? GlideRules.PredictionContext)?.predictions.orEmpty()
+            GlideStrokeTap.log(
+                GlideStrokeLog.format(
+                    stroke.keyboard, stroke.xs, stroke.ys, stroke.size, result.map { it.word },
+                    current.languages, predictions, current.learnedWords,
+                ),
+            )
+        }
+        return result
     }
 
     /**

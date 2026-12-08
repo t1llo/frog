@@ -133,14 +133,15 @@ class TrailPoints(private val capacity: Int = 512) {
         }
 
         /**
-         * Width of the trail at a point [ageMs] old: [headWidth] at the fingertip, narrowing evenly over
-         * [TAPER_MS] as Gboard's ribbon does (see GlideTrail for the measurements) down to a thin line,
-         * [MIN_WIDTH] of the head, that holds so a long word's start stays on screen while it is drawn,
-         * then thins out over the last [END_FADE_MS] before [lifetimeMs].
+         * Width of the trail at a point [ageMs] old: [headWidth] at the fingertip, narrowing evenly (as
+         * if to nothing at [WIDTH_TAPER_MS]) as Gboard's ribbon does (see GlideTrail for the
+         * measurements) down to [MIN_WIDTH] of the head, a ribbon still, never a hairline, that holds so
+         * a word's whole path stays on screen while it is drawn, then thins out over the last
+         * [END_FADE_MS] before [lifetimeMs].
          */
         fun widthAt(ageMs: Long, lifetimeMs: Long, headWidth: Float): Float {
             if (ageMs >= lifetimeMs) return 0f
-            val t = ageMs.coerceAtLeast(0L).toFloat() / TAPER_MS
+            val t = ageMs.coerceAtLeast(0L).toFloat() / WIDTH_TAPER_MS
             return headWidth * max(1f - t, MIN_WIDTH) * endFade(ageMs, lifetimeMs)
         }
 
@@ -168,7 +169,8 @@ class TrailPoints(private val capacity: Int = 512) {
 
         /**
          * The factor for the ribbon's opacity [sinceLiftMs] after the lift: falling evenly to 0 at
-         * [LIFT_ALPHA_MS] (Gboard's head: 78% of its colour at 200 ms, 56% at 400, 32% at 650), and 0
+         * [LIFT_ALPHA_MS] (Gboard's head: 78% of its colour at 200 ms, 56% at 400, 32% at 650; this
+         * gives 79%, 58% and 32%), and 0
          * from [LIFT_FADE_MS].
          */
         fun liftAlpha(sinceLiftMs: Long): Float {
@@ -176,14 +178,33 @@ class TrailPoints(private val capacity: Int = 512) {
             return if (t >= LIFT_FADE_MS) 0f else (1f - t / LIFT_ALPHA_MS).coerceAtLeast(0f)
         }
 
+        /**
+         * The age a point [ageMs] old is drawn at while the finger is down (and, frozen, after the lift):
+         * no older than where its end fade would begin, so the floor of [widthAt] and [alphaAt] holds
+         * for as long as the finger is down, however slow or long the word, and only the ring's
+         * capacity limits how much of the path stays on screen.
+         */
+        fun heldAge(ageMs: Long, lifetimeMs: Long): Long = min(ageMs, lifetimeMs - END_FADE_MS.toLong())
+
         private fun endFade(ageMs: Long, lifetimeMs: Long): Float =
             ((lifetimeMs - ageMs).toFloat() / END_FADE_MS).coerceIn(0f, 1f)
 
-        /** Age over which the ribbon narrows from the head to its thin tail. */
+        /** Age over which the ribbon's opacity falls from the head's to the tail's ([alphaAt]). */
         const val TAPER_MS = 850f
 
-        /** The thin tail's width, as a share of the head's (Gboard's thinnest measured: 9 of 39 px). */
-        const val MIN_WIDTH = 0.25f
+        /**
+         * The age at which the ribbon's width, narrowing evenly from the head, would reach nothing; it
+         * stops at [MIN_WIDTH] first, from about 590 ms. Gboard's ribbon (rec_glide, the same points
+         * followed frame by frame): 36 px at the head, 34 at 100 ms, 30 at 200, 26 at 300, 23 at 400,
+         * 19 at 500, 16 at 600.
+         */
+        const val WIDTH_TAPER_MS = 1050f
+
+        /**
+         * The older part's width, as a share of the head's: 17 px of 39, so a word's older segments stay
+         * a ribbon of 16 px or more for as long as the finger is down, as Gboard's do while a word is drawn.
+         */
+        const val MIN_WIDTH = 0.44f
 
         /** The thin tail's opacity (Gboard's faintest measured: 29% at 665 ms). */
         const val MIN_ALPHA = 0.3f
@@ -192,18 +213,20 @@ class TrailPoints(private val capacity: Int = 512) {
         const val END_FADE_MS = 150f
 
         /**
-         * How long after the lift the ribbon is drawn at all. Gboard's ink, counted on its recording as
-         * the pixels that differ from the keys: 48% of it left 200 ms after the lift, 17% at 400 ms, 4%
-         * at 650 ms, none at 850 ms; [liftWidth] and [liftAlpha] on the frozen ribbon give about the
-         * same (TrailPointsTest).
+         * How long after the lift the ribbon is drawn at all. Gboard's ink, counted on its recordings as
+         * the pixels whose grey differs from the keyboard's by more than 30, in the same pale colour
+         * Frog draws: light about 39% of it left 200 ms after the lift, 10% at 400 ms, 2% at 650 ms;
+         * dark (where the colour stands out three times as much) 54%, 22% and 5%; none by 850 ms in
+         * either. [liftWidth] and [liftAlpha] on the frozen ribbon give about the same in each theme
+         * (TrailPointsTest).
          */
         const val LIFT_FADE_MS = 850f
 
         /** Time constant of the narrowing after the lift. */
-        const val LIFT_WIDTH_TAU_MS = 250f
+        const val LIFT_WIDTH_TAU_MS = 320f
 
         /** When the opacity, falling evenly after the lift, would reach 0. */
-        const val LIFT_ALPHA_MS = 900f
+        const val LIFT_ALPHA_MS = 950f
 
         private const val ALPHA_EXPONENT = 1.3
     }

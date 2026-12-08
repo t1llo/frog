@@ -1,0 +1,9 @@
+# Glides logged on a device by a debug build (GlideEngine, tag FrogGlideStroke, enabled with
+# adb shell setprop log.tag.FrogGlideStroke DEBUG), one per line: the word meant, a tab, the logged
+# line from "v1 " on (GlideStrokeLog; a long one logged in "v1part k/n" pieces is joined first with
+# GlideStrokeLog.join). GlideDeviceStrokeTest decodes each on its own keyboard, with its languages,
+# next-word predictions and learned words.
+# The first line is the emulator eval's clean 'meeting' (q_r03 glide[12]) as GlideInput records it on
+# the 1080 px capture phone, built from eval_paths.tsv: NOT a device log. The device miss ('mewing')
+# is still unreproduced; its logged line belongs here, after which the fix can be bisected against it.
+meeting	v1 kw=106.5 rh=151.0 keys=q:59.0:60.5,w:165.5:60.5,e:272.5:60.5,r:379.5:60.5,t:486.5:60.5,y:593.0:60.5,u:699.5:60.5,i:806.5:60.5,o:913.5:60.5,p:1020.5:60.5,a:112.5:211.5,s:219.5:211.5,d:326.0:211.5,f:432.5:211.5,g:539.5:211.5,h:646.5:211.5,j:753.5:211.5,k:860.0:211.5,l:966.5:211.5,z:219.5:363.0,x:326.0:363.0,c:432.5:363.0,v:539.5:363.0,b:646.5:363.0,n:753.5:363.0,m:860.0:363.0 pts=860.0:362.0,762.0:310.0,664.0:259.0,566.0:208.0,468.0:157.0,370.0:106.0,272.0:55.0,307.0:55.0,343.0:55.0,379.0:55.0,414.0:55.0,450.0:55.0,486.0:55.0,539.0:55.0,593.0:55.0,646.0:55.0,700.0:55.0,753.0:55.0,807.0:55.0,798.0:106.0,789.0:157.0,780.0:208.0,771.0:259.0,762.0:310.0,753.0:362.0,717.0:336.0,682.0:310.0,646.0:284.0,611.0:258.0,575.0:232.0,540.0:206.0 words=meeting,merging,making
