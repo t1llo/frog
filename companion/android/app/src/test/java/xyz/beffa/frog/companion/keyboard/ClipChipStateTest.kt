@@ -552,6 +552,15 @@ class ClipChipStateTest {
         assertTrue(!s.openFieldWith("  ", copiedAt = t0, now = t0 + 1_000))
     }
 
+    @Test fun aYoungTextClipWithoutTextIsReadOnceAndNotOffered() {
+        // A text/* clip whose item is only a URI or an intent: nothing to offer, and not read again.
+        val s = ClipChipState()
+        val stamp = wall(t0)
+        assertTrue(!s.onSystemClip(null, stamp, ClipChipState.ageOf(stamp, wall(t0 + 1_000), t0 + 1_000), sensitive = false, historyOn = true, now = t0 + 1_000))
+        assertNull(s.chip(t0 + 1_000, password = false))
+        assertTrue(s.knows(stamp))
+    }
+
     @Test fun aPastedCopyIsNotOfferedAgain() {
         val s = ClipChipState()
         s.openFieldWith("Call Anna back", copiedAt = t0, now = t0 + 80_000)

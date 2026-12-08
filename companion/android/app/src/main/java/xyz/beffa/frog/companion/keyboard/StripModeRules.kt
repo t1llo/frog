@@ -105,6 +105,47 @@ object StripModeRules {
         StripMode.SUGGESTIONS, StripMode.AUTOFILL, StripMode.PANEL_HEADER -> false
     }
 
+    /** What a rebuild does with the strip's words ([planWords]). */
+    sealed class Words<out A> {
+        /** The new state has no words to compute (a glide, or nothing to suggest): apply it now. */
+        object None : Words<Nothing>()
+
+        /** The words are in: apply them with the rest of the new state, in this frame. */
+        data class Ready<A>(val answer: A) : Words<A>()
+
+        /** Not in yet: ask for them and apply the rest of the new state now; they follow when they arrive. */
+        object Pending : Words<Nothing>()
+
+        /**
+         * Not in yet while a cursor drag settles: ask for them and keep the drag's held content, so the
+         * strip goes from it to the new state in one frame when they arrive (or [SETTLE_MS] gives up).
+         */
+        object Hold : Words<Nothing>()
+    }
+
+    /**
+     * The words part of a rebuild, decided in one place: for [query] (null when the state has none), an
+     * answer that is [ready] (arrived, or computed before) is used at once; otherwise a word being
+     * [typed] over a state its words replace ([waitsForWords]) [await]s them briefly. Still missing,
+     * they are [Words.Pending], or [Words.Hold] while a cursor drag is [settling].
+     */
+    inline fun <Q : Any, A : Any> planWords(
+        query: Q?,
+        typed: Boolean,
+        showing: StripMode,
+        settling: Boolean,
+        ready: (Q) -> A?,
+        await: (Q) -> A?,
+    ): Words<A> {
+        if (query == null) return Words.None
+        val answer = ready(query) ?: if (waitsForWords(typed, showing)) await(query) else null
+        return when {
+            answer != null -> Words.Ready(answer)
+            settling -> Words.Hold
+            else -> Words.Pending
+        }
+    }
+
     /** Text password fields (plain, visible and web): Gboard puts a 1-0 number row in the strip. */
     fun isPassword(inputType: Int): Boolean {
         if (inputType and InputType.TYPE_MASK_CLASS != InputType.TYPE_CLASS_TEXT) return false

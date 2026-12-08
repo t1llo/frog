@@ -1565,26 +1565,27 @@ class FrogKeyboardService :
         // Next-word predictions hide a clip on offer (Gboard's nextword scene) but not an Undo chip.
         val query = if (glided == null && (typed.isNotEmpty() || chip?.kind != Strip.ChipKind.UNDO)) suggestionQuery(typed) else null
         stripQuery = query
-        var answer: SuggestionEngine.Answer? = null
-        if (glided == null && query != null) {
-            answer = arrived?.takeIf { it.query == query } ?: suggestionEngine.latest(query)
-            // A first letter after a chip, Undo or the toolbar shows its words in this frame, not that state.
-            if (answer == null && StripModeRules.waitsForWords(typed.isNotEmpty(), showing)) {
-                answer = suggestionEngine.await(query, StripModeRules.WORDS_WAIT_MS)
-            }
-            if (answer == null) {
-                suggestionEngine.request(query) { if (it.query == stripQuery) onStripAnswer(it) }
-                // After a cursor drag the strip keeps the drag's content until these words are in.
-                if (settling) return
-            }
+        // A first letter after a chip, Undo or the toolbar shows its words in this frame, not that state.
+        val words = StripModeRules.planWords(
+            query = query,
+            typed = typed.isNotEmpty(),
+            showing = showing,
+            settling = settling,
+            ready = { q -> arrived?.takeIf { it.query == q } ?: suggestionEngine.latest(q) },
+            await = { q -> suggestionEngine.await(q, StripModeRules.WORDS_WAIT_MS) },
+        )
+        if (query != null && (words == StripModeRules.Words.Pending || words == StripModeRules.Words.Hold)) {
+            suggestionEngine.request(query) { if (it.query == stripQuery) onStripAnswer(it) }
         }
+        // After a cursor drag the strip keeps the drag's content until these words are in.
+        if (words == StripModeRules.Words.Hold) return
         refreshToolbar(s, chip)
         updatePadStrip()
         when {
             // Glide: the live guess while gliding, then the glided word's alternatives and emoji.
             glided != null -> showSlots(glided)
             query == null -> showSlots(TextRules.StripSlots.EMPTY)
-            answer != null -> showAnswer(answer)
+            words is StripModeRules.Words.Ready -> showAnswer(words.answer)
         }
         settleStrip(s)
     }
@@ -1670,9 +1671,11 @@ class FrogKeyboardService :
         val now = SystemClock.elapsedRealtime()
         val age = ClipChipState.ageOf(stamp, System.currentTimeMillis(), now)
         if (age == null || age >= ClipChipState.CHIP_MS || clipChip.knows(stamp)) return
-        val text = runCatching { cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString() }.getOrNull() ?: return
+        // A text clip without text (a URI or an intent) is still passed to onSystemClip: it marks the copy
+        // as read, so the next field opening does not read the whole clip again for nothing.
+        val text = runCatching { cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString() }.getOrNull()
         // As ClipSync: one-time codes stay readable, anything else marked sensitive is masked.
-        val sensitive = desc.extras?.getBoolean(ClipSync.EXTRA_IS_SENSITIVE, false) == true && !ClipRules.isOneTimeCode(text)
+        val sensitive = text != null && desc.extras?.getBoolean(ClipSync.EXTRA_IS_SENSITIVE, false) == true && !ClipRules.isOneTimeCode(text)
         clipChip.onSystemClip(text, stamp, age, sensitive, historyOn = true, now = now)
     }
 
