@@ -67,7 +67,9 @@ class LanguagePopup(context: Context, private val theme: KeyboardTheme, private 
         })
         card.addView(row("Language settings", RowIcon.Glyph(ToolbarIcons.Kind.GLOBE)) { listener.onPopupLanguageSettings() })
         card.addView(row("Switch keyboard", RowIcon.Glyph(ToolbarIcons.Kind.KEYBOARD)) { listener.onSwitchSystemKeyboard() })
-        val maxW = (resources.displayMetrics.widthPixels - theme.dp(48f)).toInt()
+        // Fit the keyboard it covers, which is narrower than the screen when floating or one-handed.
+        val room = (parent as? View)?.width?.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val maxW = (room - theme.dp(48f)).toInt()
         card.layoutParams = (card.layoutParams as LayoutParams).apply { width = minOf(theme.dp(280f).toInt(), maxW) }
         visibility = VISIBLE
         alpha = 0f

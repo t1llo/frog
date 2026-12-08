@@ -893,6 +893,10 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
             if (field != value) { field = value; invalidate() }
         }
 
+    /** Corner radius of the long-press scrim: the floating card's, so it never dims the app past its corners. */
+    var scrimRadius = 0f
+    private val scrimRect = RectF()
+
     /** A small pool: a released preview keeps fading while the next key's preview shows; nothing is allocated per key. */
     private val previews = Array(MAX_PREVIEWS) { PreviewEntry() }
     private var choicesPanel: MoreKeysPanel? = null
@@ -1055,7 +1059,12 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
         val panel = choicesPanel
         if (panel != null) {
             bg.color = scrim
-            canvas.drawRect(0f, scrimTop, width.toFloat(), height.toFloat(), bg)
+            if (scrimRadius > 0f) {
+                scrimRect.set(0f, scrimTop, width.toFloat(), height.toFloat())
+                canvas.drawRoundRect(scrimRect, scrimRadius, scrimRadius, bg)
+            } else {
+                canvas.drawRect(0f, scrimTop, width.toFloat(), height.toFloat(), bg)
+            }
             val dx = choicesDx
             val dy = choicesDy
             panelRect.set(panel.left + dx, panel.top + dy, panel.right + dx, panel.bottom + dy)
