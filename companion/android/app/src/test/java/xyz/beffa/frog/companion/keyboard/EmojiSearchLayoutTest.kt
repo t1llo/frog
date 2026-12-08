@@ -14,6 +14,15 @@ class EmojiSearchLayoutTest {
     private val top = 912f
     private val eps = 1f
 
+    @Test fun caretSitsRightAfterTheQueryLikeGboards() {
+        // emoji_search__gboard: 'cat' from x 145 (text origin 144 = card 24 + 40 dp), caret x 210-215.
+        val textX = EmojiSearchLayout.cardLeft(d) + EmojiSearchLayout.QUERY_X_DP * d
+        assertEquals(144f, textX, 0.01f)
+        // Frog's "cat" advances 66.x px at 16 sp (its caret sat at 213 with a 3 px gap).
+        for (advance in listOf(66.0f, 66.3f, 66.9f)) assertEquals(210f, EmojiSearchLayout.caretX(textX, advance), 0.01f)
+        assertEquals(144f, EmojiSearchLayout.caretX(textX, 0f), 0.01f)
+    }
+
     @Test fun searchAreaEndsAtTheKeyboardsTop() {
         assertEquals(603f, EmojiSearchLayout.HEIGHT_DP * d, eps)
         assertEquals(1515f, top + EmojiSearchLayout.HEIGHT_DP * d, eps)

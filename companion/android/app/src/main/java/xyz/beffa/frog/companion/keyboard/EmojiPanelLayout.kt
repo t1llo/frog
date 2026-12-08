@@ -262,6 +262,13 @@ object EmojiSearchLayout {
     /** The query's baseline below the field's centre. */
     const val QUERY_BASELINE_DP = 17f / 3f
     const val CARET_WIDTH_DP = 2f
+
+    /**
+     * The caret's left edge for a query whose text starts at [textX] and advances [advance] px: right
+     * where the text ends, on a whole pixel. Gboard's 'cat' starts at x 145 and its caret covers x 210-215
+     * (both themes); a 1 dp gap after the advance put Frog's at 213-218.
+     */
+    fun caretX(textX: Float, advance: Float): Float = floor(textX + advance)
     const val CARET_HEIGHT_DP = 70f / 3f
     const val CLEAR_CX_FROM_RIGHT_DP = 19f
     const val CLEAR_RADIUS_DP = 23f / 3f
