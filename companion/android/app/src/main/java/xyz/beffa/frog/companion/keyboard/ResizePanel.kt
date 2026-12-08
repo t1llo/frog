@@ -31,6 +31,9 @@ class ResizePanel(context: Context, private val theme: KeyboardTheme, private va
         /** Floating only: the card's width fraction changed; [settled] as above. */
         fun onResizeWidth(fraction: Float, settled: Boolean)
 
+        /** Floating only: Reset puts the card back where and as wide as a new one ([FloatingState.resetPlacement]). */
+        fun onResizeFloatingReset()
+
         /** Done: keep the changes and leave Resize mode. */
         fun onResizeDone()
 
@@ -266,7 +269,7 @@ class ResizePanel(context: Context, private val theme: KeyboardTheme, private va
         listener.onResizeChange(s.scale, s.liftDp, settled = true)
         if (floating) {
             lastWidth = s.widthFraction
-            listener.onResizeWidth(s.widthFraction, settled = true)
+            listener.onResizeFloatingReset()
         }
     }
 

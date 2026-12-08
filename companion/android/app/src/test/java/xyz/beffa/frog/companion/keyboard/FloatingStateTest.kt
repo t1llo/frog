@@ -126,6 +126,27 @@ class FloatingStateTest {
         assertEquals(rootW, fresh.placedLeft + fresh.cardWidth(rootW))
     }
 
+    @Test fun resetPutsAMovedAndWidenedCardBackRightFlush() {
+        val s = state()
+        val lift = FloatingState.defaultLift(3f)
+        s.moveTo(40f, 1200f, rootW, usableBottom, s.cardWidth(rootW), cardH)
+        s.resize(0.95f, rootW)
+        s.place(rootW, usableBottom, s.cardWidth(rootW), cardH, lift)
+        assertTrue(s.placedLeft + s.cardWidth(rootW) < rootW)
+
+        s.resetPlacement()
+        assertEquals(FloatingState.DEFAULT_WIDTH, s.widthFraction, 0f)
+        assertTrue(s.x.isNaN() && s.y.isNaN())
+        s.place(rootW, usableBottom, s.cardWidth(rootW), cardH, lift)
+        assertEquals(743, s.cardWidth(rootW))
+        assertEquals(rootW, s.placedLeft + s.cardWidth(rootW))
+        assertEquals(usableBottom - lift, s.placedTop + cardH)
+        // And it is saved that way: a new card again.
+        val again = FloatingState(enabled = true).apply { decodePlacement(s.encodePlacement()) }
+        assertTrue(again.x.isNaN() && again.y.isNaN())
+        assertEquals(FloatingState.DEFAULT_WIDTH, again.widthFraction, 0f)
+    }
+
     @Test fun aCardWiderThanTheWindowIsClampedToIt() {
         val s = state()
         s.widthFraction = FloatingState.MAX_WIDTH

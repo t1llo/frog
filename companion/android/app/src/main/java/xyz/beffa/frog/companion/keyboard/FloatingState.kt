@@ -72,6 +72,16 @@ class FloatingState(
         if (!x.isNaN()) x += (before - cardWidth(rootWidth)) / 2f
     }
 
+    /**
+     * Back to a new card (Resize's Reset): Gboard's width, flush with the right edge at the default lift
+     * the next time [place] runs, wherever it had been dragged.
+     */
+    fun resetPlacement() {
+        x = UNSET
+        y = UNSET
+        widthFraction = DEFAULT_WIDTH
+    }
+
     /** Position and width for one orientation, as "x,y,width" (x and y empty while unset). */
     fun encodePlacement(): String = "${num(x)},${num(y)},$widthFraction"
 

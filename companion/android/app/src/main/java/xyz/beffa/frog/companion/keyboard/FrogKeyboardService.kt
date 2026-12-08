@@ -2171,6 +2171,14 @@ class FrogKeyboardService :
         if (settled) saveFloating()
     }
 
+    override fun onResizeFloatingReset() {
+        val frame = keyboardFrame ?: return
+        if (!floating.enabled) return
+        floating.resetPlacement()
+        frame.requestLayout()
+        saveFloating()
+    }
+
     // Language switcher (long-press space) ----------------------------------------------------------
 
     override fun onPopupLanguage(language: SuggestionLanguage) {
