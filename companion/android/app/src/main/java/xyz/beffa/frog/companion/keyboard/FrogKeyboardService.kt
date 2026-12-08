@@ -522,7 +522,15 @@ class FrogKeyboardService :
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         selStart = newSelStart
         selEnd = newSelEnd
-        beforeCursor.onSelection(newSelStart, newSelEnd)
+        val mirrorKnown = beforeCursor.known() != null
+        // True when the cursor is where the keyboard's own edits left it (also for a late report).
+        val ownEdit = beforeCursor.onSelection(newSelStart, newSelEnd)
+        if (autoSpace && composing.isEmpty()) {
+            // The space after a picked word stays replaceable only while the cursor stays after it: the
+            // pick's own report is the only one expected when the mirror knows nothing.
+            autoSpaceReports++
+            if (if (mirrorKnown) !ownEdit else autoSpaceReports > 1) autoSpace = false
+        }
         if (tapDeleteCursor >= 0 && newSelEnd <= tapDeleteCursor) tapDeleteCursor = -1
         val movedAway = composing.isNotEmpty() && (newSelStart != newSelEnd || candidatesEnd != newSelEnd || candidatesStart < 0)
         if (movedAway) {
@@ -536,7 +544,8 @@ class FrogKeyboardService :
             refreshStrip()
         } else if (newSelStart != oldSelStart || newSelEnd != oldSelEnd) {
             doubleSpaceUndo = false
-            if (composing.isEmpty() && lastCommittedWord != null) recheckNextWordContext(newSelStart, newSelEnd)
+            // The keyboard's own commits already set the next word's context; only a move elsewhere re-reads it.
+            if (composing.isEmpty() && lastCommittedWord != null && !ownEdit) recheckNextWordContext(newSelStart, newSelEnd)
         }
         if (pendingRecomposeAfterDelete) {
             pendingRecomposeAfterDelete = false
@@ -591,15 +600,20 @@ class FrogKeyboardService :
             lastCommittedWord = null
             composing.append(text)
             ic.setComposingText(composing, 1)
+            beforeCursor.composing(composing.length)
         } else {
             ic.beginBatchEdit()
-            if (autoSpace && TextRules.attachesToWord(text) && ic.getTextBeforeCursor(1, 0)?.toString() == " ") {
+            // No editor read on the key path: the mirror (or, unknown, the pick's own flag) says the space is there.
+            if (autoSpace && TextRules.attachesToWord(text) && beforeCursor.known()?.endsWith(" ") != false) {
                 ic.deleteSurroundingText(1, 0)
                 ic.commitText("$text ", 1)
+                beforeCursor.committed("$text ", deletedBefore = 1)
                 autoSpace = true
+                autoSpaceReports = 0
             } else {
-                if (composing.isNotEmpty()) finishWord(autocorrect = TextRules.attachesToWord(text), separator = "")
+                if (composing.isNotEmpty()) finishWord(autocorrect = TextRules.attachesToWord(text), separator = "", readContext = false)
                 ic.commitText(text, 1)
+                beforeCursor.committed(text)
                 autoSpace = false
             }
             ic.endBatchEdit()
@@ -630,15 +644,17 @@ class FrogKeyboardService :
         if (composing.isNotEmpty()) {
             finishWord(autocorrect = true, separator = " ")
         } else {
-            val before = ic.getTextBeforeCursor(24, 0) ?: ""
+            val before = beforeCursor.known() ?: ic.getTextBeforeCursor(CONTEXT_CHARS, 0) ?: ""
             if (prefs.doubleSpacePeriod && !suggestionsOff && TouchRules.isDoubleSpace(now, lastSpaceAt) && TextRules.doubleSpaceMakesPeriod(before)) {
                 ic.deleteSurroundingText(1, 0)
                 ic.commitText(". ", 1)
+                beforeCursor.committed(". ", deletedBefore = 1)
                 doubleSpaceUndo = true
                 lastCommittedWord = TypingContext.START
             } else {
                 lastCommittedWord = TextRules.typingContext("$before ")
                 ic.commitText(" ", 1)
+                beforeCursor.committed(" ")
             }
         }
         ic.endBatchEdit()
@@ -654,24 +670,31 @@ class FrogKeyboardService :
         refreshStrip()
     }
 
-    /** Ends the word being typed: applies a confident correction, commits it and [separator]. */
-    private fun finishWord(autocorrect: Boolean, separator: String) {
+    /**
+     * Ends the word being typed: applies a confident correction, commits it and [separator]. [readContext]
+     * false (on the key path) corrects only when the word's context is known without an editor read.
+     */
+    private fun finishWord(autocorrect: Boolean, separator: String, readContext: Boolean = true) {
         val ic = currentInputConnection ?: return
         val typed = composing.toString()
         composing.clear()
         if (typed.isEmpty()) {
-            if (separator.isNotEmpty()) ic.commitText(separator, 1)
+            if (separator.isNotEmpty()) {
+                ic.commitText(separator, 1)
+                beforeCursor.committed(separator)
+            }
             return
         }
         val fix = if (autocorrect && prefs.autocorrect && !suggestionsOff) {
-            computeAutoCorrection(typed)
+            computeAutoCorrection(typed, readContext)
         } else {
             null
         }
         val final = fix ?: typed
         ic.commitText(final + separator, 1)
+        beforeCursor.committed(final + separator)
         val context = composingContext ?: TypingContext.NONE
-        lastCommittedWord = if (separator == " ") TypingContext(final, context.previous) else null
+        lastCommittedWord = if (separator == " ") context.then(final) else null
         if (fix != null) correction = Correction(typed, fix, separator, context)
         learn(final, context)
     }
@@ -862,9 +885,10 @@ class FrogKeyboardService :
         val ic = currentInputConnection ?: return
         val after = ic.getTextAfterCursor(1, 0)
         if (!after.isNullOrEmpty() && TextRules.isWordChar(after[0])) return
-        val word = TextRules.wordBefore(ic.getTextBeforeCursor(48, 0) ?: return)
+        val word = TextRules.wordBefore(beforeCursor.at(selStart, selEnd) ?: ic.getTextBeforeCursor(48, 0) ?: return)
         if (word.isEmpty() || word.length > 40) return
         if (ic.setComposingRegion(selStart - word.length, selStart)) {
+            beforeCursor.recomposed(word.length)
             composing.append(word)
             composingContext = null
             composingResumed = true
@@ -892,6 +916,8 @@ class FrogKeyboardService :
         } else {
             ic.performEditorAction(enterAction)
         }
+        // What the editor makes of Enter is its own: the next word reads its context.
+        beforeCursor.clear()
         // Return to letters on Enter from symbols/more.
         val k = keys
         if (k != null && (k.layout.name == "symbols" || k.layout.name == "more")) {
@@ -1031,8 +1057,15 @@ class FrogKeyboardService :
         if (shiftHeld || k.shift == ShiftState.LOCKED || k.layout.name != "letters") return
         val ic = currentInputConnection ?: return
         val caps = prefs.autoCapitalize && field == FieldKind.TEXT && composing.isEmpty() &&
-            selStart == selEnd && ic.getCursorCapsMode(currentInputEditorInfo?.inputType ?: 0) != 0
+            selStart == selEnd && capsModeAtCursor(ic) != 0
         k.shift = if (caps) ShiftState.ON else ShiftState.OFF
+    }
+
+    /** The editor's caps mode at the cursor, from the mirror when it knows the text (no editor read). */
+    private fun capsModeAtCursor(ic: InputConnection): Int {
+        val inputType = currentInputEditorInfo?.inputType ?: 0
+        val before = beforeCursor.known() ?: return ic.getCursorCapsMode(inputType)
+        return android.text.TextUtils.getCapsMode(before, before.length, inputType)
     }
 
     // endregion
@@ -1049,18 +1082,47 @@ class FrogKeyboardService :
         syncLexicons()
     }
 
-    /** A new word starts: it follows the word just committed, when the keyboard knows it. */
+    /**
+     * A new word starts: it follows the word just committed, or the text the mirror knows before the
+     * cursor, without an editor read on the key path. Otherwise its context is read right after the key.
+     */
     private fun startWord() {
         autoSpace = false
-        composingContext = lastCommittedWord
-        composingGlued = false
+        val head = if (lastCommittedWord == null) beforeCursor.known() else null
+        composingContext = lastCommittedWord ?: head?.let(TextRules::typingContext)
+        composingGlued = head != null && TextRules.inhibitsAutocorrect(head)
         composingResumed = false
     }
 
-    /** The question to ask about [typed] (empty: the next word), or null when the strip shows no words. */
-    private fun suggestionQuery(typed: String): SuggestionEngine.Query? {
+    /** Selection reports since the keyboard added [autoSpace]'s space (see onUpdateSelection). */
+    private var autoSpaceReports = 0
+    private var contextReadPosted = false
+    /** Reads the word's context once the key that started it has been committed, then asks again. */
+    private val contextRead = Runnable {
+        contextReadPosted = false
+        if (composing.isNotEmpty() && composingContext == null) {
+            readComposingContext(composing.toString())
+            refreshStrip()
+        }
+    }
+
+    /**
+     * The question to ask about [typed] (empty: the next word), or null when the strip shows no words: at
+     * a sentence start with nothing typed it shows its toolbar, as Gboard. A word whose context is not
+     * known yet asks once [contextRead] has read it, unless [readContext] reads it now.
+     */
+    private fun suggestionQuery(typed: String, readContext: Boolean = false): SuggestionEngine.Query? {
         if (suggestionsOff) return null
-        val context = if (typed.isEmpty()) lastCommittedWord ?: return null else composingContext ?: readComposingContext(typed)
+        val context = if (typed.isEmpty()) {
+            lastCommittedWord?.takeUnless(TextRules::showsToolbarAt) ?: return null
+        } else {
+            composingContext ?: if (readContext) {
+                readComposingContext(typed)
+            } else {
+                if (!contextReadPosted) contextReadPosted = mainHandler.post(contextRead)
+                return null
+            }
+        }
         val autoCorrect = typed.isNotEmpty() && prefs.autocorrect && !composingGlued && !composingResumed &&
             UserHistory.keyOf(typed) !in rejectedCorrections
         return SuggestionEngine.Query(typed, context, suggestionLanguages.map { it.id }, keyLayout, autoCorrect)
@@ -1073,8 +1135,12 @@ class FrogKeyboardService :
      * next word reads its own context and the strip shows no predictions.
      */
     private fun recheckNextWordContext(selStart: Int, selEnd: Int) {
-        val before = if (selStart == selEnd) currentInputConnection?.getTextBeforeCursor(CONTEXT_CHARS, 0) else null
-        if (before != null) beforeCursor.remember(before, CONTEXT_CHARS, selStart)
+        val before = if (selStart != selEnd) {
+            null
+        } else {
+            beforeCursor.at(selStart, selEnd) ?: currentInputConnection?.getTextBeforeCursor(CONTEXT_CHARS, 0)
+                ?.also { beforeCursor.remember(it, CONTEXT_CHARS, selStart) }
+        }
         val context = before?.takeIf { it.isEmpty() || it.last().isWhitespace() }?.let(TextRules::typingContext)
         if (context != lastCommittedWord) {
             lastCommittedWord = context
@@ -1082,14 +1148,18 @@ class FrogKeyboardService :
         }
     }
 
-    /** Reads the words before [typed] once per word, and whether [typed] is glued to them ("me@gmail"). */
+    /**
+     * The words before [typed], from the mirror or else read once per word, and whether [typed] is glued
+     * to them ("me@gmail").
+     */
     private fun readComposingContext(typed: String): TypingContext {
-        val before = currentInputConnection?.getTextBeforeCursor(CONTEXT_CHARS, 0)
-        val context = if (before == null) {
+        val head = beforeCursor.known() ?: currentInputConnection?.getTextBeforeCursor(CONTEXT_CHARS, 0)?.let { before ->
+            if (before.endsWith(typed)) before.subSequence(0, before.length - typed.length) else before
+        }
+        val context = if (head == null) {
             composingGlued = false
             TypingContext.NONE
         } else {
-            val head = if (before.endsWith(typed)) before.subSequence(0, before.length - typed.length) else before
             composingGlued = TextRules.inhibitsAutocorrect(head)
             TextRules.typingContext(head)
         }
@@ -1099,7 +1169,8 @@ class FrogKeyboardService :
 
     private fun showAnswer(answer: SuggestionEngine.Answer) {
         val slots = if (answer.query.typed.isEmpty()) {
-            TextRules.arrangePredictions(answer.predictions.map(::caseForShift))
+            // "hello " -> how, I, 👋: emoji for the word just written take the right slot.
+            TextRules.arrangePredictions(answer.predictions.map(::caseForShift), answer.emoji.filter(::canDrawEmoji))
         } else {
             val result = answer.result
             // Emoji this phone cannot draw leave the right slot to the next word.
@@ -1127,9 +1198,13 @@ class FrogKeyboardService :
         else -> word
     }
 
-    /** What Space commits instead of [typed]: the strip's answer, or one computed now within a few ms. */
-    private fun computeAutoCorrection(typed: String): String? {
-        val query = suggestionQuery(typed)?.takeIf { it.autoCorrect } ?: return null
+    /**
+     * What Space commits instead of [typed]: the strip's answer, or the exact one waited for up to
+     * [SuggestionEngine.AWAIT_MS], as LatinIME. [readContext] false leaves a word whose context is still
+     * unknown as typed rather than read the editor.
+     */
+    private fun computeAutoCorrection(typed: String, readContext: Boolean = true): String? {
+        val query = suggestionQuery(typed, readContext)?.takeIf { it.autoCorrect } ?: return null
         return suggestionEngine.await(query)?.result?.autoCorrection
     }
 
@@ -1142,12 +1217,15 @@ class FrogKeyboardService :
         ic.beginBatchEdit()
         ic.commitText("$word ", 1)
         ic.endBatchEdit()
-        // Tapping the word as typed keeps it: autocorrect leaves it alone from now on.
-        learn(word, context, if (typed.isNotEmpty() && word == typed) UserHistory.EXPLICIT else 1)
-        lastCommittedWord = TypingContext(word, context.previous)
+        beforeCursor.committed("$word ")
+        // Tapping the word as typed keeps it: autocorrect leaves it alone from now on. A next-word
+        // prediction picked counts more than a word typed.
+        learn(word, context, if (typed.isNotEmpty() && word == typed) UserHistory.EXPLICIT else 1, picked = typed.isEmpty())
+        lastCommittedWord = context.then(word)
         correction = null
         doubleSpaceUndo = false
         autoSpace = true
+        autoSpaceReports = 0
         lastSpaceAt = 0
         if (!shiftHeld && keys?.shift == ShiftState.ON) keys?.shift = ShiftState.OFF
         updateAutoShift()
@@ -1160,6 +1238,7 @@ class FrogKeyboardService :
         ic.beginBatchEdit()
         if (composing.isNotEmpty()) finishWord(autocorrect = true, separator = " ")
         ic.commitText(emoji, 1)
+        beforeCursor.committed(emoji)
         ic.endBatchEdit()
         if (learning()) prefs.recordEmoji(emoji)
         lastCommittedWord = null
@@ -1179,8 +1258,8 @@ class FrogKeyboardService :
     /** False in fields that must leave no trace: passwords, no-suggestion and incognito fields. */
     private fun learning(): Boolean = !suggestionsOff && !noLearning
 
-    private fun learn(word: String, context: TypingContext, weight: Int = 1) {
-        if (learning()) suggestionEngine.learn(word, context, weight)
+    private fun learn(word: String, context: TypingContext, weight: Int = 1, picked: Boolean = false) {
+        if (learning()) suggestionEngine.learn(word, context, weight, picked)
     }
 
     // endregion
