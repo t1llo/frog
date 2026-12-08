@@ -260,13 +260,35 @@ class PreviewTimingTest {
         assertEquals(-1f, PreviewTiming.pressAmount(pressed = false, releasedAt = releasedAt, now = releasedAt, previewed = true), 0f)
     }
 
-    @Test fun keysWithoutABubbleStillFadeTheirPressedColour() {
-        val mid = PreviewTiming.pressAmount(pressed = false, releasedAt = 1_000L, now = 1_000L + PreviewTiming.PRESS_FADE_MS / 2, previewed = false)
-        assertTrue(mid > 0f && mid < 1f)
-        assertEquals(-1f, PreviewTiming.pressAmount(false, 1_000L, 1_000L + PreviewTiming.PRESS_FADE_MS, previewed = false), 0f)
-        // Their labels never dim.
-        assertEquals(255, PreviewTiming.labelAlpha(mid, underPreview = false))
+    @Test fun noKeyFadesItsPressedColourAfterRelease() {
+        // Gboard (r03 rec_typing): space is pressed only in the frames it is touched and at rest in the
+        // next; a tapped Delete never shows a tint. So every key is idle the moment it is let go.
+        assertEquals(0L, PreviewTiming.PRESS_FADE_MS)
+        for (dt in listOf(0L, 1L, 16L, 75L, 100L)) {
+            assertEquals("at +$dt ms", -1f, PreviewTiming.pressAmount(pressed = false, releasedAt = 1_000L, now = 1_000L + dt, previewed = false), 0f)
+        }
+        // While held it is fully pressed, and its label never dims.
+        assertEquals(1f, PreviewTiming.pressAmount(pressed = true, releasedAt = 0L, now = 1_000L, previewed = false), 0f)
         assertEquals(255, PreviewTiming.labelAlpha(1f, underPreview = false))
+        // An empty fade range is no division by zero: a release in the future reads idle too.
+        val early = PreviewTiming.pressAmount(pressed = false, releasedAt = 1_000L, now = 999L, previewed = false)
+        assertEquals(-1f, early, 0f)
+        assertFalse(early.isNaN())
+    }
+
+    @Test fun gboardsR03TypingShowsUpToFourBubblesAtOnce() {
+        // r03 rec_typing (light), 2.516 s: Gboard shows "e", "h", "l" and "o" of the second "hello"
+        // together. The pool keeps four, each lingering its own LINGER_MS.
+        val pool = PreviewTiming.Pool(4)
+        var t = 0L
+        for (k in "helo") {
+            pool.show(pointerId = k.code, now = t, keyId = k.code)
+            pool.release(pointerId = k.code, now = t + 10L, linger = true)
+            t += 30L
+        }
+        assertEquals(4, pool.visibleCount(95L))
+        // The first is gone LINGER_MS after its own key-up, the others stay.
+        assertEquals(3, pool.visibleCount(10L + PreviewTiming.LINGER_MS))
     }
 
     @Test fun nothingDimsAtRestOrOnTheTrackpad() {

@@ -122,8 +122,9 @@ object TouchRules {
  * Key preview timing, as Gboard shows it (rec_typing, 30 fps): a 17 ms pop from 98% to full size;
  * after release the bubble stays fully opaque and full size for [LINGER_MS], then disappears in a
  * single frame. Bubbles linger independently, so fast typing shows two or three opaque bubbles at
- * once ("h", "e", "l" of "hello"), the newest on top; nothing ever fades translucent over the keys. A
- * key whose letter showed in a bubble is drawn normally again the moment it is let go ([pressAmount]).
+ * once ("h", "e", "l" of "hello"; r03 showed e, h, l and o together), the newest on top; nothing ever
+ * fades translucent over the keys. Every key is drawn normally again the moment it is let go
+ * ([pressAmount]).
  */
 object PreviewTiming {
     const val SHOW_MS = 17L
@@ -132,8 +133,12 @@ object PreviewTiming {
     /** Gboard removes a released bubble in one frame: no fade, no shrink. */
     const val DISMISS_MS = 0L
 
-    /** A key without a preview bubble fades its pressed colour back over this long after release. */
-    const val PRESS_FADE_MS = 75L
+    /**
+     * How long a key without a preview bubble fades its pressed colour back after release: none.
+     * Gboard shows the pressed fill only while the finger is down (r03: space pressed for the two
+     * frames it was touched, at rest in the next; a tapped Delete never tinted), so it goes in one frame.
+     */
+    const val PRESS_FADE_MS = 0L
 
     /** A key held under its preview bubble keeps 30% of its label contrast (Gboard). */
     const val PRESSED_LABEL_FADE = 0.7f
@@ -144,10 +149,11 @@ object PreviewTiming {
      * How pressed a key looks at [now]: 1 while [pressed], then for a key without a preview a fade
      * to 0 over [PRESS_FADE_MS] after [releasedAt]; -1 once idle. A key that showed a preview
      * ([previewed]) is idle the moment it is released: its face and label come back at full strength.
+     * With [PRESS_FADE_MS] 0 every key is idle the moment it is released.
      */
     fun pressAmount(pressed: Boolean, releasedAt: Long, now: Long, previewed: Boolean): Float {
         if (pressed) return 1f
-        if (releasedAt == 0L || previewed) return -1f
+        if (releasedAt == 0L || previewed || PRESS_FADE_MS <= 0L) return -1f
         val elapsed = now - releasedAt
         return if (elapsed in 0 until PRESS_FADE_MS) 1f - elapsed.toFloat() / PRESS_FADE_MS else -1f
     }
