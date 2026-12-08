@@ -605,6 +605,7 @@ class FrogKeyboardService :
         closePanel(animate = false)
         updateAutoShift()
         applySystemBarsAppearance()
+        offerSystemClip()
         refreshStripNow()
     }
 
@@ -1640,10 +1641,39 @@ class FrogKeyboardService :
         val text = copy.text
         val historyOn = toolbarPrefs.clipboardHistory
         if (!text.isNullOrBlank() && historyOn) localClips.record(text)
+        // The clipboard's stamp for this copy, so a field opening later knows it ([offerSystemClip]).
+        val stamp = runCatching { clipboardManager()?.primaryClipDescription?.timestamp }.getOrNull()
         // A Mac clip or the Undo chip keeps waiting in the bar, also with clipboard history off.
-        clipChip.onLocalCopy(text, historyOn, SystemClock.elapsedRealtime())
+        clipChip.onLocalCopy(text, historyOn, SystemClock.elapsedRealtime(), stamp ?: ClipChipState.ClipKey.UNKNOWN)
+        // A clip the app marked sensitive comes without its text: offered masked, as when a field opens.
+        if (text == null && !copy.image) offerSystemClip()
         refreshStrip()
         if (strip?.activePanel == Strip.ActivePanel.CLIPBOARD) refreshClipPanel()
+    }
+
+    private fun clipboardManager(): android.content.ClipboardManager? = getSystemService(android.content.ClipboardManager::class.java)
+
+    /**
+     * Offers the clip already on the system clipboard, as Gboard offers a copy made while another
+     * keyboard was in use ([ClipChipState.onSystemClip]): young enough, not offered before, masked when
+     * the app marked it sensitive. The keyboard in use may read the clipboard. Only the description is
+     * read for a clip Frog already knows or will not offer; the clip itself when it may be offered.
+     */
+    private fun offerSystemClip() {
+        if (!toolbarPrefs.clipboardHistory) return
+        val cm = clipboardManager() ?: return
+        val desc = runCatching { cm.primaryClipDescription }.getOrNull() ?: return
+        // Frog put a clip from the Mac there itself: it is offered as the Mac's.
+        val label = desc.label?.toString()
+        if (label == ClipSync.FROM_MAC_LABEL || label == ClipSync.FROM_MAC_IMAGE_LABEL || !desc.hasMimeType("text/*")) return
+        val stamp = desc.timestamp
+        val now = SystemClock.elapsedRealtime()
+        val age = ClipChipState.ageOf(stamp, System.currentTimeMillis(), now)
+        if (age == null || age >= ClipChipState.CHIP_MS || clipChip.knows(stamp)) return
+        val text = runCatching { cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString() }.getOrNull() ?: return
+        // As ClipSync: one-time codes stay readable, anything else marked sensitive is masked.
+        val sensitive = desc.extras?.getBoolean(ClipSync.EXTRA_IS_SENSITIVE, false) == true && !ClipRules.isOneTimeCode(text)
+        clipChip.onSystemClip(text, stamp, age, sensitive, historyOn = true, now = now)
     }
 
     private fun clipRetention() = ClipRetention(ClipRetention.GBOARD_MAX_AGE_MS, toolbarPrefs.clipsClearedAt)

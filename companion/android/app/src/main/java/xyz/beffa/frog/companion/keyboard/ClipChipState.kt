@@ -5,14 +5,42 @@ package xyz.beffa.frog.companion.keyboard
  * once: the offer outlives typing, glides, new fields and the clipboard panel (the strip hides it while
  * suggestions or a delete's Undo show and brings it back once the strip is idle), and ends only with a
  * paste through the chip, a delete's Undo used in its place, the clip's deletion, a newer copy, or after
- * [CHIP_MS]. A clip from the Mac is offered the same way. After a paste the chip turns into an Undo
- * chip for a few seconds; a bulk delete (held or swiped) offers Undo too ([deleteUndo]).
+ * [CHIP_MS]. A copy made while another keyboard was in use is offered when a field opens, from when it
+ * was copied ([onSystemClip]); a clip from the Mac is offered the same way. After a paste the chip turns
+ * into an Undo chip for a few seconds; a bulk delete (held or swiped) offers Undo too ([deleteUndo]).
  * Pure (the caller passes the clock, SystemClock.elapsedRealtime()), so the rules are tested on the JVM;
  * the service only maps the result onto the strip.
  */
 class ClipChipState {
-    /** What the chip offers. [at] is when it appeared, on the caller's clock. */
-    data class Recent(val text: String, val at: Long, val fromMac: Boolean = false, val undo: Boolean = false)
+    /**
+     * What the chip offers. [at] is when it was copied or arrived, on the caller's clock. [key] says which
+     * system clip a phone copy is (null when unknown); a [sensitive] clip is masked everywhere.
+     */
+    data class Recent(
+        val text: String,
+        val at: Long,
+        val fromMac: Boolean = false,
+        val undo: Boolean = false,
+        val key: ClipKey? = null,
+        val sensitive: Boolean = false,
+    )
+
+    /**
+     * One copy on the system clipboard: when it was copied (ClipDescription.getTimestamp, [UNKNOWN] when
+     * it could not be read) and a hash of its text, so the same copy read again is known, and a new copy
+     * of the same text is not.
+     */
+    data class ClipKey(val copiedAt: Long, val textHash: Int) {
+        /** The same copy: the same text, stamped the same unless a stamp is not known. */
+        fun sameCopy(other: ClipKey): Boolean =
+            textHash == other.textHash && (copiedAt == other.copiedAt || copiedAt == UNKNOWN || other.copiedAt == UNKNOWN)
+
+        companion object {
+            const val UNKNOWN = -1L
+
+            fun of(copiedAt: Long, text: String) = ClipKey(copiedAt, text.hashCode())
+        }
+    }
 
     /** What a tap on the chip has to do in the editor. */
     sealed interface Tap {
@@ -26,6 +54,16 @@ class ClipChipState {
 
     var recent: Recent? = null
         private set
+
+    /**
+     * The last system clip whose offer ended (pasted, expired, deleted, pushed out): it may still be on
+     * the clipboard, but a field opening later does not offer it again ([onSystemClip]).
+     */
+    var ended: ClipKey? = null
+        private set
+
+    /** The stamp of the last system clip [onSystemClip] looked at. */
+    private var seen = ClipKey.UNKNOWN
 
     /** Undo for the text a bulk delete removed; it hides the clip on offer while it shows. */
     val deleteUndo = DeleteUndo()
@@ -52,8 +90,9 @@ class ClipChipState {
 
     /**
      * The strip's chip at [now]. A delete's Undo takes the slot while it shows; the clip on offer waits
-     * behind it and comes back when the Undo goes unused. In password fields the clip is masked, one dot
-     * per character, so the strip never holds the secret (the Undo chip shows no text).
+     * behind it and comes back when the Undo goes unused. In password fields, and for a clip the app
+     * marked sensitive, the clip is masked, one dot per character, so the strip never holds the secret
+     * (the Undo chip shows no text).
      */
     fun chip(
         now: Long,
@@ -67,7 +106,7 @@ class ClipChipState {
             deleteUndo.end()
         }
         val r = current(now) ?: return null
-        return if (password && !r.undo) {
+        return if ((password || r.sensitive) && !r.undo) {
             Strip.Chip(MASK.repeat(r.text.length.coerceIn(1, MAX_MASK)), kindOf(r), masked = true)
         } else {
             Strip.Chip(r.text.take(PREVIEW_CHARS), kindOf(r))
@@ -75,14 +114,48 @@ class ClipChipState {
     }
 
     /**
-     * A copy made on the phone. Any copy replaces the older phone clip on offer; Mac clips and the
-     * Undo chip are not about the phone's clipboard and stay. The new copy is offered only when it
-     * has text and clipboard history is on.
+     * A copy made on the phone, stamped [copiedAt] by the clipboard ([ClipKey.UNKNOWN] when not known).
+     * Any copy replaces the older phone clip on offer; Mac clips and the Undo chip are not about the
+     * phone's clipboard and stay. The new copy is offered only when it has text and clipboard history is on.
      */
-    fun onLocalCopy(text: String?, historyOn: Boolean, now: Long) {
-        if (recent?.let { !it.fromMac && !it.undo } == true) recent = null
-        if (!text.isNullOrBlank() && historyOn) recent = Recent(text, now)
+    fun onLocalCopy(text: String?, historyOn: Boolean, now: Long, copiedAt: Long = ClipKey.UNKNOWN) {
+        if (recent?.let { !it.fromMac && !it.undo } == true) drop()
+        if (!text.isNullOrBlank() && historyOn) {
+            drop()
+            recent = Recent(text, now, key = ClipKey.of(copiedAt, text))
+        }
     }
+
+    /**
+     * The clip on the system clipboard when a field opens: [text], copied [age] ms ago ([ageOf]) and
+     * stamped [copiedAt] by the clipboard. Gboard offers a copy made while another keyboard was in use
+     * too. It is offered from when it was copied, as if seen live, unless it is too old, its offer
+     * already [ended], Frog already offers it or something newer, or clipboard history is off. A
+     * [sensitive] clip is offered masked. True when it is now on offer.
+     */
+    fun onSystemClip(text: String?, copiedAt: Long, age: Long?, sensitive: Boolean, historyOn: Boolean, now: Long): Boolean {
+        if (!historyOn) return false
+        // Read once: a copy passed over now (too old, or older than the offer) stays passed over.
+        seen = copiedAt
+        if (text.isNullOrBlank() || age == null || age < 0L || age >= CHIP_MS) return false
+        val key = ClipKey.of(copiedAt, text)
+        if (ended?.sameCopy(key) == true) return false
+        val at = now - age
+        current(now)?.let { r ->
+            // Never a second offer of the same copy, and never over a paste's Undo or a newer clip.
+            if (r.undo || r.key?.sameCopy(key) == true || r.at >= at) return false
+        }
+        drop()
+        recent = Recent(text, at, key = key, sensitive = sensitive)
+        return true
+    }
+
+    /**
+     * Whether the copy stamped [copiedAt] was already read, is on offer or its offer ended, so there is
+     * nothing to read for it.
+     */
+    fun knows(copiedAt: Long): Boolean =
+        copiedAt != ClipKey.UNKNOWN && (copiedAt == seen || recent?.key?.copiedAt == copiedAt || ended?.copiedAt == copiedAt)
 
     /** A clip that arrived from the Mac at [at] (may be in the past, for a clip that waited). */
     fun onMacClip(text: String, at: Long) {
@@ -148,8 +221,9 @@ class ClipChipState {
     /** Something other than a delete happened: a delete's Undo is no longer offered. */
     fun endDeleteRun() = deleteUndo.end()
 
-    /** The offer on the chip ends. */
+    /** The offer on the chip ends; a system clip's [ClipKey] is kept so it is not offered again ([ended]). */
     private fun drop() {
+        recent?.key?.let { ended = it }
         recent = null
     }
 
@@ -162,6 +236,10 @@ class ClipChipState {
         const val MASK = "•"
         /** A masked clip shows one dot per character (Gboard: 14 for "Call Anna back"), up to this many. */
         const val MAX_MASK = 24
+        /** 2000-01-01 in ms: a clip stamp below it is on the elapsedRealtime clock, not the wall clock. */
+        private const val WALL_CLOCK_FLOOR = 946_684_800_000L
+        /** A stamp this little ahead of the clock still means "just now" (the clocks are read apart). */
+        private const val CLOCK_SLACK_MS = 2_000L
         private val LINK = Regex("^\\s*(https?://|www\\.)", RegexOption.IGNORE_CASE)
 
         fun lifetime(r: Recent): Long = when {
@@ -175,6 +253,22 @@ class ClipChipState {
             r.fromMac -> Strip.ChipKind.MAC
             LINK.containsMatchIn(r.text.take(64)) -> Strip.ChipKind.LINK
             else -> Strip.ChipKind.CLIP
+        }
+
+        /**
+         * How long ago a clip stamped [stamp] (ClipDescription.getTimestamp) was copied. Android stamps
+         * clips with System.currentTimeMillis() ([wallNow]); a stamp too small for that clock is read on
+         * the elapsedRealtime one ([elapsedNow]). Null when there is no stamp or it lies ahead (the clock
+         * was changed since), so such a clip is not offered.
+         */
+        fun ageOf(stamp: Long, wallNow: Long, elapsedNow: Long): Long? {
+            if (stamp <= 0L) return null
+            val age = if (stamp >= WALL_CLOCK_FLOOR) wallNow - stamp else elapsedNow - stamp
+            return when {
+                age >= 0L -> age
+                age >= -CLOCK_SLACK_MS -> 0L
+                else -> null
+            }
         }
 
         /**

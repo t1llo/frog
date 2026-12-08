@@ -511,4 +511,134 @@ class ClipChipStateTest {
         // A deleted space is no word.
         assertTrue(!DeleteUndo.reachesWordStart("hi ", 1, atFieldStart = false))
     }
+
+    // A clip already on the clipboard when the keyboard opens ---------------------------------------------
+
+    /** The wall clock and the elapsed clock of a phone that booted an hour before [t0]. */
+    private val wallAtT0 = 1_765_000_000_000L
+    private fun wall(at: Long) = wallAtT0 + (at - t0)
+
+    /** A copy made at [copiedAt] (elapsed clock) while another keyboard was in use, read when a field opens at [now]. */
+    private fun ClipChipState.openFieldWith(
+        text: String,
+        copiedAt: Long,
+        now: Long,
+        sensitive: Boolean = false,
+        historyOn: Boolean = true,
+    ): Boolean {
+        val stamp = wall(copiedAt)
+        return onSystemClip(text, stamp, ClipChipState.ageOf(stamp, wall(now), now), sensitive, historyOn, now)
+    }
+
+    @Test fun aCopyMadeEightySecondsBeforeOpeningIsOffered() {
+        // Gboard's dark run: "Call Anna back" copied about 80 s before, under another keyboard.
+        val s = ClipChipState()
+        assertTrue(s.openFieldWith("Call Anna back", copiedAt = t0, now = t0 + 80_000))
+        assertEquals(Strip.Chip("Call Anna back", Strip.ChipKind.CLIP), s.chip(t0 + 80_000, password = false))
+        // Offered from when it was copied: it goes at five minutes after the copy, not after the opening.
+        assertEquals(5 * min - 80_000, s.msUntilExpiry(t0 + 80_000))
+        assertNull(s.chip(t0 + 5 * min, password = false))
+    }
+
+    @Test fun aCopyMadeSixMinutesBeforeIsNotOffered() {
+        val s = ClipChipState()
+        assertTrue(!s.openFieldWith("Call Anna back", copiedAt = t0, now = t0 + 6 * min))
+        assertNull(s.chip(t0 + 6 * min, password = false))
+        // The next field does not read that clip again.
+        assertTrue(s.knows(wall(t0)))
+        assertTrue(!s.knows(wall(t0 + 1)))
+        // Nor with clipboard history off, nor blank text.
+        assertTrue(!s.openFieldWith("x", copiedAt = t0, now = t0 + 1_000, historyOn = false))
+        assertTrue(!s.openFieldWith("  ", copiedAt = t0, now = t0 + 1_000))
+    }
+
+    @Test fun aPastedCopyIsNotOfferedAgain() {
+        val s = ClipChipState()
+        s.openFieldWith("Call Anna back", copiedAt = t0, now = t0 + 80_000)
+        assertEquals(ClipChipState.Tap.Paste("Call Anna back"), s.tap(t0 + 81_000))
+        s.onNewField()
+        // The next field reads the same clip from the clipboard: its offer is over.
+        assertTrue(s.knows(wall(t0)))
+        assertTrue(!s.openFieldWith("Call Anna back", copiedAt = t0, now = t0 + 90_000))
+        assertNull(s.chip(t0 + 90_000, password = false))
+        // A new copy of the same text is a new offer.
+        assertTrue(s.openFieldWith("Call Anna back", copiedAt = t0 + 100_000, now = t0 + 120_000))
+    }
+
+    @Test fun aCopySeenLiveAndPastedIsNotOfferedAgainEvenWithoutItsStamp() {
+        val s = ClipChipState()
+        s.onLocalCopy("Call Anna back", historyOn = true, now = t0)
+        s.tap(t0 + 1_000)
+        s.onNewField()
+        assertTrue(!s.openFieldWith("Call Anna back", copiedAt = t0, now = t0 + 30_000))
+        // With the stamp known, a later copy of the same text is still offered.
+        val t = ClipChipState()
+        t.onLocalCopy("Call Anna back", historyOn = true, now = t0, copiedAt = wall(t0))
+        t.tap(t0 + 1_000)
+        t.onNewField()
+        assertTrue(!t.openFieldWith("Call Anna back", copiedAt = t0, now = t0 + 30_000))
+        assertTrue(t.openFieldWith("Call Anna back", copiedAt = t0 + 40_000, now = t0 + 50_000))
+    }
+
+    @Test fun aSystemClipIsMaskedInAPasswordFieldAndWhenSensitive() {
+        val s = ClipChipState()
+        s.openFieldWith("Call Anna back", copiedAt = t0, now = t0 + 80_000)
+        // Gboard's rest_password: one dot per character.
+        assertEquals(Strip.Chip("•".repeat(14), Strip.ChipKind.CLIP, masked = true), s.chip(t0 + 80_000, password = true))
+        val p = ClipChipState()
+        p.openFieldWith("hunter22", copiedAt = t0, now = t0 + 5_000, sensitive = true)
+        assertEquals(true, p.chip(t0 + 5_000, password = false)?.masked)
+        assertEquals("•".repeat(8), p.chip(t0 + 5_000, password = false)?.text)
+        // Pasted, the text goes in; the Undo chip shows no text either way.
+        assertEquals(ClipChipState.Tap.Paste("hunter22"), p.tap(t0 + 6_000))
+    }
+
+    @Test fun aSystemClipNeverDuplicatesAnOfferFrogHolds() {
+        val s = ClipChipState()
+        s.onLocalCopy("Call Anna back", historyOn = true, now = t0 + 10, copiedAt = wall(t0))
+        assertTrue(s.knows(wall(t0)))
+        assertTrue(!s.openFieldWith("Call Anna back", copiedAt = t0, now = t0 + 60_000))
+        // Kept as it was, from when Frog saw it.
+        assertEquals(t0 + 10, s.recent?.at)
+        // A live copy whose stamp could not be read is still the same copy.
+        val t = ClipChipState()
+        t.onLocalCopy("Call Anna back", historyOn = true, now = t0 + 10)
+        assertTrue(!t.openFieldWith("Call Anna back", copiedAt = t0, now = t0 + 60_000))
+        assertEquals(t0 + 10, t.recent?.at)
+    }
+
+    @Test fun aNewerOfferStaysOverAnOlderSystemClip() {
+        val s = ClipChipState()
+        s.onMacClip("from mac", at = t0 + 30_000)
+        assertTrue(!s.openFieldWith("Call Anna back", copiedAt = t0, now = t0 + 60_000))
+        assertEquals(Strip.ChipKind.MAC, s.chip(t0 + 60_000, password = false)?.kind)
+        // A copy made after the Mac clip arrived wins, as the newest clip from either side does.
+        assertTrue(s.openFieldWith("later", copiedAt = t0 + 40_000, now = t0 + 60_000))
+        assertEquals("later", s.chip(t0 + 60_000, password = false)?.text)
+        // And a paste's Undo is never replaced.
+        s.tap(t0 + 61_000)
+        assertTrue(!s.openFieldWith("newest", copiedAt = t0 + 61_500, now = t0 + 62_000))
+        assertEquals(Strip.ChipKind.UNDO, s.chip(t0 + 62_000, password = false)?.kind)
+    }
+
+    @Test fun anOfferPushedOutByAMacClipIsNotOfferedAgain() {
+        val s = ClipChipState()
+        s.openFieldWith("Call Anna back", copiedAt = t0, now = t0 + 10_000)
+        s.onMacClip("from mac", at = t0 + 20_000)
+        s.tap(t0 + 21_000)
+        s.onNewField()
+        assertTrue(!s.openFieldWith("Call Anna back", copiedAt = t0, now = t0 + 30_000))
+    }
+
+    @Test fun clipAges() {
+        val wallNow = 1_765_000_000_000L
+        // Android's stamp is the wall clock.
+        assertEquals(80_000L, ClipChipState.ageOf(wallNow - 80_000, wallNow, elapsedNow = 3_600_000))
+        // A stamp on the elapsed clock (an hour after boot) is read on that clock.
+        assertEquals(80_000L, ClipChipState.ageOf(3_520_000, wallNow, elapsedNow = 3_600_000))
+        // A few ms ahead (clocks read apart) is "just now"; far ahead, or no stamp, is unknown.
+        assertEquals(0L, ClipChipState.ageOf(wallNow + 5, wallNow, elapsedNow = 3_600_000))
+        assertNull(ClipChipState.ageOf(wallNow + 60_000, wallNow, elapsedNow = 3_600_000))
+        assertNull(ClipChipState.ageOf(0L, wallNow, elapsedNow = 3_600_000))
+    }
 }
