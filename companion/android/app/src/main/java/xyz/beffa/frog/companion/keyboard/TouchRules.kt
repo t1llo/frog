@@ -5,7 +5,7 @@ import kotlin.math.min
 
 /**
  * Timings and distances of touch typing, matched to Gboard (and AOSP LatinIME's config values where
- * Gboard behaves the same). Distances are pixels, built from dp by [forDensity]. [longPressMs] is a
+ * Gboard behaves the same). Distances are pixels, built from dp by the density. [longPressMs] is a
  * plain var so a future "Key long press delay" setting can change it without touching the machine.
  */
 class TouchConfig(
@@ -19,6 +19,16 @@ class TouchConfig(
     /** Space, Enter, emoji and globe count as "slid off" (no action on release) this far outside their face. */
     val actionSlideOff = 18f * density
     val spaceSlideOff = 20f * density
+
+    /**
+     * Space opens the language card on a long-press only while 2+ languages are enabled, as on Gboard
+     * (with one language a held space does nothing until it is lifted or dragged). The service sets it.
+     */
+    var spaceLongPressEnabled = false
+    /** Space's long-press waits longer than a letter's, so resting on space before a cursor drag never opens it. */
+    var spaceLongPressMs = SPACE_LONG_PRESS_MS
+    /** Moving this far (Android's touch slop) before space's long-press fires cancels it. */
+    val touchSlop = 8f * density
 
     /** A horizontal drag this long on the space bar turns it into a cursor trackpad (about a third of a key). */
     val trackpadStart = 12f * density
@@ -38,6 +48,8 @@ class TouchConfig(
     companion object {
         /** Gboard's default "Key long press delay" (LatinIME config_default_longpress_key_timeout). */
         const val LONG_PRESS_MS = 300L
+        /** Space's long-press (language card, 2+ languages only); the globe keeps [LONG_PRESS_MS]. */
+        const val SPACE_LONG_PRESS_MS = 500L
         /** A second Shift press this soon after the first tap's release locks caps (ViewConfiguration double-tap timeout). */
         const val DOUBLE_TAP_SHIFT_MS = 300L
         /** Delete starts repeating after this hold, then repeats every [REPEAT_INTERVAL_MS] (LatinIME 400/50). */

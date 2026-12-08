@@ -50,6 +50,8 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         fun onSymbolChordEnd()
         fun onCursor(delta: Int)
         fun onSpaceLongPress()
+        /** The space long-press turned into a cursor drag: close what [onSpaceLongPress] opened. */
+        fun onSpaceLongPressCancelled() {}
         fun onDeleteRelease()
         /** Whether a held Delete still has something to remove (no repeat buzz at the start of the field). */
         fun canDeleteBeforeCursor(): Boolean = true
@@ -483,11 +485,18 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
 
     // region touch
 
-    /** Long-press delay for accents, space and globe; Gboard's default is 300 ms (a future setting). */
+    /** Long-press delay for accents and the globe; Gboard's default is 300 ms (a future setting). */
     var longPressDelayMs: Long
         get() = touchConfig.longPressMs
         set(value) {
             touchConfig.longPressMs = value.coerceIn(100L, 1_000L)
+        }
+
+    /** Whether holding space opens the language card; the service turns it on with 2+ languages, as Gboard does. */
+    var spaceLongPressEnabled: Boolean
+        get() = touchConfig.spaceLongPressEnabled
+        set(value) {
+            touchConfig.spaceLongPressEnabled = value
         }
 
     private val touchConfig = TouchConfig(theme.density)
@@ -543,6 +552,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         override fun switchKey(type: KeyType) = listener.onSwitch(type)
         override fun symbolChordEnd() = listener.onSymbolChordEnd()
         override fun spaceLongPress() = listener.onSpaceLongPress()
+        override fun spaceLongPressCancelled() = listener.onSpaceLongPressCancelled()
         override fun trackpad(active: Boolean) {
             if (active) {
                 listener.onCursorDragStart()

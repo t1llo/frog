@@ -501,6 +501,7 @@ class FrogKeyboardService :
             }
             this.enterLook = enterLook
             spaceLabel = SuggestionLanguage.spaceLabel(suggestionLanguages)
+            spaceLongPressEnabled = suggestionLanguages.size > 1
             this.shift = shift
         }
         updatePadStrip()
@@ -957,6 +958,8 @@ class FrogKeyboardService :
         keys?.apply {
             locale = primaryLanguage.locale
             spaceLabel = SuggestionLanguage.spaceLabel(suggestionLanguages)
+            // Gboard's space long-press switches language only when there is more than one.
+            spaceLongPressEnabled = suggestionLanguages.size > 1
             if (layout.name == "letters") {
                 layout = Layouts.letters(field, prefs.numberRow, keyLayout, suggestionLanguages, showLanguageKey)
             }
@@ -1010,11 +1013,19 @@ class FrogKeyboardService :
         repeat(kotlin.math.abs(delta)) { sendDownUpKeyEvents(code) }
     }
 
-    /** Long-press on space or the globe: Gboard's language switcher card. */
+    /**
+     * Long-press on space or the globe: Gboard's language switcher card, only with 2+ languages (with
+     * one, Gboard's held space does nothing).
+     */
     override fun onSpaceLongPress() {
-        if (emojiSearchActive) return
+        if (emojiSearchActive || suggestionLanguages.size < 2) return
         if (prefs.vibrate) keys?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         languagePopup?.show(suggestionLanguages, primaryLanguage)
+    }
+
+    /** The held space was dragged sideways after its long-press: the cursor drag wins, the card closes. */
+    override fun onSpaceLongPressCancelled() {
+        languagePopup?.dismiss()
     }
 
     /**

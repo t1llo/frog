@@ -46,7 +46,10 @@ interface TouchOutput<S : Any> {
     fun switchKey(type: KeyType)
     /** ?123 was held while typing, or slid onto a symbol: go back to letters. */
     fun symbolChordEnd()
+    /** Space (2+ languages only) or the globe was long-pressed: show the language card. */
     fun spaceLongPress()
+    /** The finger that long-pressed space dragged sideways after all: close the card, a cursor drag follows. */
+    fun spaceLongPressCancelled()
     fun trackpad(active: Boolean)
     fun cursor(steps: Int)
     fun showMoreKeys(pointer: Int, slot: S, items: List<String>, panel: MoreKeysPanel)
@@ -72,7 +75,10 @@ interface TouchOutput<S : Any> {
  *   the key picks from the bottom row); lifting types the selection.
  * - Delete fires on touch-down, repeats after 400 ms every 50 ms, then whole words; a swipe left
  *   selects words to delete.
- * - Space types on release; a horizontal drag turns it into a cursor trackpad.
+ * - Space types on release; a horizontal drag turns it into a cursor trackpad. Its long-press (the
+ *   language card) is armed only with 2+ languages, after 500 ms, and never steals a drag: moving
+ *   past touch slop first cancels it, and a sideways drag after it fired closes the card and moves
+ *   the cursor anyway.
  *
  * Time is passed in by the caller (event time), and timers are deadlines the caller schedules via
  * [nextDeadline] / [onTimer], so tests run without a looper. Pointers are pooled: steady-state touch
@@ -201,7 +207,8 @@ class KeyTouchMachine<S : Any>(
                 p.released = true
                 out.switchKey(type)
             }
-            KeyType.SPACE, KeyType.LANGUAGE -> p.longPressAt = time + config.longPressMs
+            KeyType.SPACE -> if (config.spaceLongPressEnabled) p.longPressAt = time + config.spaceLongPressMs
+            KeyType.LANGUAGE -> p.longPressAt = time + config.longPressMs
             KeyType.EMOJI, KeyType.ENTER -> Unit
         }
     }
@@ -389,10 +396,18 @@ class KeyTouchMachine<S : Any>(
     }
 
     private fun moveSpace(p: Pointer<S>, x: Float, y: Float) {
-        if (p.longPressed) return
         if (!p.dragging) {
             val dx = x - p.downX
-            if (abs(dx) > config.trackpadStart && abs(dx) > abs(y - p.downY)) {
+            val dy = y - p.downY
+            // A finger that moves before the long-press fires is dragging, not holding.
+            val slop = config.touchSlop
+            if (p.longPressAt != NO_DEADLINE && dx * dx + dy * dy > slop * slop) p.longPressAt = NO_DEADLINE
+            if (abs(dx) > config.trackpadStart && abs(dx) > abs(dy)) {
+                if (p.longPressed) {
+                    // The long-press fired, but a sideways drag still wins: close the card, move the cursor.
+                    p.longPressed = false
+                    out.spaceLongPressCancelled()
+                }
                 p.dragging = true
                 p.longPressAt = NO_DEADLINE
                 if (p.slidOff) {
@@ -404,7 +419,7 @@ class KeyTouchMachine<S : Any>(
                     out.trackpad(true)
                 }
             } else {
-                slideOff(p, x, y, config.spaceSlideOff)
+                if (!p.longPressed) slideOff(p, x, y, config.spaceSlideOff)
                 return
             }
         }
