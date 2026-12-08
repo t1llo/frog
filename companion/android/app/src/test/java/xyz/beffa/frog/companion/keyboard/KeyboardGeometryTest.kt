@@ -57,6 +57,54 @@ class KeyboardGeometryTest {
         assertEquals(1515f, 2412f - 144f - grid.height - ref.stripHeight, 1f)
     }
 
+    private fun assertColumns(expected: List<Pair<Int, Int>>, row: List<KeyBox>, what: String) {
+        assertEquals("$what key count", expected.size, row.size)
+        assertEquals(what, expected, row.map { it.face.left.toInt() to it.face.right.toInt() })
+        row.forEach { assertTrue(what, it.face.left % 1f == 0f && it.face.right % 1f == 0f) }
+    }
+
+    /**
+     * Every docked key face lands on Gboard's own pixel columns (r04 captures, 1080 px, dark theme,
+     * right edges exclusive), on every page and field: cells are whole pixels shared out
+     * LinearLayout-style, so row 1 is 106, 106, then 107 px cells, not floor(13 + 106.8 i).
+     */
+    @Test
+    fun dockedFacesFallOnGboardsPixelColumnsExactly() {
+        val passwordBottom = listOf(13 to 159, 173 to 265, 279 to 799, 813 to 906, 920 to 1067)
+        val pad = listOf(13 to 266, 280 to 533, 547 to 800, 814 to 1067)
+        for (field in listOf(FieldKind.TEXT, FieldKind.EMAIL, FieldKind.URL)) {
+            val rows = KeyboardGeometry.layout(Layouts.letters(field, numberRow = false), 1080, ref).rows
+            assertColumns(gboardRow1, rows[0], "$field row1")
+            assertColumns(gboardRow2, rows[1], "$field row2")
+            assertColumns(gboardRow3, rows[2], "$field row3")
+            assertColumns(gboardRow4, rows[3], "$field bottom")
+        }
+        val password = KeyboardGeometry.layout(Layouts.letters(FieldKind.PASSWORD, numberRow = false), 1080, ref).rows
+        assertColumns(passwordBottom, password[3], "password bottom")
+        for (page in listOf(Layouts.symbols(FieldKind.TEXT), Layouts.moreSymbols(FieldKind.TEXT))) {
+            val rows = KeyboardGeometry.layout(page, 1080, ref).rows
+            assertColumns(gboardRow1, rows[0], "${page.name} row1")
+            assertColumns(gboardRow1, rows[1], "${page.name} row2")
+            assertColumns(gboardRow3, rows[2], "${page.name} row3")
+            assertColumns(gboardRow4, rows[3], "${page.name} bottom")
+        }
+        for (phone in listOf(false, true)) {
+            KeyboardGeometry.layout(Layouts.numbers(phone), 1080, ref).rows.forEach { assertColumns(pad, it, "pad phone=$phone") }
+        }
+    }
+
+    @Test
+    fun cellsShareLeftoverPixelsToTheRight() {
+        val edges = KeyboardGeometry.cellEdges(List(10) { Key.char("a") }, 6f, 1074f)
+        assertEquals(listOf(6, 112, 218, 325, 432, 539, 646, 753, 860, 967, 1074), edges.map { it.toInt() })
+        // An indented row's span rounds inwards to whole pixels: 59.4..1020.6 becomes 60..1020.
+        val nine = KeyboardGeometry.cellEdges(List(9) { Key.char("a") }, 59.4f, 1020.6f)
+        assertEquals(listOf(60, 166, 272, 378, 485, 592, 699, 806, 913, 1020), nine.map { it.toInt() })
+        // Unequal widths: the space bar's 4 units take their share of what is left (427.2 -> 428 px).
+        val bottom = Layouts.letters(FieldKind.TEXT, numberRow = false).rows[3]
+        assertEquals(listOf(6, 166, 272, 378, 806, 913, 1074), KeyboardGeometry.cellEdges(bottom, 6f, 1074f).map { it.toInt() })
+    }
+
     @Test
     fun sameKeyboardPixelsOnA411dpPixel() {
         val pixel = KeyboardMetrics(density = 2.625f, widthDp = 411f, heightDp = 914f)

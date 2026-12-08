@@ -129,26 +129,55 @@ object KeyboardGeometry {
             val (faceTop, faceBottom) = bands[r]
             val hitTop = if (r == 0) 0f else (bands[r - 1].second + faceTop) / 2f
             val hitBottom = if (r == layout.rows.lastIndex) height.toFloat() else (faceBottom + bands[r + 1].first) / 2f
-            var x = sidePad + layout.indent[r] * unit
+            val inset = sidePad + layout.indent[r] * unit
+            // Docked, every key's cell is a whole number of pixels (cellEdges); one-handed, cells fall where they fall.
+            val edges = if (oneHanded) null else cellEdges(row, inset, widthPx - inset)
+            var x = inset
             row.mapIndexed { i, key ->
-                val w = key.width * unit
+                val left = edges?.get(i) ?: x
+                val right = edges?.get(i + 1) ?: (x + key.width * unit)
                 val face = if (oneHanded) {
-                    PxRect(round(x + halfGap), round(faceTop), round(x + w - halfGap), round(faceBottom))
+                    PxRect(round(left + halfGap), round(faceTop), round(right - halfGap), round(faceBottom))
                 } else {
-                    PxRect(snap(x + halfGap), snap(faceTop), snap(x + w - halfGap), snap(faceBottom))
+                    PxRect(snap(left + halfGap), snap(faceTop), snap(right - halfGap), snap(faceBottom))
                 }
                 // Hit areas reach the screen edges and cover indents, so a touch never falls between keys.
                 val hit = PxRect(
-                    if (i == 0) 0f else x,
+                    if (i == 0) 0f else left,
                     hitTop,
-                    if (i == row.lastIndex) widthPx.toFloat() else x + w,
+                    if (i == row.lastIndex) widthPx.toFloat() else right,
                     hitBottom,
                 )
-                x += w
+                x = right
                 KeyBox(face, hit)
             }
         }
         return KeyGrid(rows, height)
+    }
+
+    /**
+     * Whole-pixel cell edges (size + 1) for [row] between [from] and [to] (px): the span is shrunk
+     * to whole pixels (an indented row's spacers round up), then shared out by key width the way
+     * Android's LinearLayout shares weights: each cell takes the floor of its share of what is left,
+     * so the leftover pixels go to the cells on the right. Gboard's faces fall exactly on these at
+     * 1080 px (r04): row 1 is 106, 106, then eight 107 px cells; the indented second row spans 60-1020
+     * with three 106 px cells before six 107s; the bottom row's space bar takes 428 px.
+     */
+    fun cellEdges(row: List<Key>, from: Float, to: Float): FloatArray {
+        val left = kotlin.math.ceil(from - 1e-3f)
+        val span = (floor(to + 1e-3f) - left).coerceAtLeast(0f).toInt()
+        val edges = FloatArray(row.size + 1)
+        edges[0] = left
+        var remaining = span
+        var weights = row.sumOf { it.width.toDouble() }
+        for (i in row.indices) {
+            val w = row[i].width.toDouble()
+            val share = if (i == row.lastIndex || weights <= 0.0) remaining else floor(remaining * w / weights + 1e-6).toInt()
+            remaining -= share
+            weights -= w
+            edges[i + 1] = edges[i] + share
+        }
+        return edges
     }
 
     /** Gboard snaps key edges down to whole pixels (measured: never rounds up). */

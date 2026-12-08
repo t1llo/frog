@@ -113,9 +113,9 @@ class OneHandedTest {
         val keysTop = 2268 - grid.height
         assertEquals(1882 to 1986, keysTop + grid.rows[1][0].face.top.toInt() to keysTop + grid.rows[1][0].face.bottom.toInt() - 1)
         near(2144f, keysTop + grid.rows[3][0].face.top, "bottom row top", 0f)
-        // Laid out as a full-width keyboard the same metrics floor their edges, a pixel short of Gboard's.
+        // Laid out as a full-width keyboard the same metrics snap to whole-pixel cells, short of Gboard's.
         val floored = KeyboardGeometry.layout(letters, right.keysWidth, m)
-        assertEquals(278 to 358, cols(floored.rows[2][1]))
+        assertEquals(278 to 357, cols(floored.rows[2][1]))
     }
 
     /** The side margin is the full keyboard's on any width, including where the 320-440 dp clamp bites one width only. */
