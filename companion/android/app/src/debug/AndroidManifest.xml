@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Debug builds only: a plain text field for side-by-side keyboard captures (Frog Keyboard vs. other keyboards). -->
+<!-- Debug builds only: a plain text field for side-by-side keyboard captures (Frog Keyboard vs. other keyboards),
+     and a pretend password manager for captures of the keyboard's autofill chips. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
         <activity
@@ -8,5 +9,17 @@
             android:label="Keyboard playground"
             android:theme="@android:style/Theme.DeviceDefault.DayNight"
             android:windowSoftInputMode="stateAlwaysVisible|adjustResize" />
+        <service
+            android:name=".debug.DemoAutofillService"
+            android:exported="true"
+            android:label="Frog demo logins"
+            android:permission="android.permission.BIND_AUTOFILL_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.autofill.AutofillService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.autofill"
+                android:resource="@xml/demo_autofill_service" />
+        </service>
     </application>
 </manifest>

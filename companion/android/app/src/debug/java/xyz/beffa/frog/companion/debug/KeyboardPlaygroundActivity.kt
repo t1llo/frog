@@ -25,6 +25,11 @@ import xyz.beffa.frog.companion.keyboard.KeyboardDemo
  *
  *     adb shell am start -n com.tillo.frogcompanion/xyz.beffa.frog.companion.debug.KeyboardPlaygroundActivity \
  *         --es field text --es mac_demo connected --es mac_clip 'Dinner at 8?'
+ *
+ * Password-manager chips without a password manager ([DemoAutofillService]):
+ *
+ *     adb shell settings put secure autofill_service com.tillo.frogcompanion/xyz.beffa.frog.companion.debug.DemoAutofillService
+ *     adb shell am start -n com.tillo.frogcompanion/xyz.beffa.frog.companion.debug.KeyboardPlaygroundActivity --es field password
  */
 class KeyboardPlaygroundActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
