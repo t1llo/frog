@@ -2,5 +2,5 @@
 <resources>
     <color name="window_background">#FF0F1011</color>
     <!-- Frog Keyboard: password-manager suggestion chips. -->
-    <color name="keyboard_chip">#FF2B2D31</color>
+    <color name="keyboard_chip">#FF33343A</color>
 </resources>

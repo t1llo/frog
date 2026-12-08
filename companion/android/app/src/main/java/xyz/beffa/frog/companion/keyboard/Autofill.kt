@@ -32,7 +32,8 @@ import xyz.beffa.frog.companion.R
 class AutofillRow(context: Context, private val theme: KeyboardTheme) : HorizontalScrollView(context) {
     private val row = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
+        // Gboard centres the logins on the strip's row.
+        gravity = Gravity.CENTER
     }
 
     init {
@@ -52,7 +53,8 @@ class AutofillRow(context: Context, private val theme: KeyboardTheme) : Horizont
             row.addView(
                 v,
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    marginEnd = theme.dp(6f).toInt()
+                    marginStart = theme.dp(CHIP_GAP_DP / 2f).toInt()
+                    marginEnd = theme.dp(CHIP_GAP_DP / 2f).toInt()
                 },
             )
         }
@@ -63,7 +65,10 @@ class AutofillRow(context: Context, private val theme: KeyboardTheme) : Horizont
     fun clear() = show(emptyList())
 
     companion object {
-        /** What we ask autofill services for: up to six chips the strip's height, in Frog's style. */
+        /**
+         * What we ask autofill services for: up to six chips in Frog's style, as tall as the clip chip
+         * (32 dp, 8 dp corners, key fill) and at most as wide as the row between the side buttons.
+         */
         @RequiresApi(Build.VERSION_CODES.R)
         fun request(context: Context, theme: KeyboardTheme): InlineSuggestionsRequest {
             val pad = theme.dp(12f).toInt()
@@ -87,8 +92,10 @@ class AutofillRow(context: Context, private val theme: KeyboardTheme) : Horizont
                 )
                 .build()
             val styles = UiVersions.newStylesBuilder().addStyle(style).build()
-            val height = (theme.stripRowCenter * 2f - theme.dp(12f)).toInt()
-            val spec = InlinePresentationSpec.Builder(Size(theme.dp(48f).toInt(), height), Size(theme.dp(320f).toInt(), height))
+            val height = theme.dp(StripGeometry.CHIP_HEIGHT_DP).toInt()
+            val rowWidth = context.resources.displayMetrics.widthPixels - 2 * theme.dp(46f).toInt()
+            val maxWidth = rowWidth.coerceIn(theme.dp(48f).toInt(), theme.dp(320f).toInt())
+            val spec = InlinePresentationSpec.Builder(Size(theme.dp(48f).toInt(), height), Size(maxWidth, height))
                 .setStyle(styles)
                 .build()
             return InlineSuggestionsRequest.Builder(listOf(spec)).setMaxSuggestionCount(MAX).build()
@@ -118,5 +125,7 @@ class AutofillRow(context: Context, private val theme: KeyboardTheme) : Horizont
         }
 
         private const val MAX = 6
+        /** Space between two chips. */
+        private const val CHIP_GAP_DP = 8f
     }
 }
