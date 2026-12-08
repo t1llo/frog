@@ -80,14 +80,39 @@ class ClipChipStateTest {
     }
 
     @Test fun aPasteAfterAGlidedWordKeepsItsUndo() {
-        // onChip: the tap, the glided word before it finished (a word committed), the paste, its Undo.
+        // onChip: the tap, the glided word before it finished without a separator (not a word
+        // committed, so nothing ends), the paste, its Undo.
         val s = ClipChipState()
         s.onLocalCopy("Call Anna", historyOn = true, now = t0)
-        val tap = s.tap(t0 + 1_000) as ClipChipState.Tap.Paste
-        s.onWordCommitted()
-        s.onPasted(tap.text, t0 + 1_000)
+        assertTrue(s.tap(t0 + 1_000) is ClipChipState.Tap.Paste)
         assertEquals(Strip.Chip("Call Anna", Strip.ChipKind.UNDO), s.chip(t0 + 1_001, password = false))
         assertEquals(ClipChipState.Tap.Undo("Call Anna"), s.tap(t0 + 2_000))
+    }
+
+    @Test fun aSeparatorCommitsAWordOnlyRightAfterOne() {
+        assertTrue(ClipChipState.separatorCommitsWord("abc"))
+        assertTrue(ClipChipState.separatorCommitsWord("I think it's fine"))
+        assertTrue(ClipChipState.separatorCommitsWord("é"))
+        assertTrue(ClipChipState.separatorCommitsWord("it'"))
+        assertTrue(!ClipChipState.separatorCommitsWord("abc "))
+        assertTrue(!ClipChipState.separatorCommitsWord("fine."))
+        assertTrue(!ClipChipState.separatorCommitsWord(""))
+        assertTrue(!ClipChipState.separatorCommitsWord(null))
+    }
+
+    @Test fun aWordTypedInAFieldThatDoesNotComposeEndsTheOfferAtItsSeparator() {
+        // A password field: "abc" goes in key by key (input), the Space after it commits the word.
+        val s = ClipChipState()
+        assertTrue(s.openFieldWith("Call Anna back", copiedAt = t0, now = t0 + 10_000))
+        val before = "abc"
+        repeat(before.length) { s.onInput() }
+        assertEquals(true, s.chip(t0 + 11_000, password = true)?.masked)
+        if (ClipChipState.separatorCommitsWord(before)) s.onWordCommitted()
+        assertNull(s.chip(t0 + 11_001, password = true))
+        // A second Space (after a space) has no word to commit; the offer stays over in a new field.
+        assertTrue(!ClipChipState.separatorCommitsWord("$before "))
+        s.onNewField()
+        assertTrue(!s.openFieldWith("Call Anna back", copiedAt = t0, now = t0 + 12_000))
     }
 
     @Test fun aPasteEndsTheOfferAfterItsUndo() {

@@ -195,11 +195,7 @@ class ClipChipState {
         }
     }
 
-    /**
-     * [text] went in through the chip at [now]: the chip is its Undo. [tap] already makes it so; the
-     * service says it again once the paste is in, as finishing a glided word before the paste is a word
-     * committed ([onWordCommitted]) and ends the Undo with the offer.
-     */
+    /** [text] went in through the chip at [now]: the chip is its Undo ([tap] makes it so). */
     fun onPasted(text: String, now: Long) {
         recent = Recent(text, now, undo = true)
     }
@@ -305,6 +301,15 @@ class ClipChipState {
          */
         fun undoLength(pasted: String, before: CharSequence?): Int =
             if (before != null && before.toString() == pasted) pasted.length else 0
+
+        /**
+         * Whether a separator typed after [before] (the text before the cursor; only its last character
+         * counts) commits a word and so ends the offer ([onWordCommitted]). The service asks this in fields
+         * that do not compose words (a password field, a field without suggestions), where no composed
+         * word is ever finished.
+         */
+        fun separatorCommitsWord(before: CharSequence?): Boolean =
+            !before.isNullOrEmpty() && TextRules.isWordChar(before[before.length - 1])
     }
 }
 
