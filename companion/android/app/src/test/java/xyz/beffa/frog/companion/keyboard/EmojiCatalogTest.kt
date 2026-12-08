@@ -64,6 +64,40 @@ class EmojiCatalogTest {
         assertFalse(catalog.cellOf("😀")!!.hasVariants)
     }
 
+    @Test fun skinTonesAreOnlyEverLongPressVariants() {
+        for (cat in catalog.categories) for (cell in cat.cells) {
+            assertTrue("toned grid cell ${cell.emoji}", SkinTone.tonesOf(cell.emoji).isEmpty())
+        }
+    }
+
+    @Test fun newTwoPersonEmojiKeepTheirMixedToneGrid() {
+        // emoji2 lists the Emoji 17 wrestlers and bunny ears without tones; each still gets the plain
+        // emoji over a 5 x 5 grid (row = first person's tone, column = second), and its own cell per gender.
+        for ((cell, mixed) in listOf(
+            "🤼" to "🧑🏻‍🫯‍🧑🏼", "🤼‍♂️" to "👨🏻‍🫯‍👨🏼", "🤼‍♀️" to "👩🏻‍🫯‍👩🏼",
+            "👯" to "🧑🏻‍🐰‍🧑🏼", "👯‍♂️" to "👨🏻‍🐰‍👨🏼", "👯‍♀️" to "👩🏻‍🐰‍👩🏼",
+        )) {
+            val c = catalog.cellOf(cell)!!
+            assertEquals(cell, c.emoji)
+            assertEquals(cell, 26, c.variants.size)
+            assertEquals(cell, mixed, c.variants[2])
+            assertEquals(listOf(1, 5, 5, 5, 5, 5), VariantLayout.rows(c.variants).map { it.size })
+            assertEquals(c, catalog.cellOf(mixed))
+        }
+        val wrestling = catalog.cellOf("🤼")!!.variants
+        assertEquals("🤼🏻", wrestling[1])
+        assertEquals("🤼🏿", wrestling[25])
+        assertEquals("🧑🏿‍🫯‍🧑🏾", wrestling[24])
+        // A tone pick in the grid's default tone gives both people that tone.
+        assertEquals("🤼🏽", SkinTone.variantFor(catalog.cellOf("🤼")!!, 3))
+    }
+
+    @Test fun keycapNumberSignIsNotMistakenForAComment() {
+        assertEquals("#️⃣", catalog.cellOf("#️⃣")?.emoji)
+        val parsed = EmojiCatalog.parse("# header\n@symbols\n#️⃣\n*️⃣\n")
+        assertEquals(listOf("#️⃣", "*️⃣"), parsed.categories.single().cells.map { it.emoji })
+    }
+
     @Test fun skinToneLookup() {
         val thumbs = catalog.cellOf("👍")!!
         assertEquals("👍🏽", SkinTone.variantFor(thumbs, 3))
