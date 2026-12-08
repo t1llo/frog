@@ -70,4 +70,49 @@ class GlideIndexTest {
         }
         assertEquals(listOf("frog", "beffa"), seen)
     }
+
+    @Test fun caseVariantsMergeAndShowTheCommonerSpelling() {
+        val lexicon = GlideLexicon { action ->
+            action("monday", 150)
+            action("Monday", 200)
+            action("apple", 220)
+            action("Apple", 200)
+            action("US", 230)
+            action("us", 240)
+        }
+        val index = GlideIndex.build(qwerty, listOf(lexicon))
+        assertEquals(3, index.wordCount)
+        assertEquals("Monday", index.word(index.idOf("monday")))
+        assertEquals("apple", index.word(index.idOf("Apple")))
+        assertEquals("us", index.word(index.idOf("US")))
+        // Both spellings' probability counts: the merged word is likelier than either alone.
+        val apple = index.prior[index.idOf("apple")]
+        val lower = (220 - 255) / GlideLexicon.FREQ_PER_NAT
+        val upper = (200 - 255) / GlideLexicon.FREQ_PER_NAT
+        assertEquals(GlideIndex.logAddExp(lower, upper), apple, 1e-4f)
+        assertTrue(apple > lower)
+    }
+
+    @Test fun theShippedDictionaryGlidesProperNounsInTheirUsualSpelling() {
+        val index = GlideIndex.build(qwerty, listOf(GlideTestKit.shippedEnglish()))
+        // en.dict has "android" less often than "Android"; the brand list makes sure of it either way.
+        assertEquals("Android", index.word(index.idOf("android")))
+        assertEquals("iPhone", index.word(index.idOf("iphone")))
+        // Brands the dictionary only has with a capital inside still glide.
+        assertEquals("iPad", index.word(index.idOf("ipad")))
+        assertEquals("LinkedIn", index.word(index.idOf("linkedin")))
+        // "I" alone is one key, never glided; its contractions are, capitalised.
+        assertEquals(-1, index.idOf("i"))
+        assertEquals("I'm", index.word(index.idOf("i'm")))
+        assertEquals("Monday", index.word(index.idOf("monday")))
+        // The fruit is commoner than the company in lower case: it stays a word.
+        assertEquals("apple", index.word(index.idOf("apple")))
+        assertEquals("hello", index.word(index.idOf("hello")))
+        // Words with a capital inside (chemistry, product codes) never glide, apart from the brands.
+        val brands = setOf("iPhone", "iPad", "YouTube", "WhatsApp", "PayPal", "LinkedIn")
+        val innerCapital = (0 until index.wordCount).map(index::word).filter { w ->
+            w !in brands && w.zipWithNext().any { (a, b) -> a.isLowerCase() && b.isUpperCase() }
+        }
+        assertEquals(emptyList<String>(), innerCapital)
+    }
 }

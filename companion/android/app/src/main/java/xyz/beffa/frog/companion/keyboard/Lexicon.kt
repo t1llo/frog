@@ -197,18 +197,25 @@ class Lexicon private constructor(
     /**
      * The words glide typing may produce, as written ("I'm", "Monday"), with a frequency on
      * [GlideLexicon]'s 0..255 scale: [GlideLexicon.FREQ_PER_NAT] steps per nat of unigram cost below the
-     * most common word, the same Zipf scale [GlideLexicon.frequencyForRank] uses. Offensive words are
-     * left out, as they are from suggestions: a glide is committed without a second look.
+     * most common word, the same Zipf scale [GlideLexicon.frequencyForRank] uses, less [GlideCase]'s
+     * demotion of rare names and acronyms. Offensive words are left out, as they are from suggestions: a
+     * glide is committed without a second look. Its emoji are this dictionary's.
      */
-    fun glideLexicon(): GlideLexicon = GlideLexicon { action ->
-        if (size > 0) {
+    fun glideLexicon(): GlideLexicon = object : GlideLexicon {
+        override fun forEachWord(action: (word: String, frequency: Int) -> Unit) {
+            if (size == 0) return
             val best = cost(wordsByCost[0])
             for (w in 0 until size) {
                 if (isOffensive(w)) continue
-                val f = 255f - GlideLexicon.FREQ_PER_NAT * (cost(w) - best)
-                action(display(w), f.toInt().coerceIn(0, 255))
+                val word = display(w)
+                val nats = cost(w) - best
+                val demotion = xyz.beffa.frog.companion.keyboard.glide.GlideCase.DEFAULT.demotion(word, nats, language) ?: continue
+                val f = 255f - GlideLexicon.FREQ_PER_NAT * (nats + demotion)
+                action(word, f.toInt().coerceIn(0, 255))
             }
         }
+
+        override fun emojiFor(word: String): List<String> = this@Lexicon.emojiFor(word.lowercase(Locale.ROOT).replace('\u2019', '\''))
     }
 
     /** A slice of the shared continuation arrays. */

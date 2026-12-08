@@ -1,11 +1,20 @@
 package xyz.beffa.frog.companion.keyboard.glide
 
 import java.util.Locale
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * A lexicon prepared for gliding over one set of letter keys: every word as its sequence of keys
  * (letters folded onto the key that types them, repeated keys merged: "hello" is h-e-l-o), bucketed by
- * first and last key so a trace only looks at words that start and end near where it did.
+ * first and last key so a trace only looks at words that start and end near where it did, most common
+ * first within a bucket so the decoder can stop early.
+ *
+ * Spellings of one word that differ only in case ("android", "Android") are one entry: their
+ * probabilities add up and the more common spelling is the one typed, so a glide gives what the
+ * dictionary writes most ("Monday", "I'm", "apple").
  *
  * It depends only on which characters the keys type, not on where they sit, so it survives resizing
  * and AZERTY/QWERTY swaps; build it off the main thread (100k words take ~100 ms on a phone) and
@@ -20,6 +29,7 @@ class GlideIndex private constructor(
     internal val seqStart: IntArray,
     internal val seq: ByteArray,
     internal val bucketStart: IntArray,
+    /** Word ids per bucket, highest [prior] first. */
     internal val bucketWords: IntArray,
 ) {
     val keyCount: Int get() = keyChars.size
@@ -32,7 +42,11 @@ class GlideIndex private constructor(
         for (i in seqStart[id] until seqStart[id + 1]) append(keyChars[seq[i].toInt()])
     }
 
-    fun idOf(word: String): Int = words.indexOf(word)
+    /** Id of [word] in any case ("android" finds "Android"), or -1. */
+    fun idOf(word: String): Int {
+        val exact = words.indexOf(word)
+        return if (exact >= 0) exact else words.indexOfFirst { it.equals(word, ignoreCase = true) }
+    }
 
     companion object {
         /** Prior subtracted from each additional language after the first (in natural-log units). */
@@ -41,7 +55,8 @@ class GlideIndex private constructor(
 
         /**
          * Indexes [sources] (primary language first, extra lexicons such as learned words after) for
-         * keys typing [keyChars]. A word in several sources keeps its best prior.
+         * keys typing [keyChars]. A word in several sources keeps its best prior and the first source's
+         * spelling; case variants within one source are merged (see the class comment).
          */
         fun build(keyChars: String, sources: List<GlideLexicon>, penalties: List<Float> = sources.indices.map { it * LANGUAGE_PENALTY }): GlideIndex {
             val keys = keyChars.lowercase(Locale.ROOT).toCharArray()
@@ -51,10 +66,13 @@ class GlideIndex private constructor(
 
             val words = ArrayList<String>(4096)
             var priors = FloatArray(4096)
+            /** The best prior of a single spelling of each entry, which decides the spelling shown. */
+            var spellingPrior = FloatArray(4096)
+            var sourceOf = IntArray(4096)
             var seqStart = IntArray(4097)
             var seq = ByteArray(4096 * 6)
             var seqLen = 0
-            val byWord = HashMap<String, Int>(8192)
+            val byKey = HashMap<String, Int>(8192)
             val scratch = IntArray(MAX_KEYS)
 
             sources.forEachIndexed { li, source ->
@@ -65,20 +83,39 @@ class GlideIndex private constructor(
                     val n = encode(word, keyId, scratch)
                     if (n < 2) return@forEachWord
                     val p = (frequency.coerceIn(0, 255) - 255f) / GlideLexicon.FREQ_PER_NAT - penalty
-                    val existing = byWord[word]
+                    val key = word.lowercase(Locale.ROOT)
+                    val existing = byKey[key]
                     if (existing != null) {
-                        if (p > priors[existing]) priors[existing] = p
+                        when {
+                            sourceOf[existing] != li -> if (p > priors[existing]) priors[existing] = p
+                            // The same spelling twice (a core word the dictionary has too): the better frequency.
+                            words[existing] == word -> {
+                                if (p > priors[existing]) priors[existing] = p
+                                if (p > spellingPrior[existing]) spellingPrior[existing] = p
+                            }
+                            else -> {
+                                priors[existing] = logAddExp(priors[existing], p)
+                                if (p > spellingPrior[existing]) {
+                                    spellingPrior[existing] = p
+                                    words[existing] = word
+                                }
+                            }
+                        }
                         return@forEachWord
                     }
                     val id = words.size
                     if (id + 1 >= priors.size) {
                         priors = priors.copyOf(priors.size * 2)
-                        seqStart = seqStart.copyOf(seqStart.size * 2)
+                        spellingPrior = spellingPrior.copyOf(priors.size)
+                        sourceOf = sourceOf.copyOf(priors.size)
+                        seqStart = seqStart.copyOf(priors.size + 1)
                     }
                     if (seqLen + n > seq.size) seq = seq.copyOf(maxOf(seq.size * 2, seqLen + n))
                     words.add(word)
-                    byWord[word] = id
+                    byKey[key] = id
                     priors[id] = p
+                    spellingPrior[id] = p
+                    sourceOf[id] = li
                     seqStart[id] = seqLen
                     for (k in 0 until n) seq[seqLen++] = scratch[k].toByte()
                     seqStart[id + 1] = seqLen
@@ -92,17 +129,40 @@ class GlideIndex private constructor(
             for (b in 1..kk * kk) bucketStart[b] += bucketStart[b - 1]
             val fill = bucketStart.copyOf(kk * kk)
             val bucketWords = IntArray(count)
-            for (id in 0 until count) bucketWords[fill[bucketOf(seq, seqStart, id, kk)]++] = id
+            // Most common first: sort (quantised -prior, id) pairs once, then deal them into their buckets.
+            val order = LongArray(count) { id -> ((-priors[id] * 4096f).toLong().coerceAtLeast(0L) shl 24) or id.toLong() }
+            order.sort()
+            for (o in order) {
+                val id = (o and 0xFFFFFF).toInt()
+                bucketWords[fill[bucketOf(seq, seqStart, id, kk)]++] = id
+            }
 
+            // Words renumbered in bucket order, so a decoder walking a bucket reads its words' priors and
+            // keys from consecutive memory.
+            val outSeqStart = IntArray(count + 1)
+            val outSeq = ByteArray(seqLen)
+            var at = 0
+            for (p in 0 until count) {
+                val id = bucketWords[p]
+                outSeqStart[p] = at
+                for (i in seqStart[id] until seqStart[id + 1]) outSeq[at++] = seq[i]
+            }
+            outSeqStart[count] = at
             return GlideIndex(
                 keyChars = keys,
-                words = words.toTypedArray(),
-                prior = priors.copyOf(count),
-                seqStart = seqStart.copyOf(count + 1),
-                seq = seq.copyOf(seqLen),
+                words = Array(count) { words[bucketWords[it]] },
+                prior = FloatArray(count) { priors[bucketWords[it]] },
+                seqStart = outSeqStart,
+                seq = outSeq,
                 bucketStart = bucketStart,
-                bucketWords = bucketWords,
+                bucketWords = IntArray(count) { it },
             )
+        }
+
+        /** ln(e^a + e^b) without overflow. */
+        internal fun logAddExp(a: Float, b: Float): Float {
+            val hi = max(a, b)
+            return hi + ln(1f + exp(min(a, b) - hi))
         }
 
         private fun bucketOf(seq: ByteArray, seqStart: IntArray, id: Int, kk: Int): Int =

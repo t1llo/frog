@@ -32,13 +32,19 @@ class GestureDecoderTest {
         val lexicon = GlideTestKit.englishLexicon()
         val got = ArrayList<Pair<String, Int>>()
         lexicon.glideLexicon().forEachWord { w, f -> got.add(w to f) }
-        val offensive = (0 until lexicon.size).count { lexicon.isOffensive(it) }
-        assertEquals(lexicon.size - offensive, got.size)
+        // Every word but the offensive ones and those GlideCase never glides (a capital inside: "tRNA").
+        val best = lexicon.cost(lexicon.wordByRank(0))
+        val kept = (0 until lexicon.size).count {
+            !lexicon.isOffensive(it) && GlideCase.DEFAULT.demotion(lexicon.display(it), lexicon.cost(it) - best, lexicon.language) != null
+        }
+        assertEquals(kept, got.size)
+        assertTrue(kept > lexicon.size * 9 / 10)
         assertEquals(255, got.maxOf { it.second })
         assertTrue(got.all { it.second in 0..255 })
         val f = got.toMap()
         assertTrue("the is more common than keyboard", f.getValue("the") > f.getValue("keyboard"))
         assertTrue(got.none { it.first == "fuck" })
+        assertTrue(got.none { (w, _) -> !CoreWords.isBrand(w, "en") && w.zipWithNext().any { (a, b) -> a.isLowerCase() && b.isUpperCase() } })
     }
 
     @Test fun cleanTracesOfCommonWordsDecodeFirst() {
