@@ -102,7 +102,10 @@ class FakeEditor(initial: String = "") {
  * the service; false keeps the mirror's text unknown throughout, its cursor still followed.
  */
 class TypingRig(val editor: FakeEditor = FakeEditor(), private val mirrorKeepsReads: Boolean = true) {
-    val mirror = BeforeCursorMirror()
+    /** The rig's clock in milliseconds: it moves only when a test waits ([idle]). */
+    var now = 0L
+        private set
+    val mirror = BeforeCursorMirror { now }
     val composing = StringBuilder()
     var selStart = editor.selStart
         private set
@@ -195,6 +198,11 @@ class TypingRig(val editor: FakeEditor = FakeEditor(), private val mirrorKeepsRe
         if (count == 0) return
         editor.deleteSurroundingText(count)
         if (mirrored != null || !mirrorKeepsReads) mirror.deleted(count) else mirror.deleted(before, count, 64)
+    }
+
+    /** The person stops typing for [ms]. */
+    fun idle(ms: Long) {
+        now += ms
     }
 
     /** Delivers the oldest [n] reports the editor owes. */

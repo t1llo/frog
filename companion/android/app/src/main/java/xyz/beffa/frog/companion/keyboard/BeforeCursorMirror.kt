@@ -31,11 +31,20 @@ enum class SelectionReport {
  * edit's position, [SelectionReport.BELATED] at an earlier one's (the edits up to it are confirmed), or
  * [SelectionReport.FOREIGN] anywhere else, which starts over from the reported selection.
  *
- * Positions are compared, not composing regions, so an editor that reports those oddly is still followed.
+ * Each queued edit also holds the composing region it leaves (the word before the cursor, or none). A
+ * report that carries a region must show the same one, so a tap inside the word being typed (the cursor
+ * before the region's end) never passes for an own edit, even at a position an earlier edit had. A
+ * report without one is matched on the cursor alone: some editors drop the region in their reports.
+ *
+ * Editors that merge their reports (one per frame) skip some, so after a repeated position (a delete and
+ * the letter retyped) older entries can stay queued that no report will ever confirm. Once the keyboard
+ * has made no edit for [SETTLE_MS] the editor has caught up: only the latest edit's position is then its
+ * own, and anything else is a move by someone else.
+ *
  * After an edit whose effect the keyboard does not follow (a key event, a restored run of deletes) the
  * selection is unknown until the next report, which then counts as foreign.
  */
-class ExpectedSelections {
+class ExpectedSelections(private val clock: () -> Long = ::monotonicMillis) {
     /** The selection once the editor has applied every own edit; -1 while unknown. */
     var start = -1
         private set
@@ -46,9 +55,15 @@ class ExpectedSelections {
     var composingLength = 0
         private set
 
-    /** Selections that own edits lead to and the editor has not reported yet, oldest first, as start/end pairs. */
-    private val queue = IntArray(2 * MAX_PENDING)
+    /**
+     * Selections that own edits lead to and the editor has not reported yet, oldest first, as
+     * start, end, composing start, composing end (-1, -1 for none).
+     */
+    private val queue = IntArray(ENTRY * MAX_PENDING)
     private var count = 0
+
+    /** When the latest own edit was queued, on [clock]. */
+    private var lastEditAt = 0L
 
     val known: Boolean get() = start >= 0
 
@@ -131,27 +146,51 @@ class ExpectedSelections {
     /** The editor reported its selection: whose edit put it there (see [SelectionReport]). */
     fun onSelection(selStart: Int, selEnd: Int, candidatesStart: Int, candidatesEnd: Int): SelectionReport {
         if (known) {
-            // The editor reports in order, so the oldest match is the one meant; a step it never reported
-            // (inside a batch edit, or one that changed nothing) is confirmed by a later one. Edits that
-            // left the cursor where it was (a swap of the same length) are reported with the one before.
-            for (i in 0 until count) {
-                if (!queued(i, selStart, selEnd)) continue
-                var last = i + 1
-                while (last < count && queued(last, selStart, selEnd)) last++
-                if (last == count) {
+            if (count > 0 && clock() - lastEditAt >= SETTLE_MS) {
+                // Settled: the editor has reported every edit it is going to. Entries an editor that
+                // merges its reports skipped would otherwise let a tap at one of their positions pass.
+                if (queued(count - 1, selStart, selEnd, candidatesStart, candidatesEnd)) {
                     count = 0
                     return SelectionReport.CURRENT
                 }
-                drop(i + 1)
-                return SelectionReport.BELATED
+            } else {
+                // The editor reports in order, so the oldest match is the one meant; a step it never
+                // reported (inside a batch edit, or one that changed nothing) is confirmed by a later one.
+                // Edits that left the selection as it was (a swap of the same length) are reported with
+                // the one before.
+                for (i in 0 until count) {
+                    if (!queued(i, selStart, selEnd, candidatesStart, candidatesEnd)) continue
+                    var last = i + 1
+                    while (last < count && queued(last, selStart, selEnd, candidatesStart, candidatesEnd)) last++
+                    if (last == count) {
+                        count = 0
+                        return SelectionReport.CURRENT
+                    }
+                    drop(i + 1)
+                    return SelectionReport.BELATED
+                }
             }
-            if (count == 0 && selStart == start && selEnd == end) return SelectionReport.CURRENT
+            if (count == 0 && selStart == start && selEnd == end && regionFits(regionStart(), regionEnd(), candidatesStart, candidatesEnd)) {
+                return SelectionReport.CURRENT
+            }
         }
         reset(selStart, selEnd, candidatesStart, candidatesEnd)
         return SelectionReport.FOREIGN
     }
 
-    private fun queued(i: Int, selStart: Int, selEnd: Int): Boolean = queue[2 * i] == selStart && queue[2 * i + 1] == selEnd
+    private fun queued(i: Int, selStart: Int, selEnd: Int, candidatesStart: Int, candidatesEnd: Int): Boolean {
+        val o = ENTRY * i
+        return queue[o] == selStart && queue[o + 1] == selEnd && regionFits(queue[o + 2], queue[o + 3], candidatesStart, candidatesEnd)
+    }
+
+    /** A reported composing region fits the expected one when it is the same, or when the report shows none. */
+    private fun regionFits(expectedStart: Int, expectedEnd: Int, candidatesStart: Int, candidatesEnd: Int): Boolean =
+        candidatesStart < 0 || (candidatesStart == expectedStart && candidatesEnd == expectedEnd)
+
+    /** The composing region the edits so far leave: the word right before a collapsed cursor, or -1 for none. */
+    private fun regionStart(): Int = if (composingLength > 0 && start == end) start - composingLength else -1
+
+    private fun regionEnd(): Int = if (composingLength > 0 && start == end) start else -1
 
     private fun moveTo(cursor: Int) {
         if (cursor < 0) {
@@ -165,21 +204,37 @@ class ExpectedSelections {
 
     private fun expect(selStart: Int, selEnd: Int) {
         if (count == MAX_PENDING) drop(1)
-        queue[2 * count] = selStart
-        queue[2 * count + 1] = selEnd
+        val o = ENTRY * count
+        queue[o] = selStart
+        queue[o + 1] = selEnd
+        queue[o + 2] = regionStart()
+        queue[o + 3] = regionEnd()
         count++
+        lastEditAt = clock()
     }
 
     private fun drop(n: Int) {
-        System.arraycopy(queue, 2 * n, queue, 0, 2 * (count - n))
+        System.arraycopy(queue, ENTRY * n, queue, 0, ENTRY * (count - n))
         count -= n
     }
 
-    private companion object {
+    companion object {
+        /**
+         * Quiet time after the keyboard's latest edit by which the editor has reported all of them: far
+         * longer than a report takes, and about as long as a hand takes from the keys to a tap in the text.
+         */
+        const val SETTLE_MS = 1000L
+
         /** Own edits the editor may still owe a report for: far more than a burst of fast typing. */
-        const val MAX_PENDING = 64
+        private const val MAX_PENDING = 64
+
+        /** Ints per queued entry: selection start and end, composing region start and end. */
+        private const val ENTRY = 4
     }
 }
+
+/** A monotonic clock in milliseconds that runs on the JVM as on Android. */
+internal fun monotonicMillis(): Long = System.nanoTime() / 1_000_000
 
 /**
  * The text right before the cursor as the keyboard last read it, kept up to date across the keyboard's
@@ -194,8 +249,8 @@ class ExpectedSelections {
  * anything but the keyboard's own edits drops the text (it may have changed); an own edit the mirror
  * does not follow ([clear]) drops the cursor too, until the next report.
  */
-class BeforeCursorMirror {
-    private val expected = ExpectedSelections()
+class BeforeCursorMirror(clock: () -> Long = ::monotonicMillis) {
+    private val expected = ExpectedSelections(clock)
     private var text: String? = null
 
     /** The read reached the start of the field, so a short [text] is still all there is. */

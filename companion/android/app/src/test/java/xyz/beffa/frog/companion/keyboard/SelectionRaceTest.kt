@@ -6,6 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /**
  * The editor reports each edit in onUpdateSelection, in order but late while typing is fast. Typing
@@ -157,6 +158,84 @@ class SelectionRaceTest {
         assertEquals("hi there", rig.mirror.known().toString())
         rig.deliverAll()
         assertFalse(SelectionReport.FOREIGN in rig.classified)
+    }
+
+    /**
+     * An editor that merges its reports (Compose, WebView) shows only the last of "piz", two Deletes and
+     * "i": its cursor is where "pi" first put it, so older edits stay queued. A tap between "p" and "i"
+     * then has the cursor of "p", but not its composing region: someone else's move, which ends the word.
+     */
+    @Test fun aTapInsideTheWordAfterMergedReportsEndsIt() {
+        val rig = TypingRig()
+        rig.type("so piz")
+        rig.delete()
+        rig.delete()
+        rig.type("i")
+        rig.deliverLatestOnly()
+        assertEquals("pi", rig.composing.toString())
+        rig.editor.tap(4)
+        rig.deliverAll()
+        assertEquals(SelectionReport.FOREIGN, rig.classified.last())
+        assertEquals("", rig.composing.toString())
+        assertEquals("", rig.editor.composingText)
+        assertEquals(4, rig.selStart)
+        assertEquals("so pi", rig.editor.text.toString())
+    }
+
+    /**
+     * The same where the editor reports no composing region (it finishes the word itself on a tap), and
+     * after a Delete and a retyped space with nothing composing: once typing has settled, only the latest
+     * edit's cursor is the keyboard's own.
+     */
+    @Test fun aTapAfterTypingSettlesEndsTheWordWithoutARegion() {
+        val rig = TypingRig()
+        rig.type("so piz")
+        rig.delete()
+        rig.delete()
+        rig.type("i")
+        rig.deliverLatestOnly()
+        rig.idle(ExpectedSelections.SETTLE_MS)
+        rig.onUpdateSelection(5, 5, 4, 4, -1, -1)
+        assertEquals(SelectionReport.FOREIGN, rig.classified.last())
+        assertEquals("", rig.composing.toString())
+        assertEquals(4, rig.selStart)
+
+        val spaced = TypingRig()
+        spaced.type("hi ")
+        spaced.delete()
+        spaced.type(" ")
+        spaced.deliverLatestOnly()
+        assertEquals(SelectionReport.BELATED, spaced.classified.last())
+        spaced.idle(ExpectedSelections.SETTLE_MS)
+        spaced.editor.tap(2)
+        spaced.deliverAll()
+        assertEquals("a tap where the Delete had left the cursor", SelectionReport.FOREIGN, spaced.classified.last())
+        assertEquals(2, spaced.selStart)
+    }
+
+    /** A merged report that arrives after typing settled is still the keyboard's own. */
+    @Test fun aLateMergedReportAfterTypingSettledIsOwn() {
+        val rig = TypingRig()
+        rig.type("I love piz")
+        rig.idle(5000)
+        rig.deliverLatestOnly()
+        assertEquals(listOf(SelectionReport.CURRENT), rig.classified)
+        rig.type("za")
+        rig.deliverAll()
+        assertWholeWord(rig, "I love pizza", "pizza")
+    }
+
+    /** The service's onUpdateSelection is the one the rig copies: classify first, belated returns early. */
+    @Test fun theServiceHandlesReportsAsTheRigDoes() {
+        val src = File("src/main/java/xyz/beffa/frog/companion/keyboard/FrogKeyboardService.kt").readText()
+        val body = src.substringAfter("override fun onUpdateSelection(").substringBefore("\n    // endregion")
+        val classify = body.indexOf("beforeCursor.onSelection(newSelStart, newSelEnd, candidatesStart, candidatesEnd)")
+        val belated = body.indexOf("if (report == SelectionReport.BELATED) {")
+        val ends = body.indexOf("report.endsComposing(composing.isNotEmpty(), newSelStart, newSelEnd, candidatesStart, candidatesEnd)")
+        assertTrue("classifies the report", classify >= 0)
+        assertTrue("returns early on a belated report before anything else", belated > classify && body.indexOf("return", belated) in belated until ends)
+        assertTrue("only endsComposing finishes the word", ends > belated)
+        assertEquals("finishes the word in one place", 1, Regex("""finishComposingText\(\)""").findAll(body).count())
     }
 
     private fun TypingRig.nextWordAfter(word: String): String? {

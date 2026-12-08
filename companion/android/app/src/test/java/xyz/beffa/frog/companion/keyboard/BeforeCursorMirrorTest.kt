@@ -272,6 +272,58 @@ class BeforeCursorMirrorTest {
         assertEquals("starts over from the report", 72, e.start)
     }
 
+    /**
+     * A report with a composing region matches an own edit only with that edit's region: a tap inside the
+     * word being typed reports a cursor an earlier edit had, but before the region's end.
+     */
+    @Test fun aReportedRegionMustBeTheEditsOwn() {
+        val e = ExpectedSelections { 0L }
+        e.reset(3, 3)
+        for (n in listOf(1, 2, 3, 2, 1, 2)) e.composing(n) // "piz", two deletes, "i": 4 5 6 5 4 5
+        // An editor that merges its reports shows only the last one, which reads as the second edit's.
+        assertEquals(BELATED, e.onSelection(5, 5, 3, 5))
+        assertEquals(4, e.pending)
+        assertEquals("a tap between \"p\" and \"i\"", FOREIGN, e.onSelection(4, 4, 3, 5))
+
+        val late = ExpectedSelections { 0L }
+        late.reset(3, 3)
+        for (n in listOf(1, 2, 3)) late.composing(n)
+        assertEquals("a tap at the cursor of \"p\", inside \"piz\"", FOREIGN, late.onSelection(4, 4, 3, 6))
+
+        val noRegion = ExpectedSelections { 0L }
+        noRegion.reset(3, 3)
+        for (n in listOf(1, 2)) noRegion.composing(n)
+        assertEquals("a report without a region goes by the cursor", BELATED, noRegion.onSelection(4, 4, -1, -1))
+        assertEquals(CURRENT, noRegion.onSelection(5, 5, 3, 5))
+        assertEquals("the region it already has", CURRENT, noRegion.onSelection(5, 5, 3, 5))
+        assertEquals(FOREIGN, noRegion.onSelection(5, 5, 2, 5))
+    }
+
+    /**
+     * Once the keyboard has made no edit for a while the editor has caught up: entries an editor that
+     * merges its reports never confirmed no longer let a tap at their position pass for an own edit.
+     */
+    @Test fun afterTheEditsSettleOnlyTheLatestIsOwn() {
+        var now = 0L
+        val e = ExpectedSelections { now }
+        e.reset(2, 2)
+        e.committed(1) // " ": 3
+        e.committed(0, deletedBefore = 1) // Delete: 2
+        e.committed(1) // " " again: 3
+        assertEquals("the merged report matched the first space", BELATED, e.onSelection(3, 3, -1, -1))
+        assertEquals(2, e.pending)
+        now += ExpectedSelections.SETTLE_MS
+        assertEquals("a tap where the Delete left the cursor", FOREIGN, e.onSelection(2, 2, -1, -1))
+        assertEquals(2, e.start)
+
+        e.committed(1)
+        e.committed(0, deletedBefore = 1)
+        e.committed(1)
+        now += 5000
+        assertEquals("a report of the latest edit, however late", CURRENT, e.onSelection(3, 3, -1, -1))
+        assertEquals(0, e.pending)
+    }
+
     @Test fun nextWordContextOnlyAfterASpace() {
         assertEquals("you", BeforeCursorMirror.nextWordContext("hello how are you ")?.previous)
         assertTrue(BeforeCursorMirror.nextWordContext("Hi. ")!!.sentenceStart)
