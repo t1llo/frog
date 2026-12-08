@@ -154,6 +154,14 @@ class WordPredictorTest {
         assertTrue(p.predict(TextRules.typingContext("can you ")).first() != "send")
         repeat(2) { learnPhrase(history, "can you", "send") }
         assertEquals("send", p.predict(TextRules.typingContext("can you ")).first())
+        // A continuation of "you" alone, however often, only re-ranks what the dictionaries give "can you".
+        val often = UserHistory()
+        repeat(6) { learnPhrase(often, "what are you", "doing") }
+        val oftenP = english(often)
+        assertEquals("doing", oftenP.predict(TextRules.typingContext("what are you ")).first())
+        for (typed in listOf("can you ", "thank you ", "talk to you ")) {
+            assertFalse(typed, oftenP.predict(TextRules.typingContext(typed)).contains("doing"))
+        }
         // Words typed count less than picks: typed twice, "see ya" does not lead yet.
         val typedOnly = UserHistory()
         repeat(2) {
@@ -354,7 +362,7 @@ class WordPredictorTest {
         assertEquals("", strip.words[2])
     }
 
-    /** "hello how ": is / are / was, no emoji. */
+    /** "hello how " (the recorded typing; Gboard: is / are / was): is and are, no emoji. */
     @Test fun noEmojiAfterHelloHow() {
         val strip = predictionStrip("hello how ")
         assertTrue(strip.words.containsAll(listOf("is", "are")))
@@ -407,6 +415,9 @@ class WordPredictorTest {
         assertTrue(en.suggest("NAS", TypingContext.NONE).suggestions.contains("NASA"))
         // "hel" never bolds "he'll".
         assertNull(auto("hel"))
+        // Only when the dictionary has nothing else for the letters ("tv": TV, TV's, TVs) is the entry in
+        // capitals the centre, unbolded: Space keeps what was typed.
+        for (typed in listOf("tv", "pc")) assertNull(typed, auto(typed))
     }
 
     @Test fun weakFollowersStayOutOfTheTopThree() {

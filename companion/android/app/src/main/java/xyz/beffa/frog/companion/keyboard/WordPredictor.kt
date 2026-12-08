@@ -668,6 +668,9 @@ class WordPredictor(
      * continued these words (n). Their continuations of the last two words count fully, those of the last
      * word alone ([HISTORY_BIGRAM_SHARE]) less. One pick of "going" after "are you" thus does not change
      * what follows "talk to you", and needs a second pick to beat a continuation the dictionaries give 0.3.
+     * Where the dictionaries know the last two or three words, a continuation of the last word alone only
+     * re-ranks their [PAIR_RERANK_TOP] best words: "what are you doing" written often never makes "can you"
+     * offer "doing".
      */
     private fun historyMix(context: TypingContext, scores: HashMap<String, Float>, shown: HashMap<String, String>) {
         val prev = context.previous ?: return
@@ -680,6 +683,8 @@ class WordPredictor(
         val l3 = n3 / (n3 + HISTORY_K)
         val l2 = (1f - l3) * HISTORY_BIGRAM_SHARE * n2 / (n2 + HISTORY_K)
         val keep = 1f - l3 - l2
+        val pairsMayAdd = n2 == 0 || !dictionariesKnowLongContext()
+        val pairRanked = if (pairsMayAdd) null else topKeys(scores, PAIR_RERANK_TOP, except = UserHistory.keyOf(prev))
         for (e in scores.entries) e.setValue(e.value * keep)
         fun mine(key: String, p: Float) {
             if (history.isBlocked(key) || isOffensive(key)) return
@@ -688,7 +693,31 @@ class WordPredictor(
             shown.putIfAbsent(key, history.word(key)?.display ?: key)
         }
         triples.forEach { (key, count) -> mine(key, l3 * count / n3) }
-        pairs.forEach { (key, count) -> mine(key, l2 * count / n2) }
+        pairs.forEach { (key, count) ->
+            if (pairRanked == null || key in pairRanked || key in triples) mine(key, l2 * count / n2)
+        }
+    }
+
+    /** Whether a version 2 dictionary lists continuations of the context's last two or three words. */
+    private fun dictionariesKnowLongContext(): Boolean =
+        lexicons.indices.any { lexicons[it].version >= 2 && (contextTrigrams[it] != null || contextQuads[it] != null) }
+
+    /** The keys of the [n] best [scores] other than [except]. */
+    private fun topKeys(scores: Map<String, Float>, n: Int, except: String): Set<String> {
+        val keys = arrayOfNulls<String>(n)
+        val values = FloatArray(n) { Float.NEGATIVE_INFINITY }
+        for ((key, value) in scores) {
+            if (key == except || value <= values[n - 1]) continue
+            var i = n - 1
+            while (i > 0 && values[i - 1] < value) {
+                keys[i] = keys[i - 1]
+                values[i] = values[i - 1]
+                i--
+            }
+            keys[i] = key
+            values[i] = value
+        }
+        return keys.filterNotNull().toHashSet()
     }
 
     /** P(key | context) from the version 2 dictionaries, for a word only this person's history offers. */
@@ -874,5 +903,7 @@ class WordPredictor(
         private const val HISTORY_K = 12f
         /** The weight of what followed the last word alone, against what followed the last two. */
         private const val HISTORY_BIGRAM_SHARE = 0.5f
+        /** How many of the dictionaries' best words for a known context the person's last-word continuations may re-rank. */
+        private const val PAIR_RERANK_TOP = 8
     }
 }

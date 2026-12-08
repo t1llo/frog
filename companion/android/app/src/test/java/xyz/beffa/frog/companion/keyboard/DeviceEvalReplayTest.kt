@@ -51,8 +51,7 @@ class DeviceEvalReplayTest {
     private fun centre(p: WordPredictor, context: TypingContext): String =
         TextRules.arrangePredictions(p.predict(context, 3)).words.getOrElse(1) { "" }
 
-    private fun replay(): Run {
-        val history = UserHistory()
+    private fun replay(history: UserHistory = UserHistory()): Run {
         val p = english(history)
         val wrong = commitWords(p, history)
         val lines = PREDICT.map { (typed, want) ->
@@ -87,6 +86,24 @@ class DeviceEvalReplayTest {
         for ((typed, _) in PREDICT) {
             assertEquals(typed, centre(fresh, type(fresh, typed, null)), centre(learned, type(learned, typed, null)))
         }
+    }
+
+    /**
+     * The run's picks after "... you" ("what are you " -> doing, "are you " -> doing) are continuations of
+     * "you" alone for "can you ", whose own n-grams the dictionaries know: they may re-rank its best words,
+     * never bring in one of their own.
+     */
+    @Test fun picksAfterOtherContextsNeverTakeOverAKnownOne() {
+        val history = UserHistory()
+        replay(history)
+        val p = english(history)
+        val fresh = english(UserHistory())
+        for (typed in listOf("can you ", "thank you ", "talk to you ", "see you ")) {
+            val before = fresh.predict(type(fresh, typed, null), 8)
+            val after = p.predict(type(p, typed, null), 3)
+            assertTrue("'$typed' -> $after (fresh top 8: $before)", after.all { it in before })
+        }
+        assertTrue(p.predict(type(p, "can you ", null), 3).none { it == "doing" })
     }
 
     companion object {
