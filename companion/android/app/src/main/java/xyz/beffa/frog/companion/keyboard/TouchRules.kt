@@ -55,8 +55,13 @@ class TouchConfig(
         /** Delete starts repeating after this hold, then repeats every [REPEAT_INTERVAL_MS] (LatinIME 400/50). */
         const val REPEAT_START_MS = 400L
         const val REPEAT_INTERVAL_MS = 50L
-        /** After this many single-character repeats (about 1.4 s of holding) Delete removes whole words; see [TouchRules.deletesWord]. */
-        const val DELETE_WORDS_AFTER_REPEATS = 20
+        /**
+         * After this many single-character repeats (2.35 s of holding) Delete removes whole words; see
+         * [TouchRules.deletesWord]. Gboard's held Delete removed 26 single characters in a row (one per
+         * 50 ms, no word jump within 1.3 s of repeating), so words start well after that; refit once a
+         * longer Gboard hold is captured.
+         */
+        const val DELETE_WORDS_AFTER_REPEATS = 40
         const val REPEAT_WORD_INTERVAL_MS = 180L
         /** Two spaces this close together end the sentence (LatinIME config_double_space_period_timeout). */
         const val DOUBLE_SPACE_MS = 1_100L
