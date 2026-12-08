@@ -76,9 +76,9 @@ class WordPredictor(
          */
         val emoji: List<String>,
         /**
-         * The word Gboard's emoji moment shows right of the emoji, when [emoji] is not empty: the best word
-         * that is not [typed] in another case ("world | 🌍 | worlds", "cat | 😺 | catch"), unless [typed]
-         * capitalised clearly leads it ("pizza | 🍕 | Pizza").
+         * The word Gboard's emoji moment shows right of the emoji, for a word typed right with nothing to
+         * correct: its best common inflection or continuation ("world | 🌍 | worlds", "cat | 😺 | catch"),
+         * else [typed] capitalised ("pizza | 🍕 | Pizza"); see [WordPredictor.besideEmoji].
          */
         val besideEmoji: String? = null,
     ) {
@@ -169,18 +169,26 @@ class WordPredictor(
         val auto = if (allowAutoCorrect && !folded) autoCorrection(typed, key, valid, ranked, context) else null
         val shown = ArrayList<Pair<String, Float>>(ranked.size + 1)
         for (c in ranked) {
-            // A word typed right is mostly being completed: other words it might be a slip for come later.
-            val score = if (valid.asTyped && !startsWithFolded(c.key, key)) c.score - VALID_TYPED_CORRECTION else c.score
-            shown.add(TextRules.matchCase(c.display, typed, locale) to score)
+            // A word typed right is mostly being completed: other words it might be a slip for come later, and
+            // a shorter word it extends later still ("he" for "hel", typed past; Gboard shows hel / hell / help).
+            c.shownScore = when {
+                !valid.asTyped || startsWithFolded(c.key, key) -> c.score
+                startsWithFolded(key, c.key) -> c.score - VALID_TYPED_CORRECTION - TYPED_PAST
+                else -> c.score - VALID_TYPED_CORRECTION
+            }
+            shown.add(TextRules.matchCase(c.display, typed, locale) to c.shownScore)
         }
         shown.sortByDescending { it.second }
         // Like Gboard, a valid lower-case word also offers its capitalised form ("pizza" -> "Pizza"), unless
-        // it is a word the strip never offers.
+        // it is a word the strip never offers. Only to fill a slot nothing better takes: it ranks below every
+        // common word that continues the typed one ("he" -> hey, help, he's; "world" -> worlds), as Gboard's
+        // strips never show "He" or "World" while such a word is there.
         var capital: String? = null
         if (valid.asTyped && typed.length > 1 && typed[0].isLowerCase() && candidates[key]?.hidden != true && !isRare(key)) {
-            val typedScore = candidates[key]?.score ?: 0f
+            var twinScore = (candidates[key]?.score ?: 0f) - CAPITAL_VARIANT
+            for (c in ranked) if (continuesCommonly(c, key)) twinScore = minOf(twinScore, c.shownScore - TWIN_BELOW)
             capital = typed.replaceFirstChar { it.titlecase(locale) }
-            shown.add(capital to typedScore - CAPITAL_VARIANT)
+            shown.add(capital to twinScore)
             shown.sortByDescending { it.second }
         }
         val suggestions = ArrayList<String>(MAX_SUGGESTIONS)
@@ -197,25 +205,44 @@ class WordPredictor(
         // Like Gboard 15, emoji only for a word typed right that Space keeps ("pizza"): none for a typo or
         // a pending correction ("helo"), nor for a word that is neither ("th").
         val emoji = if (valid.asTyped && auto == null) emojiFor(typed) else emptyList()
-        val beside = if (emoji.isEmpty()) null else besideEmoji(typed, suggestions, shown, capital)
+        // Also without a dictionary emoji: the strip may still find the word's smiley face ([StripEmoji]).
+        val beside = if (valid.asTyped && auto == null) besideEmoji(typed, key, suggestions, ranked.sortedByDescending { it.shownScore }, capital) else null
         return Result(typed, suggestions, auto, valid.asTyped, emoji, beside)
     }
 
     /**
-     * [Result.besideEmoji]: the best of [suggestions] that is not [typed] in another case, unless the
-     * [capital] variant leads it by [CAPITAL_LEAD] in [shown]'s scores.
+     * [Result.besideEmoji], from the candidates [byShown] best first and under the strip's own rule: the
+     * typed word's best common inflection or short extension ("worlds", "catch"), else its best common
+     * continuation, else the [capital] variant ("pizza | 🍕 | Pizza": "pizzas" is rare), else the best other
+     * word. The possessive ("world's") is the typed word again, like its capital, so it is passed over.
      */
-    private fun besideEmoji(typed: String, suggestions: List<String>, shown: List<Pair<String, Float>>, capital: String?): String? {
-        val other = suggestions.firstOrNull { !it.equals(typed, ignoreCase = true) }
-        if (capital == null || capital !in suggestions) return other ?: suggestions.firstOrNull()
-        if (other == null) return capital
-        return if (scoreOf(shown, capital) - scoreOf(shown, other) >= CAPITAL_LEAD) capital else other
+    private fun besideEmoji(typed: String, key: String, suggestions: List<String>, byShown: List<Candidate>, capital: String?): String? {
+        var continuation: Candidate? = null
+        for (c in byShown) {
+            if (!continuesCommonly(c, key) || isPossessiveOf(c.key, key)) continue
+            if (c.key.length - key.length <= BESIDE_MAX_EXTRA) return TextRules.matchCase(c.display, typed, locale)
+            if (continuation == null) continuation = c
+        }
+        continuation?.let { return TextRules.matchCase(it.display, typed, locale) }
+        if (capital != null) return capital
+        return suggestions.firstOrNull { !it.equals(typed, ignoreCase = true) } ?: suggestions.firstOrNull()
     }
 
-    private fun scoreOf(shown: List<Pair<String, Float>>, word: String): Float {
-        for ((w, score) in shown) if (w == word) return score
-        return Float.NEGATIVE_INFINITY
+    /**
+     * [c] continues the typed [key] ("help" for "he"), or spells it with an apostrophe ("he'll" for "hell",
+     * "we're" for "were"), and is a common word ([Candidate.common]) the strip may show for lower-case
+     * typing: a word the capitalised typed word must not push out of the strip. A name ("Iceland" for
+     * "ice", "Andrew" for "and") is neither a completion nor an inflection of the typed word, so it is not one.
+     */
+    private fun continuesCommonly(c: Candidate, key: String): Boolean {
+        if (!c.common || c.hidden || c.key == key || c.display[0].isUpperCase()) return false
+        if (c.key.length > key.length && startsWithFolded(c.key, key)) return true
+        return '\'' in c.key && startsWithFolded(c.key.replace("'", ""), key)
     }
+
+    /** "world's" for "world": the possessive (or "'s" contraction) of the typed word; both are keys. */
+    private fun isPossessiveOf(word: String, key: String): Boolean =
+        word.length == key.length + 2 && word[key.length] == '\'' && word[key.length + 1] == 's'
 
     /** "NASA", "TV's", "PCs": an entry written in capitals, which only typed capitals ask for. */
     private fun isAllCaps(word: String): Boolean {
@@ -487,6 +514,7 @@ class WordPredictor(
                 c.autoChannel = auto
                 c.lm = ln(personalProbability(wordKey))
                 c.score = c.lm - channel
+                c.common = word.count >= UserHistory.EXPLICIT
                 candidates[wordKey] = c
             }
         }
@@ -552,6 +580,8 @@ class WordPredictor(
         } else if (autoChannel < existing.autoChannel) {
             existing.autoChannel = autoChannel
         }
+        val c = candidates.getValue(key)
+        if (!c.common && (lex.cost(w) <= COMMON_COST || history.count(display) >= UserHistory.EXPLICIT)) c.common = true
     }
 
     /** True when every dictionary that knows [key] finds it rarer than [RARE_CAPITAL_COST] ("hel"). */
@@ -816,6 +846,10 @@ class WordPredictor(
         var blocked = false
         /** A capitalised dictionary entry rare enough to be a name only a capital asks for ("Hel"). */
         var rareCapital = false
+        /** [score] as the strip ranks it against the typed word. */
+        var shownScore = 0f
+        /** A common word ([COMMON_COST]) or one this person writes ([UserHistory.EXPLICIT]). */
+        var common = false
     }
 
     /** Keeps the [capacity] best (word, channel) pairs of one lexicon walk without allocating. */
@@ -898,15 +932,31 @@ class WordPredictor(
         private const val CAPITAL_VARIANT = 0.7f
 
         /**
-         * How far the capitalised variant must lead the best other word to stand right of the emoji
-         * ([besideEmoji]). Measured on Gboard's captured moments: "Pizza" leads "pizzas" by 1.7 and Gboard
-         * shows it; "World" leads "world's" by 1.2 and "Cat" leads "catch" by 0.1, and Gboard shows the
-         * other word ("worlds", "catch").
+         * Unigram cost (-ln P) up to which a word is common: about the 14,000 most frequent words of each
+         * language (en 13.9k, de 12.2k, fr 14.8k). A common word continuing the typed one outranks its
+         * capitalised variant. Fitted on Gboard's captured strips: "worlds" (10.7), "catch" (9.5), "hey"
+         * (8.0) and "he's" (11.3) beat "World", "Cat" and "He"; "pizzas" (12.3) does not beat "Pizza".
          */
-        private const val CAPITAL_LEAD = 1.4f
+        private const val COMMON_COST = 11.5f
+
+        /** How far the capitalised variant ranks below the last common word continuing the typed one. */
+        private const val TWIN_BELOW = 0.01f
+
+        /**
+         * Letters an inflection adds at most ("-s", "-ed", "-ing", "-ers"): right of the emoji Gboard shows
+         * "worlds" before the commoner but longer "worldwide".
+         */
+        private const val BESIDE_MAX_EXTRA = 3
 
         /** How far other words rank down when the typed word is valid and they don't continue it. */
         private const val VALID_TYPED_CORRECTION = 2.5f
+
+        /**
+         * How much further a shorter word the valid typed word extends ranks down ("he" for "hel"): typing
+         * on past a word means another one. Enough to put "he" (cost 5.3) after "help" and "hello" for "hel"
+         * and "hell", as on Gboard.
+         */
+        private const val TYPED_PAST = 2.0f
 
         /**
          * Words this short get an apostrophe only from the whitelist or when it is all they lack ("ive"):
