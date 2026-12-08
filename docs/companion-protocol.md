@@ -1,5 +1,7 @@
 # Frog Companion protocol, version 1
 
+> The Android app and the standalone Mac app Frog Connect now live in [t1llo/frog-connect](https://github.com/t1llo/frog-connect), whose [`protocol/`](https://github.com/t1llo/frog-connect/tree/main/protocol) folder is the reference for this protocol and its shared test vectors. This copy describes what the Phone feature of the Frog app in `native/` speaks; the wire format is the same.
+
 Frog's Phone feature moves clipboard items between Frog on a Mac and the Frog Companion app on paired Android phones. The Mac is always the
 **server**; the phone is always the **client**. The same byte stream runs over two transports:
 TCP on a shared Wi-Fi network, and a Bluetooth LE GATT pipe when there is no shared network.

@@ -113,7 +113,7 @@ More examples in [`plugins/`](plugins/): [Hacker News](plugins/hacker-news) and 
 | **Menu bar & Stay awake** | Hide icons you rarely need; keep the Mac awake for a while. |
 | **Screenshots** | Every screenshot you take goes straight to the clipboard, ready to paste into an agent. |
 | **App cleaner** | Uninstall apps with the files they leave behind, after a review. |
-| **Phone** | Your Android phone's clipboard and the Mac's stay in sync both ways, over Wi-Fi or Bluetooth, with the [Frog Companion](companion/android) app. |
+| **Phone** | Your Android phone's clipboard and the Mac's stay in sync both ways, over Wi-Fi or Bluetooth, with the Frog Companion app, which now lives with its own Mac app, [Frog Connect](https://github.com/t1llo/frog-connect). |
 
 Local models run on Apple silicon: Whisper or Parakeet for dictation, Qwen, Llama or Gemma for writing rules. Cloud providers are optional, and their keys stay in Keychain.
 
