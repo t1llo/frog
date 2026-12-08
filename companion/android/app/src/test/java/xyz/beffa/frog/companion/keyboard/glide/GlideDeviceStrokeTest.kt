@@ -106,6 +106,37 @@ class GlideDeviceStrokeTest {
         assertEquals("shifts of up to 40 px that lose 'meeting'", 0, flips)
     }
 
+    /** The two words the strip shows beside a glided word (and its emoji), as the service lays it out. */
+    private fun sides(got: List<GestureDecoder.Candidate>): List<String> =
+        got.drop(1).map { it.word }.filter { GlideRules.offers(it, got[0].word) }.distinct().take(2)
+
+    /**
+     * rec_glide after the lift: Gboard "works | 🌍 | worlds" and "helo | 🤗 | help"; round 4 offered
+     * "wield | 🌍 | world's" (a rare word tracing nearly the same keys, and an apostrophe form of
+     * "worlds") and "help | 🤗 | halo". The capture's own strokes, at its event pace, with and without
+     * the context bonus "hello" gives "world" (which once pushed every other word out of reach).
+     */
+    @Test fun recGlideOffersCommonAlternatives() {
+        val afterHello = GlideRules.contextOf(listOf("there", "world", "and", "everyone"))
+        for (context in listOf(null, afterHello)) {
+            for (eventMs in longArrayOf(34, 45)) {
+                val world = GlideTestKit.recGlidePath("world")
+                val glided = strokeOf(kb, world.xs, world.ys, eventMs)
+                val w = decoder.decodeWithAlternatives(kb, glided.xs, glided.ys, glided.size, context)
+                assertEquals("world", w[0].word)
+                assertEquals("${w.map { it.word }}", setOf("works", "worlds"), sides(w).toSet())
+                val hello = GlideTestKit.recGlidePath("hello")
+                val stroke = strokeOf(kb, hello.xs, hello.ys, eventMs)
+                val h = decoder.decodeWithAlternatives(kb, stroke.xs, stroke.ys, stroke.size, context)
+                assertEquals("hello", h[0].word)
+                val offered = sides(h)
+                assertEquals("${h.map { it.word }}", 2, offered.size)
+                assertTrue("${h.map { it.word }}", "help" in offered)
+                assertTrue("${h.map { it.word }}", offered.all { index.prior[index.idOf(it)] >= GlideRules.COMMON_PRIOR })
+            }
+        }
+    }
+
     @Test fun aLoggedStrokeReadsBackAsLogged() {
         val p = GlideTestKit.evalPaths().first { it.set == "clean" && it.word == "hello" }
         val line = "12-08 10:00:00.000 D/FrogGlideStroke( 123): " + GlideStrokeLog.format(

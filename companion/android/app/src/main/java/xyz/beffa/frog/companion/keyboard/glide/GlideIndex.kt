@@ -42,6 +42,32 @@ class GlideIndex private constructor(
         for (i in seqStart[id] until seqStart[id + 1]) append(keyChars[seq[i].toInt()])
     }
 
+    /** Key id of each character a key types, for [find]. */
+    private val keyIds: Map<Char, Int> = HashMap<Char, Int>(keyChars.size * 2).also { m -> keyChars.forEachIndexed { i, c -> m.putIfAbsent(c, i) } }
+
+    /**
+     * Id of [word] in any case, or -1: looked up in its first/last-key bucket by its keys, so a handful
+     * of lookups per glide cost microseconds ([GestureDecoder.decodeWithAlternatives] looks up the
+     * glided word's inflections). [scratch] holds the word's keys; at least as long as the longest word.
+     */
+    fun find(word: String, scratch: IntArray): Int = find(word, scratch, keysOf(word, scratch))
+
+    /** Writes the keys that glide [word] on these keys into [scratch] and returns how many (0: it can't be glided). */
+    fun keysOf(word: String, scratch: IntArray): Int = encode(word, keyIds, scratch)
+
+    /** [find] for a [word] whose [n] keys [keysOf] has just written into [scratch]. */
+    fun find(word: String, scratch: IntArray, n: Int): Int {
+        if (n < 2) return -1
+        val bucket = scratch[0] * keyCount + scratch[n - 1]
+        words@ for (id in bucketStart[bucket] until bucketStart[bucket + 1]) {
+            val a = seqStart[id]
+            if (seqStart[id + 1] - a != n) continue
+            for (j in 1 until n - 1) if (seq[a + j].toInt() != scratch[j]) continue@words
+            if (words[id].equals(word, ignoreCase = true)) return id
+        }
+        return -1
+    }
+
     /** Id of [word] in any case ("android" finds "Android"), or -1. */
     fun idOf(word: String): Int {
         val exact = words.indexOf(word)

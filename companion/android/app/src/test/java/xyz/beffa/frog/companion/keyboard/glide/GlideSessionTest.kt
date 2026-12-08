@@ -120,18 +120,46 @@ class GlideSessionTest {
         }
     }
 
-    @Test fun theLiveGuessPassesOverRareNamesHalfAPathFits() {
-        fun c(word: String, score: Float, prior: Float) = GestureDecoder.Candidate(word, score, prior)
-        // Halfway through w-o-r-l-d: "Weldon" (a rare name) fits a little better than "work".
-        assertEquals("work", GlideRules.liveGuess(listOf(c("Weldon", -16.5f, -10.7f), c("work", -17.7f, -5f))))
-        assertEquals("why", GlideRules.liveGuess(listOf(c("Wei", -10.8f, -9.5f), c("WWII", -10.8f, -9.5f), c("why", -12f, -5f))))
-        // A name that clearly fits better is shown, as is a common one (God, London) or a brand.
-        assertEquals("Weldon", GlideRules.liveGuess(listOf(c("Weldon", -6f, -10.7f), c("work", -12f, -5f))))
-        assertEquals("London", GlideRules.liveGuess(listOf(c("London", -6f, -5.2f), c("loud", -6.5f, -6f))))
-        assertEquals("good", GlideRules.liveGuess(listOf(c("good", -3f, -3f), c("God", -4f, -4.7f))))
-        // Nothing but rare names: keep what is shown.
-        assertNull(GlideRules.liveGuess(listOf(c("Wei", -10.8f, -9.5f), c("Wii", -11f, -9.9f))))
+    @Test fun theLiveGuessIsTheCommonWordAHalfDrawnPathHeadsFor() {
+        // As the decoder scores them: the fit, plus its weighted prior.
+        fun c(word: String, fit: Float, prior: Float) = GestureDecoder.Candidate(word, fit + GestureDecoder.Params().priorWeight * prior, prior, fit)
+        // Halfway through w-o-r-l-d a rare word fits best; the common one close behind is shown.
+        assertEquals("who", GlideRules.liveGuess(listOf(c("wiki", -1.4f, -7.9f), c("who", -6.9f, -2.8f))))
+        assertEquals("why", GlideRules.liveGuess(listOf(c("Wei", -1.5f, -9.5f), c("WWII", -1.5f, -9.5f), c("why", -4f, -3.2f))))
+        // A common word a little behind a rare one leads, the more common of two that fit alike...
+        assertEquals("weekly", GlideRules.liveGuess(listOf(c("weepy", -0.2f, -10.1f), c("wept", -1.2f, -8f), c("weekly", -4f, -6f))))
+        assertEquals("would", GlideRules.liveGuess(listOf(c("world", -2f, -4.2f), c("would", -2.6f, -2.8f))))
+        // ...and the plain word, not its apostrophe twin.
+        assertEquals("hell", GlideRules.liveGuess(listOf(c("he'll", -1f, -5.6f), c("hell", -1f, -6.3f), c("heel", -1.6f, -7.2f))))
+        // A rare word (or name) the whole path fits, far ahead of any common one, is shown, as is a common name.
+        assertEquals("whorl", GlideRules.liveGuess(listOf(c("whorl", -0.8f, -8.7f), c("work", -14f, -3.4f))))
+        assertEquals("Weldon", GlideRules.liveGuess(listOf(c("Weldon", -0.9f, -10.7f))))
+        assertEquals("London", GlideRules.liveGuess(listOf(c("London", -1.5f, -5.2f), c("loud", -1.8f, -6f))))
+        // A rare word half the path happens to fit, or a common one it doesn't resemble: keep what is shown.
+        assertNull(GlideRules.liveGuess(listOf(c("hajj", -6.2f, -9f), c("Hedi", -5.3f, -12.1f))))
+        assertNull(GlideRules.liveGuess(listOf(c("harsh", -12.7f, -7f))))
         assertNull(GlideRules.liveGuess(emptyList()))
+    }
+
+    @Test fun anApostropheFormGivesWayToItsPlainTwin() {
+        fun c(word: String) = GestureDecoder.Candidate(word, -5f, -5f, -1f)
+        assertTrue(GlideRules.hasPlainTwin("he'll", listOf(c("he'll"), c("hell"))))
+        assertTrue(GlideRules.hasPlainTwin("world's", listOf(c("Worlds"), c("world's"))))
+        assertTrue(GlideRules.hasPlainTwin("we’re", listOf(c("were"))))
+        assertFalse(GlideRules.hasPlainTwin("hell", listOf(c("he'll"), c("hell"))))
+        assertFalse(GlideRules.hasPlainTwin("world's", listOf(c("world"), c("works"))))
+    }
+
+    @Test fun inflectionsOfAGlidedWord() {
+        val world = GlideRules.inflections("world")
+        assertTrue(world.toString(), "worlds" in world && "world" !in world)
+        val works = GlideRules.inflections("works")
+        assertTrue(works.toString(), listOf("work", "worked", "working").all { it in works } && "works" !in works)
+        assertTrue("making" in GlideRules.inflections("make") && "made" !in GlideRules.inflections("make"))
+        assertTrue("try" in GlideRules.inflections("tries") && "tried" in GlideRules.inflections("tries"))
+        assertTrue("boxes" in GlideRules.inflections("box"))
+        // Names with an apostrophe, short words and anything but letters: none.
+        assertTrue(GlideRules.inflections("he'll").isEmpty() && GlideRules.inflections("hi").isEmpty())
     }
 
     @Test fun acronymsAndCaseTwinsAreNotOfferedForAWordInSmallLetters() {

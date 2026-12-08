@@ -134,8 +134,9 @@ class GlideEngine {
                     workerDecoder = it
                     workerDecoderFor = current
                 }
-            // Enough candidates for GlideRules.liveGuess to pass over a rare name.
-            val result = decoder.decode(stroke.keyboard, stroke.xs, stroke.ys, stroke.size, context, max = LIVE_CANDIDATES)
+            // Enough candidates, looking far enough below the best, for GlideRules.liveGuess to pass over
+            // rare words half the path happens to fit.
+            val result = decoder.decode(stroke.keyboard, stroke.xs, stroke.ys, stroke.size, context, max = LIVE_CANDIDATES, margin = GlideRules.LIVE_RARE_MARGIN)
             main.post { if (seq == liveSeq) onResult(result) }
         }, LIVE, SystemClock.uptimeMillis())
     }
@@ -154,7 +155,7 @@ class GlideEngine {
     private companion object {
         const val TAG = "FrogGlide"
         val LIVE = Any()
-        const val LIVE_CANDIDATES = 6
+        const val LIVE_CANDIDATES = 12
         /** Typed this often before a word the dictionary lacks glides too. */
         const val LEARNED_MIN_COUNT = 3
     }

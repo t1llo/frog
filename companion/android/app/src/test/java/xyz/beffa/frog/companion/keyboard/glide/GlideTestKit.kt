@@ -253,6 +253,33 @@ object GlideTestKit {
         return b.build(pitch, rowPitch)!!
     }
 
+    /**
+     * The glide the capture script draws for [word] on the rec_glide recording (capture.py glide_path):
+     * `input motionevent` events in key-area pixels of [captureKeyboard], six per key-to-key segment on
+     * the straight line between the capture phone's key centres (whole pixels), then the last key; a
+     * letter repeated ("hello") is held for six events.
+     */
+    fun recGlidePath(word: String): EvalPath {
+        val rows = listOf("qwertyuiop" to (58 to 1726), "asdfghjkl" to (112 to 1877), "zxcvbnm" to (218 to 2033))
+        val centres = word.map { c ->
+            val (letters, at) = rows.first { c in it.first }
+            (at.first + letters.indexOf(c) * 107) to at.second
+        }
+        val xs = ArrayList<Float>()
+        val ys = ArrayList<Float>()
+        for (i in 0 until centres.size - 1) {
+            val (x0, y0) = centres[i]
+            val (x1, y1) = centres[i + 1]
+            for (k in 0 until 6) {
+                xs.add((x0 + (x1 - x0) * k / 6.0).toInt().toFloat())
+                ys.add((y0 + (y1 - y0) * k / 6.0).toInt() - CAPTURE_KEYS_TOP)
+            }
+        }
+        xs.add(centres.last().first.toFloat())
+        ys.add(centres.last().second - CAPTURE_KEYS_TOP)
+        return EvalPath("rec_glide", word, 0, xs.toFloatArray(), ys.toFloatArray())
+    }
+
     /** One path of `glide/eval_paths.tsv` (see tools/gen_glide_fixture.py), in [captureKeyboard] pixels. */
     class EvalPath(val set: String, val word: String, val seed: Int, val xs: FloatArray, val ys: FloatArray) {
         val size get() = xs.size
