@@ -32,6 +32,9 @@ object KeyGlyphs {
         /** The second symbols page's ✓: a thin check like Gboard's, not the heavy fallback-font mark. */
         CHECK,
 
+        /** The symbols page's ";": a round dot over a straight, slanted wedge (the key font's tail curls). */
+        SEMICOLON,
+
         /** The second symbols page's π, which the key font lacks (the fallback face's is narrower than Gboard's). */
         PI,
 
@@ -95,11 +98,28 @@ object KeyGlyphs {
     /** Gboard's pad dash: 39 x 6.25 px of ink, its top 5 px below the key centre, 0.75 px left of it. */
     private val padDash = RectF(-20.25f, 5f, 18.75f, 11.25f)
 
-    /** Fitted to Gboard's ✓ coverage (64 x 51 px ink, 1.5 dp stroke). */
+    /**
+     * Fitted to Gboard's ✓ coverage (64 x 51 px ink, 1.5 dp stroke) on the r04 captures, light and
+     * dark: aligned 0.98 IoU, 1.00 ink.
+     */
     private val check = Path().apply {
-        moveTo(-27f, 2.9f)
-        lineTo(-9.9f, 21f)
-        lineTo(30.25f, -22.5f)
+        moveTo(-27.85f, 3f)
+        lineTo(-10.9f, 20.9f)
+        lineTo(29.4f, -22.5f)
+    }
+
+    /**
+     * Gboard's ";" on the symbols page: a 8.7 px dot over a straight wedge, 6.6 px wide at its top
+     * and 4.75 px at its foot, slanting down to the left (from the key centre). Fitted to the r04
+     * captures' coverage: 0.95 IoU, 1.01 ink in light.
+     */
+    private val semicolon = Path().apply {
+        addCircle(2.75f, -8.4f, 4.35f, Path.Direction.CW)
+        moveTo(-0.45f, 15.6f)
+        lineTo(6.2f, 15.6f)
+        lineTo(-1f, 32.4f)
+        lineTo(-5.75f, 32.4f)
+        close()
     }
 
     /** A bar over a straight left leg and a right leg whose foot flares right: Gboard's π is 44 x 38 px of ink. */
@@ -352,6 +372,9 @@ object KeyGlyphs {
                 paint.strokeWidth = 4.5f + heavier
                 paint.strokeJoin = Paint.Join.MITER
                 canvas.drawPath(check, paint)
+            }
+            Glyph.SEMICOLON -> {
+                drawFilled(canvas, semicolon, paint, heavier)
             }
             Glyph.PI -> {
                 drawFilled(canvas, pi, paint, heavier)

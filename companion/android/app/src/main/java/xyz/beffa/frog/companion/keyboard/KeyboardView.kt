@@ -585,6 +585,11 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.CHECK, cx, cy, unit, labelPaint.color, iconPaint, KeyLabels.textGlyphWeight(KeyGlyphs.Glyph.CHECK, theme.dark))
             return
         }
+        if (label == ";" && !layout.padStyle) {
+            // The key font's semicolon curls its tail; Gboard's is a straight wedge under a round dot.
+            KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.SEMICOLON, cx, cy, unit, labelPaint.color, iconPaint, KeyLabels.textGlyphWeight(KeyGlyphs.Glyph.SEMICOLON, theme.dark))
+            return
+        }
         if (label == "π") {
             // Not in the key font; a vector keeps it Gboard's width whatever the system fallback is.
             KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.PI, cx, cy, unit, labelPaint.color, iconPaint, KeyLabels.textGlyphWeight(KeyGlyphs.Glyph.PI, theme.dark))
