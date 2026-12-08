@@ -249,7 +249,7 @@ class QuickPanel(
         override fun onDraw(canvas: Canvas) {
             val cx = theme.dp(12f + 11f)
             val cy = height / 2f
-            fill.color = theme.specialKey
+            fill.color = theme.panelTonal
             canvas.drawCircle(cx, cy, theme.dp(11f), fill)
             ToolbarIcons.draw(canvas, icon, cx, cy, theme.dp(16f), ColorUtils.blendARGB(theme.accent, theme.ink, 0.35f), fill)
             val layout = label ?: return
@@ -329,13 +329,13 @@ class QuickPanel(
         gravity = Gravity.CENTER
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
         typeface = if (selected) theme.keyMediumFace else theme.keyFace
-        setTextColor(if (selected) theme.onSpecialKey else theme.ink)
+        setTextColor(if (selected) theme.onPanelTonal else theme.ink)
         val ph = theme.dp(11.5f).toInt()
         val pv = theme.dp(6f).toInt()
         setPadding(ph, pv, ph, pv)
         val shape = GradientDrawable().apply {
             cornerRadius = theme.dp(16f)
-            setColor(if (selected) theme.specialKey else theme.card)
+            setColor(if (selected) theme.panelTonal else theme.card)
         }
         background = RippleDrawable(ColorStateList.valueOf(theme.pressedKey), shape, null)
         isClickable = true

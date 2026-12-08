@@ -20,6 +20,15 @@ object KeyGlyphs {
         /** The bottom row's comma and period, drawn small and low as Gboard's (relative to the key centre). */
         COMMA, PERIOD,
 
+        /** The number pad's comma: a larger slanted wedge, low on its key (relative to the key centre). */
+        PAD_COMMA,
+
+        /** The symbols page's underscore: a bar low on its key (relative to the key centre). */
+        UNDERSCORE,
+
+        /** The pads' dash: a bar a little below the key centre. */
+        PAD_DASH,
+
         /** The second symbols page's ✓: a thin check like Gboard's, not the heavy fallback-font mark. */
         CHECK,
 
@@ -70,6 +79,21 @@ object KeyGlyphs {
         lineTo(-5.15f, 28.8f)
         close()
     }
+
+    /** Gboard's number-pad comma: a wedge 22 px tall, 8.8 px wide at its top and 6.4 px at its foot. */
+    private val padComma = Path().apply {
+        moveTo(-0.66f, 21f)
+        lineTo(8.13f, 21f)
+        lineTo(-0.96f, 43.12f)
+        lineTo(-7.39f, 43.12f)
+        close()
+    }
+
+    /** Gboard's underscore: 32.75 x 4.7 px of ink, its centre 37 px below and 1.1 px left of the key centre. */
+    private val underscore = RectF(-17.5f, 34.65f, 15.25f, 39.35f)
+
+    /** Gboard's pad dash: 39 x 6.25 px of ink, its top 5 px below the key centre, 0.75 px left of it. */
+    private val padDash = RectF(-20.25f, 5f, 18.75f, 11.25f)
 
     /** Fitted to Gboard's ✓ coverage (64 x 51 px ink, 1.5 dp stroke). */
     private val check = Path().apply {
@@ -155,44 +179,60 @@ object KeyGlyphs {
     private val capsBar = RectF(-17f, 31f, 17f, 39f)
 
     /**
-     * Gboard's backspace: a rounded chevron point (its tip reaches further left than the body does to
-     * the right) and a cross, 76 x 62 px of ink with a 6.65 unit stroke.
+     * Gboard's backspace outline: a chevron point with round joins (it reaches further left than the
+     * body does to the right) and rounded right corners, 76 x 60 px of ink with a 6.27 unit stroke,
+     * centred 3.25 px below the key centre. The cross ([deleteCross]) has its own, slightly lighter
+     * stroke and round ends.
      */
     private val delete = Path().apply {
         roundedPolygon(
-            floatArrayOf(-38.59f, 0f, -17.56f, -27.88f, 32.49f, -27.88f, 32.49f, 27.88f, -17.56f, 27.88f),
-            floatArrayOf(3.41f, 2.57f, 4.99f, 4.99f, 2.57f),
+            floatArrayOf(-36.11f, 3.25f, -18.88f, -23.37f, 33.1f, -23.37f, 33.1f, 29.87f, -18.88f, 29.87f),
+            floatArrayOf(0.8f, 3.5f, 3.6f, 3.6f, 3.5f),
         )
-        moveTo(-6.34f, -10.55f); lineTo(14.84f, 10.55f)
-        moveTo(14.84f, -10.55f); lineTo(-6.34f, 10.55f)
+    }
+    private const val DELETE_STROKE = 6.27f
+    private const val DELETE_CROSS_STROKE = 6f
+    private val deleteCross = Path().apply {
+        moveTo(3.36f - 10.1f, 3.25f - 10.1f); lineTo(3.36f + 10.1f, 3.25f + 10.1f)
+        moveTo(3.36f + 10.1f, 3.25f - 10.1f); lineTo(3.36f - 10.1f, 3.25f + 10.1f)
     }
 
+    /**
+     * Gboard's return arrow: a 2 dp stroke with square ends and sharp corners, 57 x 36 px of ink, its
+     * bar 2.5 px below the key centre.
+     */
     private val enter = Path().apply {
-        moveTo(29f, -17.5f)
-        lineTo(29f, -3f)
-        quadTo(29f, 0f, 26f, 0f)
-        lineTo(-29.5f, 0f)
-        moveTo(-12f, -17.5f); lineTo(-29.5f, 0f); lineTo(-12f, 17.5f)
+        moveTo(23.5f, -12.5f)
+        lineTo(23.5f, 2.5f)
+        lineTo(-26.25f, 2.5f)
+        moveTo(-10.75f, -13f); lineTo(-26.25f, 2.5f); lineTo(-10.75f, 18f)
     }
 
-    /** 65 x 65 px of ink with a 6.35 unit stroke. */
+    /** Gboard's search: a ring and a square-ended handle, 52 x 52 px of ink with a 6.05 unit stroke. */
     private val search = Path().apply {
-        addCircle(-9.96f, -10.01f, 20.52f, Path.Direction.CW)
-        moveTo(4.32f, 4.31f); lineTo(28.15f, 27.97f)
+        addCircle(-8f, -8f, 16.4f, Path.Direction.CW)
+        moveTo(3.6f, 3.6f); lineTo(22.4f, 22.4f)
     }
+    private const val SEARCH_STROKE = 6.05f
 
     private val send = Path().apply {
         moveTo(-25f, -22.5f); lineTo(27.5f, 0f); lineTo(-25f, 22.5f); lineTo(-25f, 5f); lineTo(10f, 0f); lineTo(-25f, -5f)
         close()
     }
 
+    /**
+     * Next / Go / Previous: no Gboard capture yet, so it is the measured return arrow ([enter]) on a
+     * straight shaft: the same 15.5 px head legs, square ends and stroke, the shaft 1 px shorter than
+     * Enter's bar (about 53 x 35 px of ink, as Enter's 57 x 36 less its upright). Fit it to Gboard's own once a Next field is captured.
+     */
     private val next = Path().apply {
-        moveTo(-24f, 0f); lineTo(24f, 0f)
-        moveTo(5f, -19f); lineTo(24f, 0f); lineTo(5f, 19f)
+        moveTo(-26f, 0f); lineTo(22.5f, 0f)
+        moveTo(7f, -15.5f); lineTo(22.5f, 0f); lineTo(7f, 15.5f)
     }
 
+    /** Gboard's done check: square ends, a sharp corner, 53 x 40 px of ink. */
     private val done = Path().apply {
-        moveTo(-26.5f, 0f); lineTo(-9.5f, 17.5f); lineTo(25.5f, -18.5f)
+        moveTo(-24.4f, 1.4f); lineTo(-9.5f, 16.3f); lineTo(24.2f, -17.6f)
     }
 
     /** The smile: the lower half of an ellipse, 28 px wide and 10.3 px deep. */
@@ -210,14 +250,20 @@ object KeyGlyphs {
         moveTo(-25f, 9f); lineTo(25f, 9f)
     }
 
+    /**
+     * The pads' space bar glyph, filled: Gboard's is 67 x 18 px of ink with 6.65 px uprights (its icon
+     * is stretched wider than tall) on a 6 px bar, the corners barely rounded.
+     */
     private val space = Path().apply {
-        moveTo(-21f, -6.5f); lineTo(-21f, 5.5f); lineTo(21f, 5.5f); lineTo(21f, -6.5f)
+        addRoundRect(RectF(-33.4f, -7.5f, -26.75f, 10f), 1.5f, 1.5f, Path.Direction.CW)
+        addRoundRect(RectF(26.45f, -7.5f, 33.1f, 10f), 1.5f, 1.5f, Path.Direction.CW)
+        addRoundRect(RectF(-33.4f, 3.96f, 33.1f, 10f), 1.5f, 1.5f, Path.Direction.CW)
     }
 
     /**
      * Draws [glyph] centred on ([cx], [cy]); [unit] is view pixels per reference pixel. [heavier]
-     * (reference pixels) outlines the shapes that stand in for font glyphs (comma, check, pi, delta)
-     * that much wider, see [KeyLabels.textGlyphWeight].
+     * (reference pixels) outlines the shapes that stand in for font glyphs (the commas, check, pi,
+     * delta, underscore, pad dash) that much wider, see [KeyLabels.textGlyphWeight].
      */
     fun draw(canvas: Canvas, glyph: Glyph, cx: Float, cy: Float, unit: Float, color: Int, paint: Paint, heavier: Float = 0f) {
         canvas.save()
@@ -243,20 +289,26 @@ object KeyGlyphs {
                 canvas.drawRoundRect(capsBar, 3.5f, 3.5f, paint)
             }
             Glyph.DELETE -> {
-                paint.strokeWidth = 6.65f
+                paint.strokeWidth = DELETE_STROKE
                 canvas.drawPath(delete, paint)
+                paint.strokeWidth = DELETE_CROSS_STROKE
+                canvas.drawPath(deleteCross, paint)
             }
-            Glyph.ENTER -> canvas.drawPath(enter, paint)
+            Glyph.ENTER, Glyph.NEXT, Glyph.DONE -> {
+                // Gboard's action icons: square ends and sharp corners.
+                paint.strokeCap = Paint.Cap.BUTT
+                paint.strokeJoin = Paint.Join.MITER
+                canvas.drawPath(if (glyph == Glyph.ENTER) enter else if (glyph == Glyph.NEXT) next else done, paint)
+            }
             Glyph.SEARCH -> {
-                paint.strokeWidth = 6.35f
+                paint.strokeWidth = SEARCH_STROKE
+                paint.strokeCap = Paint.Cap.BUTT
                 canvas.drawPath(search, paint)
             }
             Glyph.SEND -> {
                 paint.strokeWidth = 5f
                 canvas.drawPath(send, paint)
             }
-            Glyph.NEXT -> canvas.drawPath(next, paint)
-            Glyph.DONE -> canvas.drawPath(done, paint)
             Glyph.EMOJI -> {
                 // Gboard's: 60 x 60 px of ink, a 6 unit ring, 9 px eyes.
                 paint.strokeWidth = 5.98f
@@ -270,9 +322,27 @@ object KeyGlyphs {
                 paint.strokeWidth = 5f
                 canvas.drawPath(globe, paint)
             }
-            Glyph.SPACE -> canvas.drawPath(space, paint)
+            Glyph.SPACE -> {
+                paint.style = Paint.Style.FILL
+                canvas.drawPath(space, paint)
+            }
             Glyph.COMMA -> {
                 drawFilled(canvas, comma, paint, heavier)
+            }
+            Glyph.PAD_COMMA -> {
+                drawFilled(canvas, padComma, paint, heavier)
+            }
+            Glyph.UNDERSCORE, Glyph.PAD_DASH -> {
+                // Text glyphs on Gboard: outlined a little wider on dark, as the others ([heavier]).
+                val bar = if (glyph == Glyph.UNDERSCORE) underscore else padDash
+                paint.style = Paint.Style.FILL
+                canvas.drawRect(bar, paint)
+                if (heavier > 0f) {
+                    paint.style = Paint.Style.STROKE
+                    paint.strokeWidth = heavier
+                    paint.strokeJoin = Paint.Join.MITER
+                    canvas.drawRect(bar, paint)
+                }
             }
             Glyph.PERIOD -> {
                 paint.style = Paint.Style.FILL

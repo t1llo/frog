@@ -289,9 +289,9 @@ class TextEditPanel(context: Context, private val theme: KeyboardTheme, private 
         val onTonal = if (materialDark) theme.ink else theme.onSpecialKey
         val tonalPressed = if (materialDark) KeyboardPalettes.mix(tonal, theme.ink, 0.14f) else theme.pressedSpecialKey
         val keyPressed = theme.pressedKey
-        val selected = theme.specialKey
-        val onSelected = theme.onSpecialKey
-        val selectedPressed = theme.pressedSpecialKey
+        val selected = theme.panelTonal
+        val onSelected = theme.onPanelTonal
+        val selectedPressed = theme.pressedPanelTonal
         private val greyBase = if (theme.dark) theme.ink else theme.onSpecialKey
         val keyDisabledText = KeyboardPalettes.mix(theme.key, greyBase, DISABLED_TEXT)
         val keyDisabledIcon = KeyboardPalettes.mix(theme.key, greyBase, DISABLED_ICON)

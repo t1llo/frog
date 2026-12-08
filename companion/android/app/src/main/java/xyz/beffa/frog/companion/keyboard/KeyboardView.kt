@@ -269,6 +269,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
      */
     private fun computeLabelFits(medium: android.graphics.Typeface, regular: android.graphics.Typeface, unit: Float) {
         val pad = layout.padStyle
+        val darkModeKey = KeyLabels.darkModeKey(theme.dark, theme.modeKey, theme.specialKey)
         labelFits = Array(slots.size) { r ->
             Array(slots[r].size) { c ->
                 val slot = slots[r][c]
@@ -276,7 +277,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                 when {
                     pad && slot.key.type == KeyType.TO_MORE_SYMBOLS -> fitLabel(label, regular, KeyLabels.PAD_SYMBOLS_KEY, unit)
                     pad -> null
-                    else -> KeyLabels.modifierBox(slot.key.type, label, bottomRow = r == slots.lastIndex)?.let { fitLabel(label, medium, it, unit) }
+                    else -> KeyLabels.modifierBox(slot.key.type, label, bottomRow = r == slots.lastIndex, darkModeKey = darkModeKey)?.let { fitLabel(label, medium, it, unit) }
                 }
             }
         }
@@ -365,6 +366,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         ratioPaint.textSize = 1000f
         ratioPaint.letterSpacing = 0f
         val inkScale = text.letterSize / 1000f
+        val hintScale = text.hintSize / 1000f
         for (row in slots) for (slot in row) {
             val key = slot.key
             val base = key.label ?: key.text
@@ -377,9 +379,13 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                 upperInkDx[slot.row][slot.col] = inkCentreDx(slot.upper) * inkScale
             }
             slot.hintDx = key.hint?.let { hint ->
-                // Right-align the glyph's ink, not its advance, 6.5 reference px inside the face.
-                hintPaint.getTextBounds(hint, 0, hint.length, textBounds)
-                hintPaint.measureText(hint) - textBounds.right
+                // Right-align the glyph's ink, not its advance, 6.5 reference px inside the face (less
+                // Gboard's own offsets), measured at 1000 px: whole-pixel bounds at hint size were a pixel off.
+                ratioPaint.typeface = theme.keyLabelMediumFace
+                ratioPaint.getTextBounds(hint, 0, hint.length, textBounds)
+                val flush = (ratioPaint.measureText(hint) - textBounds.right) * hintScale
+                ratioPaint.typeface = theme.keyLabelFace
+                flush + KeyLabels.hintDx(hint) * text.glyphUnit
             } ?: 0f
         }
     }
@@ -394,12 +400,9 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         else -> false
     }
 
-    private fun isSpecial(slot: Slot): Boolean {
-        val type = slot.key.type
-        if (layout.padStyle) return slot.lastCol
-        return (type != KeyType.CHAR && type != KeyType.SPACE && type != KeyType.EMOJI &&
-            type != KeyType.LANGUAGE && type != KeyType.TO_NUMBERS) || isBottomPunctuation(slot)
-    }
+    /** Which of the theme's fills [slot]'s face takes. */
+    private fun roleOf(slot: Slot): KeyRole =
+        KeyRole.of(slot.key.type, layout.padStyle, bottomRow = slot.row == slots.lastIndex, lastColumn = slot.lastCol)
 
     /** Gboard hides a pressed key's face under its preview bubble and fades its label. */
     private fun hidesUnderPreview(slot: Slot): Boolean =
@@ -427,13 +430,19 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
     private fun drawKey(canvas: Canvas, slot: Slot, now: Long): Boolean {
         val key = slot.key
         val face = slot.face
-        val special = isSpecial(slot)
+        val role = roleOf(slot)
+        // Every key but a letter-coloured one is a function key; Enter, ?123 / ABC and pad Delete pick their own colours below.
+        val special = role != KeyRole.KEY
+        val mode = role == KeyRole.MODE
+        val padDelete = role == KeyRole.PAD_DELETE
         val radius = if (isPill(slot)) face.height() / 2f else theme.radius
         val press = pressAmount(slot, now)
         val action = if (key.type == KeyType.ENTER) actionEnter else null
         val restColor = when {
             action != null -> action.fill
             key.type == KeyType.ENTER -> theme.enterKey
+            mode -> theme.modeKey
+            padDelete -> theme.padDeleteKey
             special -> theme.specialKey
             else -> theme.key
         }
@@ -449,7 +458,10 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         } else {
             val pressColor = when {
                 action != null -> ColorUtils.blendARGB(action.fill, action.ink, 0.16f)
-                special || key.type == KeyType.ENTER -> theme.pressedSpecialKey
+                key.type == KeyType.ENTER -> theme.pressedEnterKey
+                mode -> theme.pressedModeKey
+                padDelete -> theme.pressedPadDeleteKey
+                special -> theme.pressedSpecialKey
                 else -> theme.pressedKey
             }
             keyPaint.color = if (press > 0f) ColorUtils.blendARGB(restColor, pressColor, press) else restColor
@@ -472,7 +484,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                 KeyGlyphs.draw(canvas, glyph, cx, cy, unit, onSpecial, iconPaint)
             }
             // The path is already Gboard's: its point reaches further left than its body to the right.
-            KeyType.DELETE -> KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.DELETE, cx, cy, unit, onSpecial, iconPaint)
+            KeyType.DELETE -> KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.DELETE, cx, cy, unit, if (padDelete) theme.onPadDeleteKey else onSpecial, iconPaint)
             KeyType.EMOJI -> KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.EMOJI, cx, cy - 0.5f * unit, unit, theme.ink, iconPaint)
             KeyType.LANGUAGE -> KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.GLOBE, cx, cy, unit, theme.ink, iconPaint)
             KeyType.TO_NUMBERS -> {
@@ -511,7 +523,11 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             else -> {
                 // ?123, ABC, =\<, *# and the pad's 123: medium-weight caps centred on the key, at the size
                 // and spacing of Gboard's ink where it was measured ([labelFits]).
-                labelPaint.color = if (layout.padStyle && !special) theme.ink else onSpecial
+                labelPaint.color = when {
+                    mode -> theme.onModeKey
+                    layout.padStyle && !special -> theme.ink
+                    else -> onSpecial
+                }
                 // The phone pad's "* #" key uses regular symbols at near-digit size.
                 labelPaint.typeface = if (layout.padStyle && key.type == KeyType.TO_MORE_SYMBOLS) theme.keyLabelFace else theme.keyLabelMediumFace
                 val fit = labelFitOf(slot)
@@ -550,6 +566,21 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             drawBottomSymbol(canvas, label, cx, cy, unit)
             return
         }
+        if (label == "_" && !layout.padStyle) {
+            // The key font's underscore is heavier and 4 px higher than Gboard's.
+            KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.UNDERSCORE, cx, cy, unit, labelPaint.color, iconPaint, KeyLabels.textGlyphWeight(KeyGlyphs.Glyph.UNDERSCORE, theme.dark))
+            return
+        }
+        if (layout.padStyle && label == "–") {
+            // The font's dash is a pixel wider and sits higher than Gboard's.
+            KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.PAD_DASH, cx, cy, unit, labelPaint.color, iconPaint, KeyLabels.textGlyphWeight(KeyGlyphs.Glyph.PAD_DASH, theme.dark))
+            return
+        }
+        if (layout.padStyle && label == ",") {
+            // Gboard's pad comma is a slanted wedge, not the font's curled comma.
+            KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.PAD_COMMA, cx, cy, unit, labelPaint.color, iconPaint, KeyLabels.textGlyphWeight(KeyGlyphs.Glyph.PAD_COMMA, theme.dark))
+            return
+        }
         if (label == "✓") {
             // The fallback font's check is a heavy brush mark; Gboard's is a thin stroke.
             KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.CHECK, cx, cy, unit, labelPaint.color, iconPaint, KeyLabels.textGlyphWeight(KeyGlyphs.Glyph.CHECK, theme.dark))
@@ -581,12 +612,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             labelPaint.textSize = text.letterSize * text.copyrightScale
             canvas.drawText(label, cx, cy + text.letterCap / 2f + text.copyrightRise * text.letterSize, labelPaint)
         } else if (sub == null) {
-            val dy = when {
-                label == "¢" -> KeyLabels.CENT_DY * unit
-                // The pads' dash sits lower than the font's, at Gboard's height.
-                layout.padStyle && label == "–" -> KeyLabels.PAD_DASH_DY * unit
-                else -> 0f
-            }
+            val dy = if (label == "¢") KeyLabels.CENT_DY * unit else 0f
             canvas.drawText(label, cx + inkDx, baseline + dy, labelPaint)
         } else {
             // Phone pad: digit left of centre ("1" too), its letters right of it in the hint colour (the
@@ -625,7 +651,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                 val s = KeyLabels.bottomSymbolScale(label)
                 labelPaint.textSize = text.letterSize * s
                 val dy = if (label == "<" || label == ">") KeyLabels.ANGLE_BRACKET_DY * unit else 0f
-                canvas.drawText(label, cx, cy + text.letterCap / 2f * s + dy, labelPaint)
+                canvas.drawText(label, cx + KeyLabels.BOTTOM_SYMBOL_DX * unit, cy + text.letterCap / 2f * s + dy, labelPaint)
             }
         }
     }

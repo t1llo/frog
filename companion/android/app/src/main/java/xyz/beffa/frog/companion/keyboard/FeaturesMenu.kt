@@ -257,10 +257,10 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
         canvas.drawColor(theme.background)
         val cy = rowCenterY
 
-        // Back circle where ⊞ was.
-        paint.color = if (pressed == Target.Back) theme.pressedSpecialKey else theme.specialKey
+        // Back circle where ⊞ was, in the ?123 key's colours (Gboard: #C0C6DC with a #151B2C arrow in both themes).
+        paint.color = if (pressed == Target.Back) theme.pressedModeKey else theme.modeKey
         canvas.drawCircle(leftAnchorX, cy, theme.dp(17f) * controlScale, paint)
-        ToolbarIcons.draw(canvas, ToolbarIcons.Kind.BACK, leftAnchorX, cy, theme.dp(22.4f) * controlScale, theme.onSpecialKey, iconPaint)
+        ToolbarIcons.draw(canvas, ToolbarIcons.Kind.BACK, leftAnchorX, cy, theme.dp(22.4f) * controlScale, theme.onModeKey, iconPaint)
 
         // The bar's tools on tiles.
         val dragging = dragTool

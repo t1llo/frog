@@ -1,8 +1,11 @@
 package xyz.beffa.frog.companion.keyboard
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -63,7 +66,7 @@ class LabelMetricsTest {
 
     @Test
     fun narrowerTargetTightensTheSpacing() {
-        // ?123 is 87 px wide on the bottom row and 96 px on symbols page 2, at the same 34 px height.
+        // ?123 is 86 px wide on the bottom row and 96 px on symbols page 2, at about the same height.
         val glyphs = listOf(
             Glyph(40f, -740f, 470f, 10f, 520f), Glyph(60f, -720f, 330f, 0f, 520f),
             Glyph(40f, -730f, 470f, 0f, 520f), Glyph(35f, -730f, 480f, 10f, 520f),
@@ -104,13 +107,39 @@ class LabelMetricsTest {
         assertNotNull(more)
         assertEquals(73f, more!!.width, 0f)
         assertEquals(37f, more.height, 0f)
-        // ?123 is asked 1 px wider than Gboard's 87 / 96 px: hinted at key size it draws up to 1 px narrower.
-        assertEquals(88f, KeyLabels.modifierBox(KeyType.TO_SYMBOLS, "?123", bottomRow = true)!!.width, 0f)
+        // Gboard's bottom-row ?123 is 86 x 33 px on light and 90 x 34 on dark, on the same #C0C6DC key;
+        // symbols page 2's is 96 px (asked 1 px wider: hinted at key size it draws up to 1 px narrower).
+        val light = KeyLabels.modifierBox(KeyType.TO_SYMBOLS, "?123", bottomRow = true)!!
+        assertEquals(86f, light.width, 0f)
+        assertEquals(33f, light.height, 0f)
+        val dark = KeyLabels.modifierBox(KeyType.TO_SYMBOLS, "?123", bottomRow = true, darkModeKey = true)!!
+        assertEquals(90.5f, dark.width, 0f)
+        assertEquals(34f, dark.height, 0f)
         assertEquals(97f, KeyLabels.modifierBox(KeyType.TO_SYMBOLS, "?123", bottomRow = false)!!.width, 0f)
-        assertEquals(34f, KeyLabels.modifierBox(KeyType.TO_LETTERS, "ABC", bottomRow = true)!!.height, 0f)
+        assertEquals(97f, KeyLabels.modifierBox(KeyType.TO_SYMBOLS, "?123", bottomRow = false, darkModeKey = true)!!.width, 0f)
+        // ABC is 88 x 34 in both themes: asked half a pixel taller, its outline adding to the face.
+        val abc = KeyLabels.modifierBox(KeyType.TO_LETTERS, "ABC", bottomRow = true)!!
+        assertEquals(34.5f, abc.height, 0f)
+        assertSame(abc, KeyLabels.modifierBox(KeyType.TO_LETTERS, "ABC", bottomRow = true, darkModeKey = true))
         // Labels Gboard has no measurement for keep the plain modifier size.
         assertNull(KeyLabels.modifierBox(KeyType.TO_LETTERS, "123", bottomRow = true))
         assertNull(KeyLabels.modifierBox(KeyType.TO_MORE_SYMBOLS, "*#", bottomRow = true))
+    }
+
+    @Test
+    fun onlyGboardsDarkModeKeyTakesTheLargerQuestionLabel() {
+        fun darkModeKey(style: KeyboardThemeStyle, dark: Boolean): Boolean {
+            val p = KeyboardPalettes.fixedPalette(style, dark)
+            return KeyLabels.darkModeKey(dark, p.modeKey, p.specialKey)
+        }
+        // Clean (and Dynamic Color, which reads the same roles from the wallpaper) on dark.
+        assertTrue(darkModeKey(KeyboardThemeStyle.CLEAN, dark = true))
+        assertFalse(darkModeKey(KeyboardThemeStyle.CLEAN, dark = false))
+        // Every other dark theme draws ?123 on its function key, at the measured light size.
+        val others = KeyboardThemeStyle.entries.filter { it != KeyboardThemeStyle.CLEAN && it != KeyboardThemeStyle.DYNAMIC && !it.isMine }
+        for (style in others) for (dark in listOf(false, true)) assertFalse(style.id, darkModeKey(style, dark))
+        val mine = KeyboardPalettes.customPalette(MyTheme(0xFF202124.toInt(), 0xFF3C4043.toInt(), 0xFF8AB4F8.toInt()))
+        assertFalse(KeyLabels.darkModeKey(true, mine.modeKey, mine.specialKey))
     }
 
     @Test
@@ -195,8 +224,11 @@ class LabelMetricsTest {
 
     @Test
     fun textStandInGlyphsAreHeavierOnDark() {
-        // Gboard draws , ✓ π ∆ as text, which renders heavier light on dark than a path does.
-        val standIns = listOf(KeyGlyphs.Glyph.COMMA, KeyGlyphs.Glyph.CHECK, KeyGlyphs.Glyph.PI, KeyGlyphs.Glyph.DELTA)
+        // Gboard draws , ✓ π ∆ _ and the pads' comma and dash as text, which renders heavier light on dark than a path does.
+        val standIns = listOf(
+            KeyGlyphs.Glyph.COMMA, KeyGlyphs.Glyph.CHECK, KeyGlyphs.Glyph.PI, KeyGlyphs.Glyph.DELTA,
+            KeyGlyphs.Glyph.PAD_COMMA, KeyGlyphs.Glyph.UNDERSCORE, KeyGlyphs.Glyph.PAD_DASH,
+        )
         for (g in standIns) {
             val light = KeyLabels.textGlyphWeight(g, dark = false)
             val dark = KeyLabels.textGlyphWeight(g, dark = true)
@@ -209,6 +241,17 @@ class LabelMetricsTest {
             assertEquals(0f, KeyLabels.textGlyphWeight(g, dark = true), 0f)
             assertEquals(0f, KeyLabels.textGlyphWeight(g, dark = false), 0f)
         }
+    }
+
+    @Test
+    fun cornerHintOneSitsFurthestIn() {
+        // Gboard's "1" ends 2.75 px short of the other hints' flush-right ink, its "2" and "5" a little.
+        assertEquals(-2.75f, KeyLabels.hintDx("1"), 0f)
+        for (h in listOf("2", "3", "4", "5", "6", "7", "8", "9", "0", "é")) {
+            val dx = KeyLabels.hintDx(h)
+            assert(dx > KeyLabels.hintDx("1") && dx <= 0f) { "$h: $dx" }
+        }
+        assertEquals(0f, KeyLabels.hintDx("0"), 0f)
     }
 
     @Test

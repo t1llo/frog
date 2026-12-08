@@ -130,8 +130,7 @@ fun ThemeScreen(onBack: () -> Unit) {
         if (!dynamicAvailable) {
             null
         } else {
-            val p = KeyboardPalettes.dynamicPalette(context, darkPage)
-            ThemeCatalog.Swatch(p.background, p.key, p.enterKey)
+            ThemeCatalog.swatchOf(KeyboardThemeStyle.DYNAMIC, KeyboardPalettes.dynamicPalette(context, darkPage), darkPage)
         }
     }
     val cards = remember(dynamicAvailable) { ThemeCatalog.cards(dynamicAvailable) }
@@ -510,9 +509,9 @@ private fun Modifier.themeThumbnail(
             drawRect(Color(swatch.background))
             if (darkHalf != null) clipRect(left = w / 2) { drawRect(Color(darkHalf.background)) }
         }
-        drawRoundRect(Color(swatch.key), pillTopLeft, pillSize, pillCorner)
+        drawRoundRect(Color(swatch.bar), pillTopLeft, pillSize, pillCorner)
         if (darkHalf != null) {
-            clipRect(left = w / 2) { drawRoundRect(Color(darkHalf.key), pillTopLeft, pillSize, pillCorner) }
+            clipRect(left = w / 2) { drawRoundRect(Color(darkHalf.bar), pillTopLeft, pillSize, pillCorner) }
         }
         drawRoundRect(Color((darkHalf ?: swatch).enter), enterTopLeft, enterSize, enterCorner)
         if (letters != null) {

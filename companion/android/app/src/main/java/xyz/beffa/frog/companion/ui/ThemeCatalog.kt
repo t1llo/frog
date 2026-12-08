@@ -15,8 +15,11 @@ import xyz.beffa.frog.companion.keyboard.MyTheme
 object ThemeCatalog {
     enum class Section(val title: String) { MINE("My themes"), DEFAULT("Default"), COLORS("Colors") }
 
-    /** A thumbnail's three colours: the keyboard background, a key (the space bar) and the enter key. */
-    data class Swatch(val background: Int, val key: Int, val enter: Int)
+    /**
+     * A thumbnail's colours: the keyboard background, a key, the enter key and the space bar ([bar],
+     * the key colour unless the card says otherwise).
+     */
+    data class Swatch(val background: Int, val key: Int, val enter: Int, val bar: Int = key)
 
     data class Card(
         val style: KeyboardThemeStyle,
@@ -32,8 +35,11 @@ object ThemeCatalog {
         /** System Auto's thumbnail is split down the middle: light on the left, dark on the right. */
         val split: Boolean get() = style == KeyboardThemeStyle.SYSTEM
 
-        /** The thumbnail on a light or dark page; themes with one look ignore [darkPage]. */
-        fun swatch(darkPage: Boolean): Swatch = if (style.fixedDark ?: darkPage) dark else light
+        /**
+         * The thumbnail on a light or dark page; themes with one look ignore [darkPage], and a [split]
+         * card's left half is [light] on both pages (its right half is [dark]).
+         */
+        fun swatch(darkPage: Boolean): Swatch = if (!split && (style.fixedDark ?: darkPage)) dark else light
     }
 
     /** Default section order; Dynamic Color only exists with Material You (Android 12+). */
@@ -69,10 +75,19 @@ object ThemeCatalog {
         KeyboardThemeStyle.VIOLET,
     )
 
-    fun swatchOf(style: KeyboardThemeStyle, dark: Boolean): Swatch {
-        val p = KeyboardPalettes.fixedPalette(style, dark)
-        return Swatch(background = p.background, key = p.key, enter = p.enterKey)
-    }
+    fun swatchOf(style: KeyboardThemeStyle, dark: Boolean): Swatch = swatchOf(style, KeyboardPalettes.fixedPalette(style, dark), dark)
+
+    /**
+     * [style]'s thumbnail in the colours of [p], its [dark] or light palette. Gboard's Dynamic Color
+     * card draws its space bar in the ?123 key's tone on the light card (accent2 200) and in the key
+     * colour on the dark one; its enter dot is the Enter key's accent1 200 in both.
+     */
+    internal fun swatchOf(style: KeyboardThemeStyle, p: KeyboardPalettes.Palette, dark: Boolean): Swatch = Swatch(
+        background = p.background,
+        key = p.key,
+        enter = p.enterKey,
+        bar = if (style == KeyboardThemeStyle.DYNAMIC && !dark) p.modeKey else p.key,
+    )
 
     /** A "My themes" thumbnail: exactly the colours the keyboard draws. */
     fun swatchOf(theme: MyTheme): Swatch {

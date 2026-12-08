@@ -140,13 +140,13 @@ class ResizePanel(context: Context, private val theme: KeyboardTheme, private va
         paint.color = when {
             primary && isPressed -> ColorUtils.blendARGB(theme.accent, theme.ink, 0.15f)
             primary -> theme.accent
-            isPressed -> theme.pressedSpecialKey
-            else -> theme.specialKey
+            isPressed -> theme.pressedPanelTonal
+            else -> theme.panelTonal
         }
         canvas.drawRoundRect(r, r.height() / 2f, r.height() / 2f, paint)
         textPaint.typeface = theme.keyMediumFace
         textPaint.textSize = theme.sp(14f)
-        textPaint.color = if (primary) theme.onAccent else theme.onSpecialKey
+        textPaint.color = if (primary) theme.onAccent else theme.onPanelTonal
         textPaint.getFontMetrics(fm)
         canvas.drawText(label, r.centerX(), r.centerY() - (fm.ascent + fm.descent) / 2f, textPaint)
     }

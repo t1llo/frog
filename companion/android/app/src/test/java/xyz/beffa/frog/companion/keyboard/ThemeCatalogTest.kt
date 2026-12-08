@@ -125,17 +125,48 @@ class ThemeCatalogTest {
     }
 
     @Test
+    fun systemAutoIsSplitLightAndDarkOnBothPages() {
+        // Gboard's card is half #F0F4F9, half #1E1F20 on the light and the dark page alike.
+        val auto = ThemeCatalog.cards(dynamicAvailable = true).first { it.id == "system" }
+        val light = swatch(0xFFF0F4F9, 0xFFFFFFFF, 0xFF0B57D0)
+        val dark = swatch(0xFF1E1F20, 0xFF444746, 0xFFA8C7FA)
+        for (darkPage in listOf(false, true)) {
+            assertEquals("left half, dark page $darkPage", light, auto.swatch(darkPage))
+            assertEquals("right half", dark, auto.dark)
+        }
+    }
+
+    @Test
     fun dynamicCardFallsBackToMaterialBaseline() {
         val card = ThemeCatalog.cards(dynamicAvailable = true).first { it.id == "dynamic" }
-        assertEquals(swatch(0xFFEEEDF4, 0xFFFFFFFF, 0xFFDCE2F9), card.swatch(darkPage = false))
-        assertEquals(swatch(0xFF1E1F25, 0xFF33343A, 0xFF404659), card.swatch(darkPage = true))
+        // Gboard's Dynamic Color card: a #C0C6DC bar on the light card, the #33343A key on the dark
+        // one, and a #B0C6FF enter dot on both.
+        assertEquals(ThemeCatalog.Swatch(0xFFEEEDF4.toInt(), 0xFFFFFFFF.toInt(), 0xFFB0C6FF.toInt(), bar = 0xFFC0C6DC.toInt()), card.swatch(darkPage = false))
+        assertEquals(swatch(0xFF1E1F25, 0xFF33343A, 0xFFB0C6FF), card.swatch(darkPage = true))
+        assertEquals(0xFF33343A.toInt(), card.swatch(darkPage = true).bar)
+    }
+
+    @Test
+    fun dynamicCardBarIsTheModeKeyOnLightAndTheKeyOnDark() {
+        fun sys(id: Int): Int = 0xFF000000.toInt() or (id and 0x00FFFFFF)
+        val light = ThemeCatalog.swatchOf(KeyboardThemeStyle.DYNAMIC, KeyboardPalettes.dynamicPalette(false, 34, ::sys), dark = false)
+        assertEquals(sys(android.R.color.system_accent2_200), light.bar)
+        assertEquals(sys(android.R.color.system_accent1_200), light.enter)
+        val dark = ThemeCatalog.swatchOf(KeyboardThemeStyle.DYNAMIC, KeyboardPalettes.dynamicPalette(true, 34, ::sys), dark = true)
+        assertEquals(sys(android.R.color.system_surface_container_highest_dark), dark.bar)
+        assertEquals(sys(android.R.color.system_accent1_200), dark.enter)
+        // Every other card's bar is its key colour.
+        for (card in ThemeCatalog.cards(dynamicAvailable = true).filter { it.style != KeyboardThemeStyle.DYNAMIC }) {
+            assertEquals(card.id, card.light.key, card.light.bar)
+            assertEquals(card.id, card.dark.key, card.dark.bar)
+        }
     }
 
     @Test
     fun colourCardsMatchTheirKeyboardPalettes() {
         val expected = mapOf(
             "frog" to (swatch(0xFFEBF0EC, 0xFFFFFFFF, 0xFF4E895B) to swatch(0xFF1B1E1C, 0xFF2F3430, 0xFF4E895B)),
-            "clean" to (swatch(0xFFEEEDF4, 0xFFFFFFFF, 0xFFDCE2F9) to swatch(0xFF1E1F25, 0xFF33343A, 0xFF404659)),
+            "clean" to (swatch(0xFFEEEDF4, 0xFFFFFFFF, 0xFFB0C6FF) to swatch(0xFF1E1F25, 0xFF33343A, 0xFFB0C6FF)),
             "amoled" to (swatch(0xFFF4F5F7, 0xFFFFFFFF, 0xFFE3E6EC) to swatch(0xFF000000, 0xFF1D1E22, 0xFF2D313B)),
             "sage" to (swatch(0xFFE8F0EA, 0xFFFCFEFC, 0xFFD1E4D6) to swatch(0xFF171D19, 0xFF2A332D, 0xFF34473A)),
             "mist" to (swatch(0xFFE3E9EC, 0xFFF7F9FA, 0xFF1F7A70) to null),
@@ -166,7 +197,8 @@ class ThemeCatalogTest {
         for (style in KeyboardThemeStyle.entries) {
             for (dark in listOf(false, true)) {
                 val p = KeyboardPalettes.fixedPalette(style, dark)
-                assertEquals(ThemeCatalog.Swatch(p.background, p.key, p.enterKey), ThemeCatalog.swatchOf(style, dark))
+                val bar = if (style == KeyboardThemeStyle.DYNAMIC && !dark) p.modeKey else p.key
+                assertEquals(ThemeCatalog.Swatch(p.background, p.key, p.enterKey, bar), ThemeCatalog.swatchOf(style, dark))
             }
         }
     }

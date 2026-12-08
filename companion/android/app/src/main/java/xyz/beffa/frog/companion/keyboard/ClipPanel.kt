@@ -221,8 +221,8 @@ class ClipPanel(
     init {
         val container = systemColor(if (theme.dark) android.R.color.system_accent1_700 else android.R.color.system_accent1_100)
         val onContainer = systemColor(if (theme.dark) android.R.color.system_accent1_100 else android.R.color.system_accent1_700)
-        tipCircle = container ?: theme.specialKey
-        tipGlyph = ColorUtils.blendARGB(tipCircle, onContainer ?: theme.onSpecialKey, 0.8f)
+        tipCircle = container ?: theme.panelTonal
+        tipGlyph = ColorUtils.blendARGB(tipCircle, onContainer ?: theme.onPanelTonal, 0.8f)
     }
 
     /** A Material You system colour, only for the Dynamic Color theme (the others keep their own). */
@@ -747,7 +747,7 @@ class ClipPanel(
                 it.draw(canvas)
                 canvas.restore()
             }
-            fill.color = if (pillPressed) theme.pressedSpecialKey else theme.specialKey
+            fill.color = if (pillPressed) theme.pressedPanelTonal else theme.panelTonal
             val pr = pill.height() / 2f
             canvas.drawRoundRect(pill, pr, pr, fill)
             pillPaint.getFontMetrics(fm)
