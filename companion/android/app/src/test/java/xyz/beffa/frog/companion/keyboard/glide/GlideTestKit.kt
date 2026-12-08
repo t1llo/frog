@@ -1,8 +1,11 @@
 package xyz.beffa.frog.companion.keyboard.glide
 
 import xyz.beffa.frog.companion.keyboard.FieldKind
+import xyz.beffa.frog.companion.keyboard.KeyBox
 import xyz.beffa.frog.companion.keyboard.KeyLayout
 import xyz.beffa.frog.companion.keyboard.KeyType
+import xyz.beffa.frog.companion.keyboard.KeyboardGeometry
+import xyz.beffa.frog.companion.keyboard.KeyboardMetrics
 import xyz.beffa.frog.companion.keyboard.Layouts
 import xyz.beffa.frog.companion.keyboard.Lexicon
 import java.io.File
@@ -215,4 +218,72 @@ object GlideTestKit {
 
     fun decode(decoder: GestureDecoder, kb: GlideKeyboard, trace: Trace, context: GestureDecoder.Context? = null): List<String> =
         decoder.decode(kb, trace.xs, trace.ys, trace.size, context).map { it.word }
+
+    /** Top of the key area on the 1080 x 2412 px capture phone: keyboard top 1515 plus the 156 px strip. */
+    const val CAPTURE_KEYS_TOP = 1515f + 156f
+
+    /**
+     * The letter keys exactly as KeyboardView hands them to glide typing on the capture phone (1080 px
+     * wide, 360 dp at 480 dpi, Normal height, no number row): [KeyboardGeometry]'s key faces, the
+     * pitch between neighbouring face centres and between rows.
+     */
+    fun captureKeyboard(): GlideKeyboard {
+        val layout = Layouts.letters(FieldKind.TEXT, numberRow = false)
+        val grid = KeyboardGeometry.layout(layout, 1080, KeyboardMetrics(density = 3f, widthDp = 360f, heightDp = 804f))
+        val b = GlideKeyboard.Builder()
+        var pitch = 0f
+        var rowPitch = 0f
+        var firstRowY = Float.NaN
+        layout.rows.forEachIndexed { r, row ->
+            var prev: KeyBox? = null
+            row.forEachIndexed { i, key ->
+                val box = grid.rows[r][i]
+                if (key.type != KeyType.CHAR || key.text.length != 1 || !key.text[0].isLetter()) {
+                    prev = null
+                    return@forEachIndexed
+                }
+                b.add(key.text[0], box.face.centerX, box.face.centerY)
+                val p = prev
+                if (p != null && pitch == 0f) pitch = box.face.centerX - p.face.centerX
+                if (firstRowY.isNaN()) firstRowY = box.face.centerY
+                else if (rowPitch == 0f && box.face.centerY > firstRowY + 1f) rowPitch = box.face.centerY - firstRowY
+                prev = box
+            }
+        }
+        return b.build(pitch, rowPitch)!!
+    }
+
+    /** One path of `glide/eval_paths.tsv` (see tools/gen_glide_fixture.py), in [captureKeyboard] pixels. */
+    class EvalPath(val set: String, val word: String, val seed: Int, val xs: FloatArray, val ys: FloatArray) {
+        val size get() = xs.size
+    }
+
+    /**
+     * The eval paths keyboard_quality.py glides on the emulator, as GlideInput would record them: moved
+     * into key-area pixels and thinned to samples at least [minStep] apart (a twelfth of a key, as
+     * GlideInput does), the lift always kept.
+     */
+    fun evalPaths(minStep: Float = captureKeyboard().keyWidth / 12f): List<EvalPath> {
+        val stream = GlideTestKit::class.java.getResourceAsStream("/glide/eval_paths.tsv") ?: error("glide/eval_paths.tsv not on the test classpath")
+        return stream.bufferedReader().useLines { parseEvalPaths(it, minStep) }
+    }
+
+    /** Eval paths in the format of `glide/eval_paths.tsv`, from any source. */
+    fun parseEvalPaths(lines: Sequence<String>, minStep: Float = captureKeyboard().keyWidth / 12f): List<EvalPath> =
+        lines.filter { it.isNotBlank() && !it.startsWith("#") }.map { line ->
+            val (set, word, seed, points) = line.split('\t')
+            val xs = ArrayList<Float>()
+            val ys = ArrayList<Float>()
+            val pts = points.split(' ')
+            pts.forEachIndexed { i, p ->
+                val (x, y) = p.split(',').map { it.toFloat() }
+                val ky = y - CAPTURE_KEYS_TOP
+                val last = i == pts.lastIndex
+                if (xs.isEmpty() || last || hypot(x - xs.last(), ky - ys.last()) >= minStep) {
+                    xs.add(x)
+                    ys.add(ky)
+                }
+            }
+            EvalPath(set, word, seed.toInt(), xs.toFloatArray(), ys.toFloatArray())
+        }.toList()
 }
