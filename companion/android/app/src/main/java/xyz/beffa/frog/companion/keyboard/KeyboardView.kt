@@ -202,8 +202,8 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         text.glyphUnit = unit
         // A regular row's face (the number row on top is shorter).
         val faceH = slots.getOrNull(slots.size / 2)?.firstOrNull()?.face?.height() ?: (121f * unit)
-        val regular = theme.keyFace
-        val medium = theme.keyMediumFace
+        val regular = theme.keyLabelFace
+        val medium = theme.keyLabelMediumFace
         val capR = capRatio(regular)
         val capM = capRatio(medium)
         val pad = layout.padStyle
@@ -211,19 +211,18 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         text.letterCap = min(if (pad) 65f * unit else 50f * unit, faceH * if (pad) 0.5f else 0.42f)
         text.letterSize = text.letterCap / capR
         text.letterX = xRatio(regular) * text.letterSize
-        text.hintCap = 23f * unit
-        text.hintSize = text.hintCap / capR
+        // Corner hints are medium digits.
+        text.hintCap = KeyLabels.HINT_CAP * unit
+        text.hintSize = text.hintCap / capM
         text.modCap = 33f * unit
         text.modSize = text.modCap / capM
-        text.numKeyCap = 30f * unit
-        text.numKeySize = text.numKeyCap / capRatio(theme.keyBoldFace)
         text.subCap = 29f * unit
         text.subSize = text.subCap / capR
         text.captionCap = KeyLabels.PAD_CAPTION_CAP * unit
         text.captionSize = text.captionCap / capR
-        text.padSymCap = 41f * unit
-        text.padSymSize = text.padSymCap / capR
         text.spaceSize = m.glyph(13f)
+        // Page-switch labels, the 12/34 key and the phone pad's "* #" are fitted to Gboard's ink boxes.
+        computeLabelFits(medium, regular, unit)
         // The phone pad's "+": sized and placed by its own ink, whatever the face draws it like.
         ratioPaint.typeface = regular
         ratioPaint.textSize = 1000f
@@ -245,13 +244,82 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
 
     private val ratioPaint = Paint()
 
-    /** Per slot ([Slot.row], [Slot.col]): how far a pad label is drawn right of its anchor so its ink is centred there. */
-    private var padInkDx: Array<FloatArray> = emptyArray()
+    /** Per slot ([Slot.row], [Slot.col]): a page-switch label fitted to Gboard's ink box, or null. */
+    private var labelFits: Array<Array<LabelFit?>> = emptyArray()
 
-    /** [padInkDx] for [slot], without boxing (this runs per key in onDraw). */
-    private fun padInkDxOf(slot: Slot): Float {
-        val row = padInkDx.getOrNull(slot.row) ?: return 0f
+    /** [labelFits] for [slot], without boxing (this runs per key in onDraw). */
+    private fun labelFitOf(slot: Slot): LabelFit? {
+        val row = labelFits.getOrNull(slot.row) ?: return null
+        return if (slot.col < row.size) row[slot.col] else null
+    }
+
+    /**
+     * Fits the labels Gboard draws at their own sizes ([KeyLabels.modifierBox], the 12/34 key and the
+     * phone pad's "* #") from their ink bounds in [medium] / [regular] at 1000 px. Runs per layout.
+     */
+    private fun computeLabelFits(medium: android.graphics.Typeface, regular: android.graphics.Typeface, unit: Float) {
+        val pad = layout.padStyle
+        labelFits = Array(slots.size) { r ->
+            Array(slots[r].size) { c ->
+                val slot = slots[r][c]
+                val label = slot.key.label ?: slot.key.text
+                when {
+                    pad && slot.key.type == KeyType.TO_MORE_SYMBOLS -> fitLabel(label, regular, KeyLabels.PAD_SYMBOLS_KEY, unit)
+                    pad -> null
+                    else -> KeyLabels.modifierBox(slot.key.type, label, bottomRow = r == slots.lastIndex)?.let { fitLabel(label, medium, it, unit) }
+                }
+            }
+        }
+        text.numKeyTop = fitLabel(NUM_KEY_TOP, medium, KeyLabels.NUM_KEY_TOP, unit)
+        text.numKeyBottom = fitLabel(NUM_KEY_BOTTOM, medium, KeyLabels.NUM_KEY_BOTTOM, unit)
+    }
+
+    private fun fitLabel(label: String, face: android.graphics.Typeface, box: LabelBox, unit: Float): LabelFit {
+        ratioPaint.typeface = face
+        ratioPaint.textSize = 1000f
+        ratioPaint.letterSpacing = 0f
+        ratioPaint.getTextBounds(label, 0, label.length, textBounds)
+        val advance = ratioPaint.measureText(label)
+        return LabelFitter.fit(
+            textBounds.left.toFloat(), textBounds.top.toFloat(), textBounds.right.toFloat(), textBounds.bottom.toFloat(),
+            advance, 1000f, label.codePointCount(0, label.length), box, unit,
+        )
+    }
+
+    /** Draws [label] as [fit] places it on a key centred at ([cx], [cy]); [labelPaint] carries the colour. */
+    private fun drawFitted(canvas: Canvas, label: String, fit: LabelFit, cx: Float, cy: Float) {
+        labelPaint.textSize = fit.textSize
+        labelPaint.letterSpacing = fit.letterSpacing
+        if (fit.stroke > 0f) {
+            labelPaint.style = Paint.Style.FILL_AND_STROKE
+            labelPaint.strokeWidth = fit.stroke
+            labelPaint.strokeJoin = Paint.Join.ROUND
+        }
+        canvas.drawText(label, cx + fit.dx, cy + fit.baselineDy, labelPaint)
+        labelPaint.style = Paint.Style.FILL
+        labelPaint.letterSpacing = 0f
+    }
+
+    /**
+     * Per slot ([Slot.row], [Slot.col]): how far a single-glyph label is drawn right of its anchor so its
+     * ink, not its advance, is centred there, as Gboard centres every key glyph (an "R" or a "k" has
+     * more room right of its stem); [upperInkDx] for the Shift form. At the letter size.
+     */
+    private var labelInkDx: Array<FloatArray> = emptyArray()
+    private var upperInkDx: Array<FloatArray> = emptyArray()
+
+    /** [labelInkDx] or [upperInkDx] for [slot], without boxing (this runs per key in onDraw). */
+    private fun inkDxOf(slot: Slot, upper: Boolean): Float {
+        val row = (if (upper) upperInkDx else labelInkDx).getOrNull(slot.row) ?: return 0f
         return if (slot.col < row.size) row[slot.col] else 0f
+    }
+
+    /** How far [s] (one glyph) is drawn right of an anchor for its ink to be centred there, at 1000 px. */
+    private fun inkCentreDx(s: String): Float {
+        if (s.isEmpty() || s.codePointCount(0, s.length) != 1) return 0f
+        ratioPaint.getTextBounds(s, 0, s.length, textBounds)
+        if (textBounds.isEmpty) return 0f
+        return KeyLabels.inkCentreDx(textBounds.left.toFloat(), textBounds.right.toFloat(), ratioPaint.measureText(s))
     }
 
     private fun capRatio(face: android.graphics.Typeface): Float = glyphRatio(face, "H", 0.711f)
@@ -266,27 +334,27 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
     }
 
     private fun computeSlotLabels() {
-        hintPaint.typeface = theme.keyMediumFace
+        hintPaint.typeface = theme.keyLabelMediumFace
         hintPaint.textSize = text.hintSize
-        labelPaint.typeface = theme.keyFace
+        labelPaint.typeface = theme.keyLabelFace
         labelPaint.textSize = text.letterSize
-        val pad = layout.padStyle
-        padInkDx = Array(slots.size) { r -> FloatArray(slots[r].size) }
+        labelInkDx = Array(slots.size) { r -> FloatArray(slots[r].size) }
+        upperInkDx = Array(slots.size) { r -> FloatArray(slots[r].size) }
+        ratioPaint.typeface = theme.keyLabelFace
+        ratioPaint.textSize = 1000f
+        ratioPaint.letterSpacing = 0f
+        val inkScale = text.letterSize / 1000f
         for (row in slots) for (slot in row) {
-            if (pad && slot.key.type == KeyType.CHAR) {
-                // Pad glyphs are centred by their ink, as Gboard's are (a "1" has more room left of its stem).
-                val s = slot.key.label ?: slot.key.text
-                if (s.length == 1) {
-                    labelPaint.getTextBounds(s, 0, 1, textBounds)
-                    padInkDx[slot.row][slot.col] = labelPaint.measureText(s) / 2f - (textBounds.left + textBounds.right) / 2f
-                }
-            }
             val key = slot.key
             val base = key.label ?: key.text
             slot.label = base
             slot.upper = if (key.type == KeyType.CHAR && layout.name == "letters" && base != "ß") base.uppercase(locale) else base
             slot.lowercaseLetter = base.length == 1 && base[0].isLowerCase()
             slot.upperLetter = base.length == 1 && slot.upper.length == 1 && slot.upper[0].isUpperCase()
+            if (key.type == KeyType.CHAR) {
+                labelInkDx[slot.row][slot.col] = inkCentreDx(slot.label) * inkScale
+                upperInkDx[slot.row][slot.col] = inkCentreDx(slot.upper) * inkScale
+            }
             slot.hintDx = key.hint?.let { hint ->
                 // Right-align the glyph's ink, not its advance, 6.5 reference px inside the face.
                 hintPaint.getTextBounds(hint, 0, hint.length, textBounds)
@@ -378,18 +446,14 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             }
             // The path is already Gboard's: its point reaches further left than its body to the right.
             KeyType.DELETE -> KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.DELETE, cx, cy, unit, onSpecial, iconPaint)
-            KeyType.EMOJI -> KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.EMOJI, cx - 0.5f * unit, cy - 0.5f * unit, unit, theme.ink, iconPaint)
+            KeyType.EMOJI -> KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.EMOJI, cx, cy - 0.5f * unit, unit, theme.ink, iconPaint)
             KeyType.LANGUAGE -> KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.GLOBE, cx, cy, unit, theme.ink, iconPaint)
             KeyType.TO_NUMBERS -> {
+                // Gboard's medium digits, spaced apart, fitted line by line ([KeyLabels.NUM_KEY_TOP]).
                 labelPaint.color = theme.ink
-                labelPaint.typeface = theme.keyBoldFace
-                labelPaint.textSize = text.numKeySize
-                labelPaint.letterSpacing = 0.1f
-                val half = text.numKeyCap / 2f
-                val lineOffset = 19.5f * unit
-                canvas.drawText(NUM_KEY_TOP, cx, cy - lineOffset + half, labelPaint)
-                canvas.drawText(NUM_KEY_BOTTOM, cx, cy + lineOffset + half, labelPaint)
-                labelPaint.letterSpacing = 0f
+                labelPaint.typeface = theme.keyLabelMediumFace
+                drawFitted(canvas, NUM_KEY_TOP, text.numKeyTop, cx, cy)
+                drawFitted(canvas, NUM_KEY_BOTTOM, text.numKeyBottom, cx, cy)
             }
             KeyType.ENTER -> {
                 val glyph = when (enterLook) {
@@ -418,19 +482,17 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                 }
             }
             else -> {
-                // ?123, ABC, =\<, *# and the pad's 123: medium-weight caps centred on the key.
+                // ?123, ABC, =\<, *# and the pad's 123: medium-weight caps centred on the key, at the size
+                // and spacing of Gboard's ink where it was measured ([labelFits]).
                 labelPaint.color = if (layout.padStyle && !special) theme.ink else onSpecial
-                if (layout.padStyle && key.type == KeyType.TO_MORE_SYMBOLS) {
-                    // The phone pad's "* #" key uses regular symbols at near-digit size.
-                    labelPaint.typeface = theme.keyFace
-                    labelPaint.textSize = text.padSymSize
-                    canvas.drawText(slot.label, cx, cy + text.padSymCap / 2f, labelPaint)
+                // The phone pad's "* #" key uses regular symbols at near-digit size.
+                labelPaint.typeface = if (layout.padStyle && key.type == KeyType.TO_MORE_SYMBOLS) theme.keyLabelFace else theme.keyLabelMediumFace
+                val fit = labelFitOf(slot)
+                if (fit != null) {
+                    drawFitted(canvas, slot.label, fit, cx, cy)
                 } else {
-                    labelPaint.typeface = theme.keyMediumFace
                     labelPaint.textSize = text.modSize
-                    labelPaint.letterSpacing = if (key.type == KeyType.TO_SYMBOLS && slot.row == slots.lastIndex) -0.02f else 0f
                     canvas.drawText(slot.label, cx, cy + text.modCap / 2f - unit, labelPaint)
-                    labelPaint.letterSpacing = 0f
                 }
             }
         }
@@ -449,7 +511,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         val label = if (shifted) slot.upper else slot.label
         labelPaint.color = if (special) theme.onSpecialKey else theme.ink
         labelPaint.alpha = alpha
-        labelPaint.typeface = theme.keyFace
+        labelPaint.typeface = theme.keyLabelFace
         val unit = text.glyphUnit
         if (label.length > 1) {
             // Multi-character faces ("Pause", "Wait") use the small caption size.
@@ -471,37 +533,54 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.PI, cx, cy, unit, labelPaint.color, iconPaint)
             return
         }
+        if (label == "∆") {
+            // Not in the key font either; the fallback face's is 8 px wider than Gboard's.
+            KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.DELTA, cx, cy, unit, labelPaint.color, iconPaint)
+            return
+        }
         // Digits in the (shorter) number row are drawn smaller, in proportion to the row.
         val scale = if (layout.hasNumberRow && slot.row == 0) KeyboardGeometry.NUMBER_ROW_WEIGHT else 1f
         labelPaint.textSize = text.letterSize * scale
         val lower = if (shifted) !slot.upperLetter && slot.lowercaseLetter else slot.lowercaseLetter
-        val baseline = if (lower) cy + (text.letterX / 2f + unit) * scale else cy + text.letterCap / 2f * scale
+        val baseline = when {
+            lower -> cy + (text.letterX / 2f + unit) * scale
+            layout.padStyle -> cy + text.letterCap / 2f * scale
+            else -> cy + (text.letterCap / 2f + KeyLabels.CAP_DY * unit) * scale
+        }
         val sub = key.sub
-        val inkDx = if (layout.padStyle) padInkDxOf(slot) else 0f
+        val inkDx = inkDxOf(slot, shifted) * scale
         if (label == "©") {
             // Small and raised like ® and ™ (the font's © is full size).
             labelPaint.textSize = text.letterSize * text.copyrightScale
             canvas.drawText(label, cx, cy + text.letterCap / 2f + text.copyrightRise * text.letterSize, labelPaint)
         } else if (sub == null) {
-            val dy = if (label == "¢") KeyLabels.CENT_DY * unit else 0f
+            val dy = when {
+                label == "¢" -> KeyLabels.CENT_DY * unit
+                // The pads' dash sits lower than the font's, at Gboard's height.
+                layout.padStyle && label == "–" -> KeyLabels.PAD_DASH_DY * unit
+                else -> 0f
+            }
             canvas.drawText(label, cx + inkDx, baseline + dy, labelPaint)
         } else {
-            // Phone pad: digit left of centre ("1" too), its letters (or a larger +) right of it in the hint colour.
+            // Phone pad: digit left of centre ("1" too), its letters right of it in the hint colour (the
+            // larger + in the digit's colour).
             canvas.drawText(label, KeyLabels.padDigitX(cx, label, unit) + inkDx, baseline, labelPaint)
-            labelPaint.color = theme.hintInk
-            labelPaint.alpha = alpha
             if (sub == "+") {
                 labelPaint.textSize = text.plusSize
                 canvas.drawText(sub, KeyLabels.padCaptionX(cx, unit), cy + text.plusBaselineDy, labelPaint)
             } else if (sub.isNotEmpty()) {
+                labelPaint.color = theme.hintInk
+                labelPaint.alpha = alpha
                 labelPaint.textSize = text.captionSize
-                canvas.drawText(sub, KeyLabels.padCaptionX(cx, unit), cy + text.captionCap / 2f, labelPaint)
+                labelPaint.letterSpacing = KeyLabels.PAD_CAPTION_SPACING
+                canvas.drawText(sub, KeyLabels.padCaptionX(cx, unit), cy + text.captionCap / 2f + KeyLabels.PAD_CAPTION_DY * unit, labelPaint)
+                labelPaint.letterSpacing = 0f
             }
         }
         key.hint?.let { hint ->
             hintPaint.color = theme.hintInk
             hintPaint.alpha = alpha
-            hintPaint.typeface = theme.keyMediumFace
+            hintPaint.typeface = theme.keyLabelMediumFace
             hintPaint.textSize = text.hintSize
             canvas.drawText(hint, slot.face.right - 6.5f * unit + slot.hintDx, slot.face.top + 11f * unit + text.hintCap, hintPaint)
         }
@@ -516,7 +595,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             "," -> KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.COMMA, cx, cy, unit, labelPaint.color, iconPaint)
             "." -> KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.PERIOD, cx, cy, unit, labelPaint.color, iconPaint)
             else -> {
-                val s = KeyLabels.BOTTOM_SYMBOL_SCALE
+                val s = KeyLabels.bottomSymbolScale(label)
                 labelPaint.textSize = text.letterSize * s
                 val dy = if (label == "<" || label == ">") KeyLabels.ANGLE_BRACKET_DY * unit else 0f
                 canvas.drawText(label, cx, cy + text.letterCap / 2f * s + dy, labelPaint)
@@ -940,8 +1019,6 @@ private class KeyText {
     var hintCap = 0f
     var modSize = 0f
     var modCap = 0f
-    var numKeySize = 0f
-    var numKeyCap = 0f
     var subSize = 0f
     var subCap = 0f
     var captionSize = 0f
@@ -951,9 +1028,10 @@ private class KeyText {
     var copyrightScale = 1f
     /** Baseline shift of © as a fraction of the letter size (negative = up). */
     var copyrightRise = 0f
-    var padSymSize = 0f
-    var padSymCap = 0f
     var spaceSize = 0f
+    /** The 12/34 key's lines ([KeyLabels.NUM_KEY_TOP], [KeyLabels.NUM_KEY_BOTTOM]). */
+    var numKeyTop = LabelFit(0f, 0f, 0f, 0f)
+    var numKeyBottom = LabelFit(0f, 0f, 0f, 0f)
 }
 
 /**
@@ -1065,7 +1143,7 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
 
     /** Gboard's panel letters: 47 px caps at 1080 px, a little under the key's own 50. */
     private fun measureChoiceText() {
-        text.typeface = theme.keyFace
+        text.typeface = theme.keyLabelFace
         text.textSize = 1000f
         text.getTextBounds("H", 0, 1, bounds)
         val ratio = (bounds.height() / 1000f).let { if (it in 0.3f..0.95f) it else 0.711f }
@@ -1125,7 +1203,7 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
         bg.clearShadowLayer()
         text.color = theme.ink
         text.alpha = alpha
-        text.typeface = theme.keyFace
+        text.typeface = theme.keyLabelFace
         val style = e.style
         if (style != null) {
             text.textSize = style.textSize
@@ -1161,7 +1239,7 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
         bg.color = theme.key
         val radius = MoreKeysStyle.panelRadius(panelRect.height(), theme.metrics)
         canvas.drawRoundRect(panelRect, radius, radius, bg)
-        text.typeface = theme.keyFace
+        text.typeface = theme.keyLabelFace
         val unit = theme.metrics.glyph(1f / 3f)
         val count = min(min(choices.size, choiceKinds.size), panel.count)
         for (i in 0 until count) {
