@@ -13,10 +13,27 @@ class GlideCaseTest {
         assertEquals(0f, case.demotion("don't", 4f, "en")!!, 0f)
     }
 
-    @Test fun aCapitalInsideAWordNeverGlides() {
-        assertNull(case.demotion("tRNA", 9f, "en"))
-        assertNull(case.demotion("McDonald", 8f, "en"))
-        assertNull(case.demotion("eBook", 7f, "en"))
+    @Test fun aRareWordWithACapitalInsideNeverGlides() {
+        // Their nats in en.dict: tRNA 8.25, mRNA 7.75, eBook 9.33.
+        assertNull(case.demotion("tRNA", 8.25f, "en"))
+        assertNull(case.demotion("mRNA", 7.75f, "en"))
+        assertNull(case.demotion("eBook", 9.33f, "en"))
+    }
+
+    @Test fun aCommonWordWithACapitalInsideGlidesAsAName() {
+        // McDonald's 7.25 and iTunes 7.0 nats in en.dict: they cost what a name that rare costs.
+        assertEquals(2f, case.demotion("McDonald's", 7.25f, "en")!!, 0.3f)
+        assertEquals(case.demotion("Lottie", 7f, "en")!!, case.demotion("McCarthy", 7f, "en")!!, 1e-6f)
+        // A brand spelled so is free (eBay is 7.67 nats).
+        assertEquals(0f, case.demotion("eBay", 7.67f, "en")!!, 0f)
+    }
+
+    @Test fun unitsAndCodesWithACapitalInsideNeverGlide() {
+        // Common enough (kW 6.83, pH 7.08, PhD 6.67 nats) but codes, not words.
+        assertNull(case.demotion("kW", 6.83f, "en"))
+        assertNull(case.demotion("pH", 7.08f, "en"))
+        assertNull(case.demotion("kHz", 7.08f, "en"))
+        assertNull(case.demotion("PhD", 6.67f, "en"))
     }
 
     @Test fun brandsPeopleTypeAreFreeHoweverRareOrSpelled() {
@@ -24,7 +41,7 @@ class GlideCaseTest {
         assertEquals(0f, case.demotion("LinkedIn", 10f, "en")!!, 0f)
         assertEquals(0f, case.demotion("Spotify", 12f, "en")!!, 0f)
         // Only as the maker spells it, and only in its language's list.
-        assertNull(case.demotion("iPhone", 7f, "fr"))
+        assertNull(case.demotion("iPhone", 7.33f, "fr"))
     }
 
     @Test fun commonNamesAndAcronymsAreFreeRareOnesCostUpToTheirPenalty() {

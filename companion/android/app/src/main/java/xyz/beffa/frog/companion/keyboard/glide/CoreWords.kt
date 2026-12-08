@@ -44,7 +44,8 @@ object CoreWords {
      * some case are affected; their frequency stays the dictionary's.
      */
     private val BRANDS: Map<String, String> = mapOf(
-        "en" to "Android Google Gmail iPhone iPad YouTube WhatsApp Instagram Facebook Netflix Spotify Bluetooth PayPal LinkedIn",
+        "en" to "Android Google Gmail iPhone iPad YouTube WhatsApp Instagram Facebook Netflix Spotify Bluetooth PayPal LinkedIn " +
+            "eBay iTunes iPod PowerPoint JavaScript PlayStation",
     )
     private val BRAND_SETS: Map<String, Set<String>> = BRANDS.mapValues { (_, list) -> list.split(' ').filter { it.isNotEmpty() }.toHashSet() }
 

@@ -44,7 +44,7 @@ class GestureDecoderTest {
         val f = got.toMap()
         assertTrue("the is more common than keyboard", f.getValue("the") > f.getValue("keyboard"))
         assertTrue(got.none { it.first == "fuck" })
-        assertTrue(got.none { (w, _) -> !CoreWords.isBrand(w, "en") && w.zipWithNext().any { (a, b) -> a.isLowerCase() && b.isUpperCase() } })
+        assertTrue(got.none { (w, _) -> w == "tRNA" || w == "mRNA" || w == "kW" })
     }
 
     @Test fun cleanTracesOfCommonWordsDecodeFirst() {

@@ -51,6 +51,9 @@ class GlideIndex private constructor(
     companion object {
         /** Prior subtracted from each additional language after the first (in natural-log units). */
         const val LANGUAGE_PENALTY = 1.2f
+
+        /** Above any prior: a merged case pair can reach ln 2 above the most common word. */
+        private const val MAX_PRIOR = 1f
         private const val MAX_KEYS = 32
 
         /**
@@ -130,7 +133,8 @@ class GlideIndex private constructor(
             val fill = bucketStart.copyOf(kk * kk)
             val bucketWords = IntArray(count)
             // Most common first: sort (quantised -prior, id) pairs once, then deal them into their buckets.
-            val order = LongArray(count) { id -> ((-priors[id] * 4096f).toLong().coerceAtLeast(0L) shl 24) or id.toLong() }
+            // Offset by MAX_PRIOR so merged case variants (up to ln 2 above 0) still sort by prior.
+            val order = LongArray(count) { id -> (((MAX_PRIOR - priors[id]) * 4096f).toLong().coerceAtLeast(0L) shl 24) or id.toLong() }
             order.sort()
             for (o in order) {
                 val id = (o and 0xFFFFFF).toInt()
