@@ -155,15 +155,22 @@ object GlideRules {
      * first: [CONTEXT_BONUS] nats for the likeliest, less for each one after it, so the n-gram's
      * ranking carries over (the engine hands over its order, not its probabilities). Null without any.
      */
-    fun contextOf(predictions: List<String>): GestureDecoder.Context? {
-        if (predictions.isEmpty()) return null
-        val bonus = HashMap<String, Float>(predictions.size * 2)
-        var b = CONTEXT_BONUS
-        for (w in predictions) {
-            bonus.putIfAbsent(w.lowercase(Locale.ROOT), b)
-            b *= CONTEXT_DECAY
+    fun contextOf(predictions: List<String>): GestureDecoder.Context? =
+        if (predictions.isEmpty()) null else PredictionContext(predictions)
+
+    /** [contextOf]'s context, which keeps the [predictions] it was made from (for [GlideStrokeLog]). */
+    class PredictionContext(val predictions: List<String>) : GestureDecoder.Context {
+        private val bonus = HashMap<String, Float>(predictions.size * 2)
+
+        init {
+            var b = CONTEXT_BONUS
+            for (w in predictions) {
+                bonus.putIfAbsent(w.lowercase(Locale.ROOT), b)
+                b *= CONTEXT_DECAY
+            }
         }
-        return GestureDecoder.Context { w -> bonus[w.lowercase(Locale.ROOT)] ?: 0f }
+
+        override fun bonus(word: String): Float = bonus[word.lowercase(Locale.ROOT)] ?: 0f
     }
 
     /** Log-likelihood bonus for the likeliest next word... */

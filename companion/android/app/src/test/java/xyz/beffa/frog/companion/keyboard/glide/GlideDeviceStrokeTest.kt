@@ -6,7 +6,9 @@ import org.junit.Test
 import xyz.beffa.frog.companion.keyboard.GlideInput
 import xyz.beffa.frog.companion.keyboard.GlideStroke
 import xyz.beffa.frog.companion.keyboard.GlideTrail
+import xyz.beffa.frog.companion.keyboard.Lexicon
 import xyz.beffa.frog.companion.keyboard.ShiftState
+import java.io.File
 import java.util.Locale
 
 /**
@@ -65,7 +67,9 @@ class GlideDeviceStrokeTest {
         assertEquals(30, paths.size)
         val misses = ArrayList<String>()
         for (p in paths) {
-            for (eventMs in longArrayOf(20, 35, 60)) {
+            // Up to the emulator's pace: each `input motionevent` is a process of its own, 100 ms or more
+            // apart, so a repeated letter is held for a second.
+            for (eventMs in longArrayOf(20, 35, 60, 150, 300)) {
                 val got = words(strokeOf(kb, p.xs, p.ys, eventMs)).map { it.word }
                 if (got.firstOrNull()?.lowercase(Locale.ROOT) != p.word) misses.add("${p.word}@${eventMs}ms→${got.take(3)}")
             }
@@ -79,8 +83,11 @@ class GlideDeviceStrokeTest {
      * the same in both rounds, and on this keyboard it is 'meeting' by five nats, whatever the event
      * rate; no shift of the whole path up to 40 px loses it. 'mewing' first wins with the path some
      * 60 px (0.55 key) left of and 50 px or more above the keys it was aimed at, the held 'e' then
-     * sitting between w and e: on the device the keys were not where the eval aimed, or the stroke
-     * was not the one sent. A device log of it goes into glide/device_strokes.txt.
+     * sitting between w and e. Event timing does not matter (theEvalsCleanPathsDecodeThroughGlideInput
+     * runs it up to 300 ms per event) and no context bonus (2 nats at most) closes 5 nats, so what the
+     * device decoded differs in its keys, its points, its languages or its learned words. OPEN: not
+     * reproduced yet; the debug build's stroke log of the device miss, with all of those, goes into
+     * glide/device_strokes.txt, where deviceStrokesDecodeToTheirWord replays it.
      */
     @Test fun meetingWinsClearlyAndMewingNeedsTheKeysMoved() {
         val p = GlideTestKit.evalPaths(minStep = 0f).first { it.set == "clean" && it.word == "meeting" }
@@ -101,8 +108,14 @@ class GlideDeviceStrokeTest {
 
     @Test fun aLoggedStrokeReadsBackAsLogged() {
         val p = GlideTestKit.evalPaths().first { it.set == "clean" && it.word == "hello" }
-        val line = "12-08 10:00:00.000 D/FrogGlideStroke( 123): " + GlideStrokeLog.format(kb, p.xs, p.ys, p.size, listOf("hello", "help", "hey"))
+        val line = "12-08 10:00:00.000 D/FrogGlideStroke( 123): " + GlideStrokeLog.format(
+            kb, p.xs, p.ys, p.size, listOf("hello", "help", "hey"),
+            languages = listOf("en", "de"), predictions = listOf("you", "there"), learned = listOf("Frog" to 4, "a b" to 3),
+        )
         val e = GlideStrokeLog.parse(line)!!
+        assertEquals(listOf("en", "de"), e.languages)
+        assertEquals(listOf("you", "there"), e.predictions)
+        assertEquals(listOf("Frog" to 4, "a b" to 3), e.learned)
         assertEquals(kb.chars.concatToString(), e.keyboard.chars.concatToString())
         assertEquals(kb.keyWidth, e.keyboard.keyWidth, 0.05f)
         assertEquals(kb.rowHeight, e.keyboard.rowHeight, 0.05f)
@@ -117,11 +130,39 @@ class GlideDeviceStrokeTest {
         }
         assertEquals(listOf("hello", "help", "hey"), e.words)
         assertEquals(null, GlideStrokeLog.parse("D/FrogGlide: something else"))
+        // Cut short (logcat truncates an entry at about 4 KB): refused, not read as a shorter stroke.
+        assertEquals(null, GlideStrokeLog.parse(line.substring(0, line.indexOf(" words="))))
+        assertEquals(null, GlideStrokeLog.parse(line.substring(0, line.indexOf(" pts=") + 40)))
+    }
+
+    @Test fun aLongStrokeIsLoggedInPiecesThatJoinBack() {
+        val p = GlideTestKit.evalPaths(minStep = 0f).first { it.set == "clean" && it.word == "keyboard" }
+        // A long, slow glide: the path ten times over, some 400 points.
+        val xs = FloatArray(p.size * 10) { p.xs[it % p.size] }
+        val ys = FloatArray(p.size * 10) { p.ys[it % p.size] }
+        val line = GlideStrokeLog.format(kb, xs, ys, xs.size, listOf("keyboard"), listOf("en"))
+        val pieces = GlideStrokeLog.chunks(line)
+        assertTrue("${line.length} chars in ${pieces.size} pieces", pieces.size >= 2)
+        assertTrue(pieces.all { it.length <= GlideStrokeLog.CHUNK + 20 })
+        val logged = pieces.map { "12-08 10:00:00.000 D/FrogGlideStroke( 123): $it" }
+        assertEquals(line, GlideStrokeLog.join(listOf("D/Other: noise") + logged.reversed()))
+        assertEquals(null, GlideStrokeLog.join(logged.drop(1)))
+        assertEquals(xs.size, GlideStrokeLog.parse(GlideStrokeLog.join(logged)!!)!!.size)
+        assertEquals(listOf(line), GlideStrokeLog.chunks(line, max = line.length))
+    }
+
+    /** A shipped dictionary (`assets/dict/<lang>.dict`) as the app indexes it for glide typing. */
+    private fun shipped(lang: String): GlideLexicon {
+        if (lang == "en") return GlideTestKit.shippedEnglish()
+        val f = listOf("src/main/assets/dict/$lang.dict", "app/src/main/assets/dict/$lang.dict").map(::File).firstOrNull { it.exists() }
+            ?: error("$lang.dict not found")
+        return CoreWords.withCoreWords(lang, f.inputStream().use(Lexicon::read).glideLexicon())!!
     }
 
     /**
      * Strokes logged on a device (`word<TAB>logged line`, resource glide/device_strokes.txt) decode to
-     * their word on the keyboard they were drawn on.
+     * their word on the keyboard they were drawn on, with what the device decoded them with: its
+     * languages, its next-word predictions (the context bonus) and its learned words.
      */
     @Test fun deviceStrokesDecodeToTheirWord() {
         val stream = GlideDeviceStrokeTest::class.java.getResourceAsStream("/glide/device_strokes.txt") ?: error("glide/device_strokes.txt not on the test classpath")
@@ -131,8 +172,13 @@ class GlideDeviceStrokeTest {
         for (row in rows) {
             val (word, line) = row.split('\t', limit = 2)
             val e = GlideStrokeLog.parse(line) ?: error("not a stroke: $line")
-            val decoder = GestureDecoder(GlideIndex.build(e.keyboard.chars.concatToString(), listOf(GlideTestKit.shippedEnglish())))
-            val got = decoder.decodeWithAlternatives(e.keyboard, e.xs, e.ys, e.size).map { it.word }
+            val keys = e.keyboard.chars.concatToString()
+            val indexes = listOfNotNull(
+                GlideIndex.build(keys, e.languages.ifEmpty { listOf("en") }.map(::shipped)),
+                // The learned words as GlideEngine indexes them (the log holds only those it kept).
+                e.learned.takeIf { it.isNotEmpty() }?.let { GlideIndex.build(keys, listOf(LearnedLexicon(it, minCount = 0))) }?.takeIf { it.wordCount > 0 },
+            )
+            val got = GestureDecoder(indexes).decodeWithAlternatives(e.keyboard, e.xs, e.ys, e.size, GlideRules.contextOf(e.predictions)).map { it.word }
             if (got.firstOrNull()?.lowercase(Locale.ROOT) != word) misses.add("$word→${got.take(3)} (device: ${e.words.take(3)})")
         }
         assertTrue("misses: $misses", misses.isEmpty())
