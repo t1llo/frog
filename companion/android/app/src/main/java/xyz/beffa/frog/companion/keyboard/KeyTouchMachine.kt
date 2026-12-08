@@ -67,8 +67,9 @@ interface TouchOutput<S : Any> {
  *   typing with the other thumb it types capitals and drops on release; slid onto a letter it types
  *   one capital.
  * - ?123: switches on touch-down; held while typing, or slid onto a symbol, it returns to letters.
- * - Long-press (300 ms): the panel opens with the default item under the finger and the selection
- *   follows the finger at once; lifting types the selection.
+ * - Long-press (300 ms): the panel opens with the default item selected, right above the finger;
+ *   from then on the cell nearest to where the finger really is gets selected (a finger still on
+ *   the key picks from the bottom row); lifting types the selection.
  * - Delete fires on touch-down, repeats after 400 ms every 50 ms, then whole words; a swipe left
  *   selects words to delete.
  * - Space types on release; a horizontal drag turns it into a cursor trackpad.

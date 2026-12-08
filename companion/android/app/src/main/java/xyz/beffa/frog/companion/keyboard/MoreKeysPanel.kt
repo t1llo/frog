@@ -23,7 +23,7 @@ class MoreKeysMetrics(
     val padding: Float,
     /** Gap between the panel's bottom edge and the pressed key's top (Gboard: about 6.5dp). */
     val gapAboveKey: Float,
-    /** How far the finger may stray past the panel before nothing is selected (LatinIME's slide allowance). */
+    /** How far the finger may stray past the panel (or below its home on the key) before nothing is selected (LatinIME's slide allowance). */
     val slideAllowance: Float,
     /** The selected cell keeps the selection until the finger is this far outside it, so jitter never flickers. */
     val hysteresis: Float,
@@ -76,7 +76,11 @@ class MoreKeysPanel(private val capacity: Int = MAX_ITEMS) {
 
     private val cellX = FloatArray(capacity)
     private val cellY = FloatArray(capacity)
-    private var yCorrection = 0f
+    /** Top of the top row and bottom of the bottom row: the finger's y is clamped into this band. */
+    private var cellsTop = 0f
+    private var cellsBottom = 0f
+    /** Lowest y the finger may reach before the slide allowance starts counting: below its home on the key. */
+    private var homeBottom = 0f
     private var allowance = 0f
     private var hysteresis = 0f
 
@@ -104,6 +108,9 @@ class MoreKeysPanel(private val capacity: Int = MAX_ITEMS) {
             right = keyCenterX
             top = keyTop
             bottom = keyTop
+            cellsTop = keyTop
+            cellsBottom = keyTop
+            homeBottom = keyTop
             return
         }
 
@@ -177,37 +184,56 @@ class MoreKeysPanel(private val capacity: Int = MAX_ITEMS) {
             cellX[i] = cellsLeft + (leftKeys + pos + shift) * cell
             cellY[i] = panelBottom - pad - (row + 1) * cell
         }
-    }
-
-    /** Starts slide tracking with the finger at ([x], [y]) mapped onto the default item. */
-    fun beginTracking(x: Float, y: Float) {
-        if (count == 0) return
-        selected = 0
-        yCorrection = cellCenterY(0) - y
+        cellsBottom = panelBottom - pad
+        cellsTop = cellsBottom - rowCount * cell
+        homeBottom = cellsBottom
     }
 
     /**
-     * Follows the finger at ([x], [y]): the nearest cell by x (absolute, the default cell is above
-     * the key) and by row (relative to where the finger was when the panel opened). Returns the
-     * selection, -1 once the finger is more than the slide allowance away from the panel.
+     * Starts slide tracking with the default item selected and the finger at ([x], [y]), usually on
+     * the pressed key below the panel. Only [y] matters, for how far down the finger may stray.
+     */
+    fun beginTracking(x: Float, y: Float) {
+        if (count == 0) return
+        selected = 0
+        // Everything between the rows and half a cell below the finger's home counts as inside, so a
+        // finger resting on the key, or sliding a little below it, keeps its choice.
+        homeBottom = max(cellsBottom, y + cellHeight / 2f)
+    }
+
+    /**
+     * Follows the finger at ([x], [y]) by where it really is, as LatinIME's MoreKeysDetector does: y
+     * is clamped into the rows, so a finger still below the panel (on the key) picks from the bottom
+     * row and one above it from the top row, and the cell nearest to the finger wins. The selection
+     * holds until the finger is [MoreKeysMetrics.hysteresis] outside its cell. Returns the selection,
+     * -1 once the finger is more than the slide allowance beside, above, or below its home.
      */
     fun track(x: Float, y: Float): Int {
         if (count == 0) return -1
-        val vy = y + yCorrection
-        val current = selected
-        if (current >= 0 && edgeDistanceSq(current, x, vy) <= hysteresis * hysteresis) return current
-        var best = -1
-        var bestDist = Float.MAX_VALUE
-        for (i in 0 until count) {
-            val d = edgeDistanceSq(i, x, vy)
-            if (d < bestDist) {
-                bestDist = d
-                best = i
+        val cy = y.coerceIn(cellsTop, cellsBottom)
+        var best = selected
+        var bestDist = if (best >= 0) edgeDistanceSq(best, x, cy) else Float.MAX_VALUE
+        if (bestDist > hysteresis * hysteresis) {
+            best = -1
+            bestDist = Float.MAX_VALUE
+            for (i in 0 until count) {
+                val d = edgeDistanceSq(i, x, cy)
+                if (d < bestDist) {
+                    bestDist = d
+                    best = i
+                }
             }
         }
+        // Too far away: beside the chosen cell (bestDist, measured inside the rows), above the rows,
+        // or below the finger's home.
+        val outside = when {
+            y < cellsTop -> cellsTop - y
+            y > homeBottom -> y - homeBottom
+            else -> 0f
+        }
         // Like LatinIME, the allowance above the panel is a little longer than at its sides and bottom.
-        val limit = if (vy < top) allowance * allowance * 2f else allowance * allowance
-        selected = if (bestDist <= limit) best else -1
+        val limit = if (y < cellsTop) allowance * allowance * 2f else allowance * allowance
+        selected = if (bestDist + outside * outside <= limit) best else -1
         return selected
     }
 
