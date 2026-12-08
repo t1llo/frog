@@ -232,7 +232,9 @@ fun ThemeScreen(onBack: () -> Unit) {
                 if (rowIndex > 0) Spacer(Modifier.height(Spec.LABEL_TO_NEXT_ROW_DP.dp))
                 CardRow(row, labelled = true, page, fonts, darkPage, dynamicSwatch, selected, pick)
             }
-            Box(Modifier.fillMaxWidth().height(Spec.NEXT_SECTION_BASELINE_DP.dp)) {
+            // The row reaches down to the first Colors cards, so the 48 dp button around the chevron
+            // fits inside it: a shorter row squeezed the button and lifted the chevron 29 px.
+            Box(Modifier.fillMaxWidth().height((Spec.NEXT_SECTION_BASELINE_DP + Spec.SECTION_TO_CARDS_DP).dp)) {
                 BaselineText(
                     ThemeCatalog.Section.COLORS.title,
                     fonts.section,
@@ -255,7 +257,6 @@ fun ThemeScreen(onBack: () -> Unit) {
             }
             AnimatedVisibility(colorsOpen, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
                 Column {
-                    Spacer(Modifier.height(Spec.SECTION_TO_CARDS_DP.dp))
                     cards.filter { it.section == ThemeCatalog.Section.COLORS }.chunked(Spec.COLUMNS).forEachIndexed { rowIndex, row ->
                         if (rowIndex > 0) Spacer(Modifier.height(Spec.GUTTER_DP.dp))
                         CardRow(row, labelled = false, page, fonts, darkPage, dynamicSwatch, selected, pick)

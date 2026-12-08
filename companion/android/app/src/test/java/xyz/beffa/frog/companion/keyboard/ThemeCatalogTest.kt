@@ -149,9 +149,9 @@ class ThemeCatalogTest {
             "slate" to (swatch(0xFFECEFF1, 0xFFC9CED1, 0xFF4DB6AC) to null),
             "slate_dark" to (swatch(0xFF263238, 0xFF3B464C, 0xFF80CBC4) to null),
             "cloud" to (swatch(0xFFF8F9FA, 0xFFE1E2E2, 0xFF1A73E8) to null),
-            "steel" to (swatch(0xFF363B40, 0xFF4A4F54, 0xFF8AB4F8) to null),
-            "red" to (swatch(0xFFC62828, 0xFFD23E3E, 0xFFFFCDD2) to null),
-            "green" to (swatch(0xFF43A047, 0xFF56A95A, 0xFFC8E6C9) to null),
+            "steel" to (swatch(0xFF363B40, 0xFF565A5E, 0xFF5E97F6) to null),
+            "red" to (swatch(0xFFC62828, 0xFFD23E3E, 0xFFF44336) to null),
+            "green" to (swatch(0xFF43A047, 0xFF56A95A, 0xFF2D7D32) to null),
         )
         for (card in ThemeCatalog.cards(ThemeCatalog.Section.COLORS, dynamicAvailable = true)) {
             val (light, dark) = expected.getValue(card.id)
@@ -262,6 +262,11 @@ class ThemeCatalogTest {
         // The collapse button sits on the Colors title's row (centre y 1905.5), not above it.
         val chevronCentre = lastLabel + px(ThemeCardSpec.NEXT_SECTION_BASELINE_DP - ThemeCardSpec.CHEVRON_ABOVE_BASELINE_DP - 24f) + px(24f)
         assertPx("chevron centre", 1906, chevronCentre)
+        // The 48 dp button fits its row (the title's row down to the cards); a row only as tall as the
+        // baseline squeezed it and lifted the chevron 29 px (capture r3: centre 1876.5).
+        val buttonTop = ThemeCardSpec.NEXT_SECTION_BASELINE_DP - ThemeCardSpec.CHEVRON_ABOVE_BASELINE_DP - 24f
+        assertTrue(buttonTop + 48f <= ThemeCardSpec.NEXT_SECTION_BASELINE_DP + ThemeCardSpec.SECTION_TO_CARDS_DP)
+        assertTrue(buttonTop + 48f > ThemeCardSpec.NEXT_SECTION_BASELINE_DP)
         // Its chevron: 40 x 23 px of ink.
         assertPx("chevron width", 40, px(2 * ThemeCardSpec.CHEVRON_HALF_WIDTH_DP + ThemeCardSpec.CHEVRON_STROKE_DP))
         assertPx("chevron height", 23, px(2 * ThemeCardSpec.CHEVRON_HALF_HEIGHT_DP + ThemeCardSpec.CHEVRON_STROKE_DP))

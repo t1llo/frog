@@ -253,12 +253,14 @@ internal object KeyboardPalettes {
             KeyboardThemeStyle.OCEAN -> solidPalette(0xFF1C4F8A, 0xFF2F66A6, 0xFFCFE3FF, d)
             KeyboardThemeStyle.VIOLET -> solidPalette(0xFF4E3A86, 0xFF64509E, 0xFFE4D9FF, d)
             // Gboard's first Colors cards, sampled from its Theme page: background, space bar, enter.
+            // Red and green keep keys of their own: Gboard's pale space bars (#DF8888, #97CA99) would
+            // not carry white letters.
             KeyboardThemeStyle.SLATE -> solidPalette(0xFFECEFF1, 0xFFC9CED1, 0xFF4DB6AC, d)
             KeyboardThemeStyle.SLATE_DARK -> solidPalette(0xFF263238, 0xFF3B464C, 0xFF80CBC4, d)
             KeyboardThemeStyle.CLOUD -> solidPalette(0xFFF8F9FA, 0xFFE1E2E2, 0xFF1A73E8, d)
-            KeyboardThemeStyle.STEEL -> solidPalette(0xFF363B40, 0xFF4A4F54, 0xFF8AB4F8, d)
-            KeyboardThemeStyle.RED -> solidPalette(0xFFC62828, 0xFFD23E3E, 0xFFFFCDD2, d)
-            KeyboardThemeStyle.GREEN -> solidPalette(0xFF43A047, 0xFF56A95A, 0xFFC8E6C9, d)
+            KeyboardThemeStyle.STEEL -> solidPalette(0xFF363B40, 0xFF565A5E, 0xFF5E97F6, d)
+            KeyboardThemeStyle.RED -> solidPalette(0xFFC62828, 0xFFD23E3E, 0xFFF44336, d)
+            KeyboardThemeStyle.GREEN -> solidPalette(0xFF43A047, 0xFF56A95A, 0xFF2D7D32, d)
             // A "My themes" slot without colours in reach (no Context, or an empty slot).
             KeyboardThemeStyle.MY1, KeyboardThemeStyle.MY2, KeyboardThemeStyle.MY3,
             KeyboardThemeStyle.MY4, KeyboardThemeStyle.MY5, KeyboardThemeStyle.MY6 -> cleanPalette(d)
