@@ -148,6 +148,10 @@ class LabelMetricsTest {
         val box = KeyLabels.MORE_SYMBOLS_KEY
         val plain = KeyLabels.SYMBOLS_KEY
         assert(box.height / plain.height > 1.08f)
+        // Its '=' and '<' sit 2 px higher and 1 px further right than a centred box (the '\' tops
+        // out level with them): best unaligned IoU at this offset, 0.61 -> 0.77 on r04.
+        assertEquals(1f, box.dx, 0f)
+        assertEquals(-2f, box.dy, 0f)
     }
 
     @Test
@@ -255,8 +259,10 @@ class LabelMetricsTest {
     }
 
     @Test
-    fun copyrightIsALittleLargerThanTheRegisteredSign() {
-        assert(KeyLabels.COPYRIGHT_GROW > 1f && KeyLabels.COPYRIGHT_GROW < 1.06f)
+    fun copyrightIsAsTallAsTheRegisteredSign() {
+        // Gboard draws both 34 px tall on r04's symbols page 2; with the key font's copyright.alt the
+        // © matched its box exactly at ®'s height (it overshot a pixel at 1.03x).
+        assertEquals(1f, KeyLabels.COPYRIGHT_GROW, 0f)
     }
 
     @Test

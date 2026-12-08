@@ -57,7 +57,10 @@ new / old. It also applies the label placement constants (`KeyLabels`) the captu
 
 Base: wght 380, wdth 86 (regular) and 485, 100 (medium). Ascender raises and shifts are font units
 (2000 per em; 1 px at the 50 px cap is about 29 units); x and y scale about the ink centre (x keeps
-the left side bearing).
+the left side bearing). An entry may draw one of Flex's own alternate glyphs in the character's place
+(`alt`); it is kept through subsetting. The app draws © at the height of the font's ®, so the ©
+entry's scales only set its proportions (fitted by IoU against r04's symbols page 2: unaligned
+0.71 -> 0.89, ink 0.99, box exact).
 
 | Regular | wght | wdth | Shape |
 | --- | --- | --- | --- |
@@ -111,6 +114,7 @@ the left side bearing).
 | ° | 360 | 82 | y 0.96 |
 | = | | | y 0.96, down 90 |
 | } | 360 | 102 | |
+| © | 300 (opsz 8) | | Flex's `copyright.alt` (smaller c, rounder ring), x 1.72, y 1.65 |
 | ® | 340 | 106 | y 1.04 |
 | ™ | 320 | | |
 | < | 300 | | y 1.12 |

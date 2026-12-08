@@ -317,8 +317,8 @@ object KeyLabels {
     /** © is drawn at the size and height of the font's raised ® (Gboard: 33 px tall, top at cap height). */
     const val COPYRIGHT_MIN_SCALE = 0.5f
 
-    /** ...and this much larger than ®, which Gboard draws a little smaller than its © (32 vs 33 px). */
-    const val COPYRIGHT_GROW = 1.03f
+    /** ...and this much larger than ® (Gboard draws both 34 px tall at the r04 captures' size). */
+    const val COPYRIGHT_GROW = 1f
 
     /**
      * How much wider (reference px) the vector glyphs that stand in for font glyphs are outlined:
@@ -419,8 +419,11 @@ object KeyLabels {
     /** ABC on the bottom row: Gboard's is 88 x 34 px on the #C0C6DC key (drawn 88 x 34), a little heavier than the face. */
     val LETTERS_KEY = LabelBox(89f, 34.5f, stroke = 0.3f, dx = -1f, dy = -1.25f)
 
-    /** =\< is drawn larger than the other page keys: 73 x 37 px, centred on the key. */
-    val MORE_SYMBOLS_KEY = LabelBox(73f, 37f)
+    /**
+     * =\< is drawn larger than the other page keys: 73 x 37 px, a pixel right of and 2 px above the key
+     * centre (Gboard sets its "=" and "<" higher than a centred box puts them; best unaligned IoU).
+     */
+    val MORE_SYMBOLS_KEY = LabelBox(73f, 37f, dx = 1f, dy = -2f)
 
     /** The 12/34 key's two lines, their digits spaced apart (Gboard: 51 x 69 px of ink in all). */
     val NUM_KEY_TOP = LabelBox(50f, 29f, stroke = 1f, dx = 0.5f, dy = -19.5f)

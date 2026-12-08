@@ -130,6 +130,9 @@ REGULAR_GLYPHS = {
     '=': {'sy': 0.96, 'dy': -90},
     '}': {'loc': {'wght': 360, 'wdth': 102}},
     '%': {'loc': {'wdth': 98}},
+    # Gboard's © has a smaller c in a rounder ring than Flex's default: its copyright.alt (the app
+    # sizes it to ®'s height, so sx/sy only set its proportions and the scale it is drawn from).
+    '©': {'alt': 'copyright.alt', 'loc': {'wght': 300, 'opsz': 8}, 'sx': 1.72, 'sy': 1.65},
     '®': {'loc': {'wght': 340, 'wdth': 106}, 'sy': 1.04},
     '™': {'loc': {'wght': 320}},
     '<': {'loc': {'wght': 300}, 'sy': 1.12},
@@ -253,7 +256,9 @@ class _MapPen(BasePen):
 
 
 def adjusted_glyph(source, name, spec):
-    """[name] from [source], decomposed and adjusted by [spec] (lift, sx, sy, dy): (glyph, advance, lsb)."""
+    """[name] from [source] (or its [spec] 'alt' glyph), decomposed and adjusted by [spec] (lift, sx,
+    sy, dy): (glyph, advance, lsb)."""
+    name = spec.get('alt', name)
     gs = source.getGlyphSet()
     rec = DecomposingRecordingPen(gs)
     gs[name].draw(rec)
@@ -288,11 +293,17 @@ def adjusted_glyph(source, name, spec):
     return glyph, advance, otRound(x0)
 
 
+def alternates(glyphs):
+    """The alternate glyphs a per-character table draws ('alt'), kept through subsetting."""
+    return sorted({spec['alt'] for spec in glyphs.values() if 'alt' in spec})
+
+
 def build_key_label(src, base_loc, glyphs, keep=None, vf_small=None):
     """A static key-label font: [base_loc] for every glyph, [glyphs] overriding single characters.
 
     [glyphs] maps a character to its fitted adjustments: 'loc' (axis values that differ from the
-    base), 'lift' (font units added above LIFT_FROM), 'sx' and 'sy' (scale; 'sy_about' 'top' or
+    base), 'alt' (a Flex alternate glyph drawn in its place), 'lift' (font units added above
+    LIFT_FROM), 'sx' and 'sy' (scale; 'sy_about' 'top' or
     'base' anchors it, otherwise the ink centre) and 'dy' (vertical shift). Composites built on an
     overridden glyph (its accented forms) come from the same location, so their accents stay centred.
     """
@@ -300,7 +311,7 @@ def build_key_label(src, base_loc, glyphs, keep=None, vf_small=None):
     if vf_small is None:
         vf_small = TTFont(src)
         sub = Subsetter(subset_options())
-        sub.populate(unicodes=keep)
+        sub.populate(unicodes=keep, glyphs=alternates(glyphs))
         sub.subset(vf_small)
     instances = {}
 
@@ -352,7 +363,7 @@ def build(src, out_dir):
         if vf_small is None:
             vf_small = TTFont(src)
             sub = Subsetter(subset_options())
-            sub.populate(unicodes=keep)
+            sub.populate(unicodes=keep, glyphs=[a for f in KEY_LABEL_FONTS for a in alternates(f[5])])
             sub.subset(vf_small)
         font = build_key_label(src, loc, glyphs, keep, vf_small)
         set_names(font, style, weight_class, family)

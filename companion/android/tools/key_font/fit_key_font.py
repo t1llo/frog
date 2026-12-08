@@ -63,10 +63,11 @@ GEOMETRY_KT = os.path.normpath(os.path.join(
 
 
 def kt_const(name):
-    """A Float constant of KeyboardGeometry.kt ('const val NAME = 23f')."""
+    """A Float constant of KeyboardGeometry.kt ('const val NAME = 23f'); 0 once the app dropped it
+    (PAD_DASH_DY: the pad dash is a vector glyph now)."""
     import re
     m = re.search(r'const val ' + name + r' = (-?[0-9.]+)f', open(GEOMETRY_KT).read())
-    return float(m.group(1))
+    return float(m.group(1)) if m else 0.0
 
 
 # Cap heights (reference px at 1080 px) Frog draws each label kind at (computeTextMetrics), and the
@@ -326,7 +327,8 @@ class GlyphFonts:
         self.base = base
         self.vf_small = TTFont(vf)
         sub = Subsetter(ikf.subset_options())
-        sub.populate(unicodes=[ord(c) for c in set(chars) | {'H'}])
+        sub.populate(unicodes=[ord(c) for c in set(chars) | {'H'}],
+                     glyphs=ikf.alternates(ikf.REGULAR_GLYPHS) + ikf.alternates(ikf.MEDIUM_GLYPHS))
         sub.subset(self.vf_small)
         self.instances = {}
         self.built = {}
