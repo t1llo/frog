@@ -52,6 +52,13 @@ class GlideTrail(private val theme: KeyboardTheme) {
     private var lifted = false
     private var liftedAt = 0L
 
+    /**
+     * The head's opacity at the lift, what every part of the ribbon loses over the fade
+     * ([TrailPoints.liftedAlpha]): [headAlpha] after a moving finger, the tail's floor after one that
+     * rested before lifting, whose ribbon then fades over the same time rather than at once.
+     */
+    private var liftBase = 0f
+
     /** The lift's factor for the width in the frame being drawn (1 while the finger is down)... */
     private var widthFade = 1f
 
@@ -75,6 +82,8 @@ class GlideTrail(private val theme: KeyboardTheme) {
         points.finish(subStep)
         lifted = true
         liftedAt = time
+        val n = points.drawnSize
+        liftBase = if (n == 0) 0f else TrailPoints.alphaAt(TrailPoints.heldAge(time - points.pointTime(n - 1), LIFETIME_MS), LIFETIME_MS, headAlpha)
     }
 
     fun clear() {
@@ -92,7 +101,7 @@ class GlideTrail(private val theme: KeyboardTheme) {
         widthFade = if (lifted) TrailPoints.liftWidth(now - liftedAt) else 1f
         sinceLift = if (lifted) now - liftedAt else -1L
         // Nothing left to see (nothing drawn yet, or faded after the lift: the head, the most opaque, gone).
-        if (n == 0 || widthFade <= 0f || (lifted && TrailPoints.liftedAlpha(headAlpha, headAlpha, sinceLift) <= 0f)) {
+        if (n == 0 || widthFade <= 0f || (lifted && TrailPoints.liftedAlpha(liftBase, liftBase, sinceLift) <= 0f)) {
             if (lifted) clear()
             return false
         }
@@ -129,7 +138,7 @@ class GlideTrail(private val theme: KeyboardTheme) {
     /** Width and opacity of a piece between points [olderAge] and [newerAge] ms old. */
     private fun setStyleFor(olderAge: Long, newerAge: Long) {
         paint.strokeWidth = TrailPoints.pieceWidth(olderAge, newerAge, LIFETIME_MS, headWidth) * widthFade
-        paint.alpha = (TrailPoints.pieceAlpha(newerAge, LIFETIME_MS, headAlpha, sinceLift) * 255f).toInt().coerceIn(0, 255)
+        paint.alpha = (TrailPoints.pieceAlpha(newerAge, LIFETIME_MS, headAlpha, sinceLift, liftBase) * 255f).toInt().coerceIn(0, 255)
     }
 
     companion object {

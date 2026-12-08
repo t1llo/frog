@@ -71,6 +71,7 @@ class GlideTrailInkTest {
             if (onKey(x, y)) theme.keys else theme.gaps
         }
         private val layer = FloatArray(cols * rows)
+        private var liftBase = 0f
 
         private fun onKey(x: Float, y: Float): Boolean {
             if (abs(y - 1731f) <= 60f) return (x - 15f).mod(107f) <= 86f && x < 1070f
@@ -92,7 +93,9 @@ class GlideTrailInkTest {
             val sinceLift = if (lifted) now - up else -1L
             val widthFade = if (lifted) TrailPoints.liftWidth(sinceLift) else 1f
             val n = points.drawnSize
-            if (n == 0 || widthFade <= 0f || (lifted && TrailPoints.liftedAlpha(theme.headAlpha, theme.headAlpha, sinceLift) <= 0f)) return false
+            // GlideTrail.lift: the head's opacity at the lift, what every part loses over the fade.
+            liftBase = if (n == 0) 0f else TrailPoints.alphaAt(TrailPoints.heldAge(agedAt - points.pointTime(n - 1), GlideTrail.LIFETIME_MS), GlideTrail.LIFETIME_MS, theme.headAlpha)
+            if (n == 0 || widthFade <= 0f || (lifted && TrailPoints.liftedAlpha(liftBase, liftBase, sinceLift) <= 0f)) return false
             if (n == 1) {
                 val age = agedAt - points.pointTime(0)
                 stroke(points.pointX(0), points.pointY(0), points.pointX(0), points.pointY(0), age, age, widthFade, sinceLift)
@@ -105,7 +108,7 @@ class GlideTrailInkTest {
         private fun stroke(x0: Float, y0: Float, x1: Float, y1: Float, olderAge: Long, newerAge: Long, widthFade: Float, sinceLift: Long) {
             val w = TrailPoints.pieceWidth(olderAge, newerAge, GlideTrail.LIFETIME_MS, headWidth) * widthFade
             if (w <= 0f) return
-            val a = (TrailPoints.pieceAlpha(newerAge, GlideTrail.LIFETIME_MS, theme.headAlpha, sinceLift) * 255f).toInt().coerceIn(0, 255) / 255f
+            val a = (TrailPoints.pieceAlpha(newerAge, GlideTrail.LIFETIME_MS, theme.headAlpha, sinceLift, liftBase) * 255f).toInt().coerceIn(0, 255) / 255f
             val r = w / 2f
             val dx = x1 - x0
             val dy = y1 - y0

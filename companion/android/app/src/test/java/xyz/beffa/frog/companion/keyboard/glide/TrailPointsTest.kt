@@ -180,6 +180,22 @@ class TrailPointsTest {
         assertEquals(0f, TrailPoints.liftedAlpha(h, h, TrailPoints.LIFT_FADE_MS.toLong()), 0f)
     }
 
+    @Test fun aFingerThatRestedBeforeLiftingFadesOverTheSameTime() {
+        val h = GlideTrail.HEAD_ALPHA
+        // Resting long enough, the whole ribbon (the head too) is held at the tail's floor...
+        val held = life + 500
+        val base = TrailPoints.alphaAt(TrailPoints.heldAge(held, life), life, h)
+        assertEquals(TrailPoints.MIN_ALPHA, base, 1e-5f)
+        assertEquals(base, TrailPoints.pieceAlpha(held, life, h, -1L), 0f)
+        // ...and it fades from there as the head of a moving finger does, not gone in a quarter second.
+        for (t in longArrayOf(100, 300, 500, 650)) {
+            val a = TrailPoints.pieceAlpha(held, life, h, t, liftBase = base)
+            assertEquals(base * TrailPoints.liftAlpha(t), a, 1e-5f)
+            assertTrue("$t ms: $a", a > 0f)
+        }
+        assertEquals(0f, TrailPoints.pieceAlpha(held, life, h, TrailPoints.LIFT_FADE_MS.toLong(), liftBase = base), 0f)
+    }
+
     @Test fun theRibbonReachesTheFingertip() {
         val p = TrailPoints(256)
         // Sparse samples, a key apart, as the eval's injected events come.

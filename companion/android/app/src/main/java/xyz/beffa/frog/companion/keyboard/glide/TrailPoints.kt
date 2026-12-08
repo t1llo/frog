@@ -198,7 +198,8 @@ class TrailPoints(private val capacity: Int = 512) {
 
         /**
          * The opacity of a part of the ribbon that had [alpha] at the lift, [sinceLiftMs] later: every
-         * part loses the same opacity, what the head ([headAlpha]) has lost by then ([liftAlpha]), so the
+         * part loses the same opacity, what the head (which had [headAlpha] at the lift: the fingertip's
+         * opacity, or less when the finger rested first) has lost by then ([liftAlpha]), so the
          * faint older parts go first (the tail at its floor within 250 ms) while the head lingers,
          * thinning, as on Gboard (rec_glide: its ink falls to about 40% in the first 100 ms after
          * 'hello', whose path is mostly old by the lift, but only to 65% after 'world', drawn last along
@@ -219,11 +220,12 @@ class TrailPoints(private val capacity: Int = 512) {
 
         /**
          * Opacity (0..1) of a piece of the trail whose newer end is [newerAge] ms old: its [alphaAt], and
-         * [sinceLiftMs] after the lift its [liftedAlpha] (negative [sinceLiftMs]: the finger is down).
+         * [sinceLiftMs] after the lift its [liftedAlpha] for a head that had [liftBase] at the lift
+         * (negative [sinceLiftMs]: the finger is down).
          */
-        fun pieceAlpha(newerAge: Long, lifetimeMs: Long, headAlpha: Float, sinceLiftMs: Long): Float {
+        fun pieceAlpha(newerAge: Long, lifetimeMs: Long, headAlpha: Float, sinceLiftMs: Long, liftBase: Float = headAlpha): Float {
             val a = alphaAt(heldAge(newerAge, lifetimeMs), lifetimeMs, headAlpha)
-            return if (sinceLiftMs < 0L) a else liftedAlpha(a, headAlpha, sinceLiftMs)
+            return if (sinceLiftMs < 0L) a else liftedAlpha(a, liftBase, sinceLiftMs)
         }
 
         /**
