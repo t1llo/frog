@@ -4,9 +4,9 @@ import android.content.Context
 
 /**
  * Switches owned by the top bar and its panels, in the same "keyboard" preferences file as
- * [KeyboardPrefs]: the customised bar, one-handed mode, the Resize scale and the clipboard toggle.
+ * [KeyboardPrefs]: the customised bar, one-handed mode, the Resize height and lift and the clipboard toggle.
  */
-class ToolbarPrefs(context: Context) {
+class ToolbarPrefs(context: Context) : ResizeState.Store {
     private val prefs = context.applicationContext.getSharedPreferences("keyboard", Context.MODE_PRIVATE)
 
     var toolbar: ToolbarConfig
@@ -42,9 +42,19 @@ class ToolbarPrefs(context: Context) {
         set(v) { if (v != OneHandedSide.OFF) prefs.edit().putString("one_handed_last", v.id).apply() }
 
     /** Resize mode's key-row height factor, [KeyboardResize.MIN_SCALE]..[KeyboardResize.MAX_SCALE]. */
-    var heightScale: Float
+    override var heightScale: Float
         get() = KeyboardResize.clamp(prefs.getFloat("height_scale", KeyboardResize.DEFAULT_SCALE))
         set(v) = prefs.edit().putFloat("height_scale", KeyboardResize.clamp(v)).apply()
+
+    /** Resize mode's key-row height factor for the floating card, kept apart from the docked one's. */
+    override var floatingHeightScale: Float
+        get() = KeyboardResize.clamp(prefs.getFloat("floating_height_scale", KeyboardResize.DEFAULT_SCALE))
+        set(v) = prefs.edit().putFloat("floating_height_scale", KeyboardResize.clamp(v)).apply()
+
+    /** Resize mode's lift (dp) of the docked keyboard above its navigation band, 0..[ResizeState.MAX_LIFT_DP]. */
+    override var resizeLiftDp: Float
+        get() = ResizeState.clampLift(prefs.getFloat("resize_lift_dp", 0f))
+        set(v) = prefs.edit().putFloat("resize_lift_dp", ResizeState.clampLift(v)).apply()
 
     /** Gboard's clipboard on/off switch: when off, phone copies are not kept in the keyboard. */
     var clipboardHistory: Boolean

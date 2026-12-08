@@ -16,10 +16,11 @@ class FloatingStateTest {
 
     private fun state() = FloatingState(enabled = true)
 
-    @Test fun widthDefaultsToFourFifthsAndClamps() {
+    @Test fun widthDefaultsToGboardsCardAndClamps() {
         val s = state()
-        assertEquals(0.8f, s.widthFraction, 0f)
-        assertEquals(864, s.cardWidth(rootW))
+        // Gboard's card is 743 of 1080 px wide.
+        assertEquals(0.688f, s.widthFraction, 0.0005f)
+        assertEquals(743, s.cardWidth(rootW))
         s.widthFraction = 0.3f
         assertEquals(FloatingState.MIN_WIDTH, s.widthFraction, 0f)
         s.widthFraction = 1.4f
@@ -29,13 +30,15 @@ class FloatingStateTest {
         assertEquals(0.6f, FloatingState(widthFraction = 0.1f).widthFraction, 0f)
     }
 
-    @Test fun anUnplacedCardIsCentredAboveTheDockingZone() {
+    @Test fun anUnplacedCardIsRightFlushAboveTheDockingZone() {
         val s = state()
         val cardW = s.cardWidth(rootW)
-        val lift = FloatingState.defaultLift(rootH, dock)
+        val lift = FloatingState.defaultLift(density = 3f)
         s.place(rootW, usableBottom, cardW, cardH, lift)
-        assertEquals((rootW - cardW) / 2, s.placedLeft)
-        assertEquals(usableBottom - lift - cardH, s.placedTop)
+        // Gboard's first card: x 337..1080, its bottom 264 px above the screen's (120 over the 144 px band).
+        assertEquals(337, s.placedLeft)
+        assertEquals(rootW, s.placedLeft + cardW)
+        assertEquals(264, rootH - (s.placedTop + cardH))
         assertTrue(lift > dock)
         // Placing never moves the saved position.
         assertTrue(s.x.isNaN() && s.y.isNaN())
@@ -74,9 +77,10 @@ class FloatingStateTest {
         s.place(rootW, usableBottom, cardW, cardH, 600)
         val startLeft = s.placedLeft.toFloat()
         val startBottom = (s.placedTop + cardH).toFloat()
-        s.moveTo(startLeft + 40f, startBottom - 300f, rootW, usableBottom, cardW, cardH)
+        // The first card is flush right: it moves left.
+        s.moveTo(startLeft - 40f, startBottom - 300f, rootW, usableBottom, cardW, cardH)
         s.place(rootW, usableBottom, cardW, cardH, 600)
-        assertEquals(startLeft.toInt() + 40, s.placedLeft)
+        assertEquals(startLeft.toInt() - 40, s.placedLeft)
         assertEquals(startBottom.toInt() - 300 - cardH, s.placedTop)
         // Past the edges it stops there, and the stored position is the clamped one.
         s.moveTo(-1000f, 50f, rootW, usableBottom, cardW, cardH)
@@ -114,10 +118,46 @@ class FloatingStateTest {
         assertEquals(FloatingState.MIN_WIDTH, FloatingState.widthForDrag(0.6f, -300f, rootW), 0f)
         assertEquals(FloatingState.MAX_WIDTH, FloatingState.widthForDrag(0.9f, 300f, rootW), 0f)
         assertEquals(0.75f, FloatingState.widthForDrag(0.75f, 40f, 0), 0f)
-        // An unplaced card stays centred when resized.
+        // An unplaced card stays flush with the right edge when resized.
         val fresh = state()
         fresh.resize(0.7f, rootW)
         assertTrue(fresh.x.isNaN())
+        fresh.place(rootW, usableBottom, fresh.cardWidth(rootW), cardH, FloatingState.defaultLift(3f))
+        assertEquals(rootW, fresh.placedLeft + fresh.cardWidth(rootW))
+    }
+
+    @Test fun resetPutsAMovedAndWidenedCardBackRightFlush() {
+        val s = state()
+        val lift = FloatingState.defaultLift(3f)
+        s.moveTo(40f, 1200f, rootW, usableBottom, s.cardWidth(rootW), cardH)
+        s.resize(0.95f, rootW)
+        s.place(rootW, usableBottom, s.cardWidth(rootW), cardH, lift)
+        assertTrue(s.placedLeft + s.cardWidth(rootW) < rootW)
+
+        s.resetPlacement()
+        assertEquals(FloatingState.DEFAULT_WIDTH, s.widthFraction, 0f)
+        assertTrue(s.x.isNaN() && s.y.isNaN())
+        s.place(rootW, usableBottom, s.cardWidth(rootW), cardH, lift)
+        assertEquals(743, s.cardWidth(rootW))
+        assertEquals(rootW, s.placedLeft + s.cardWidth(rootW))
+        assertEquals(usableBottom - lift, s.placedTop + cardH)
+        // And it is saved that way: a new card again.
+        val again = FloatingState(enabled = true).apply { decodePlacement(s.encodePlacement()) }
+        assertTrue(again.x.isNaN() && again.y.isNaN())
+        assertEquals(FloatingState.DEFAULT_WIDTH, again.widthFraction, 0f)
+    }
+
+    @Test fun aCardWiderThanTheWindowIsClampedToIt() {
+        val s = state()
+        s.widthFraction = FloatingState.MAX_WIDTH
+        val cardW = s.cardWidth(rootW)
+        assertEquals(rootW, cardW)
+        s.place(rootW, usableBottom, cardW, cardH, FloatingState.defaultLift(3f))
+        assertEquals(0, s.placedLeft)
+        // A narrow window never gives a negative width or position.
+        assertEquals(0, s.cardWidth(0))
+        s.place(0, usableBottom, 0, cardH, 0)
+        assertEquals(0, s.placedLeft)
     }
 
     @Test fun placementPersistsPerOrientationAndSurvivesBadInput() {

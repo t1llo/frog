@@ -508,9 +508,12 @@ class KeyboardMetrics(
     val widthDp: Float,
     heightDp: Float,
     heightFactor: Float = 1f,
+    /** The floating card's own key area ([FloatingGeometry.metrics]); null for the docked keyboard's. */
+    keyArea: KeyAreaSpec? = null,
+    /** Whether the screen is landscape; the floating card passes its real screen's, its [heightDp] being scaled. */
+    val landscape: Boolean = widthDp > heightDp,
 ) {
     val scale: Float = widthDp.coerceIn(KeyboardGeometry.MIN_WIDTH_DP, KeyboardGeometry.MAX_WIDTH_DP) / KeyboardGeometry.REF_WIDTH_DP
-    val landscape: Boolean = widthDp > heightDp
     val maxBodyFraction: Float =
         if (landscape) KeyboardGeometry.MAX_BODY_FRACTION_LANDSCAPE else KeyboardGeometry.MAX_BODY_FRACTION_PORTRAIT
 
@@ -542,17 +545,18 @@ class KeyboardMetrics(
 
     /** Most px strip + key rows may take; unlimited when the window height is unknown. */
     val maxBodyPx: Float = if (heightDp > 0f) heightDp * maxBodyFraction * density else Float.MAX_VALUE
-    val sidePad: Float = px(KeyboardGeometry.SIDE_PAD_DP, scale)
-    val halfGap: Float = px(KeyboardGeometry.HALF_GAP_DP, scale)
-    val halfGapDense: Float = px(KeyboardGeometry.HALF_GAP_DENSE_DP, scale)
+    val sidePad: Float = keyArea?.sidePad ?: px(KeyboardGeometry.SIDE_PAD_DP, scale)
+    val halfGap: Float = keyArea?.halfGap ?: px(KeyboardGeometry.HALF_GAP_DP, scale)
+    val halfGapDense: Float = keyArea?.let { it.halfGap * KeyboardGeometry.HALF_GAP_DENSE_DP / KeyboardGeometry.HALF_GAP_DP }
+        ?: px(KeyboardGeometry.HALF_GAP_DENSE_DP, scale)
     val radius: Float = px(KeyboardGeometry.KEY_RADIUS_DP, min(scale, rowScale))
     val topShadow: Float = px(KeyboardGeometry.TOP_SHADOW_DP, 1f)
 
     val keyRows = RowSpec(
         topPad = px(KeyboardGeometry.KEY_TOP_PAD_DP, rowScale),
         face = px(KeyboardGeometry.KEY_FACE_DP, rowScale),
-        gap = px(KeyboardGeometry.KEY_GAP_DP, rowScale),
-        bottomExtra = px(KeyboardGeometry.KEY_BOTTOM_EXTRA_DP, rowScale),
+        gap = px(KeyboardGeometry.KEY_GAP_DP, rowScale) * (keyArea?.rowGapFactor ?: 1f),
+        bottomExtra = if (keyArea?.bottomRowExtra == false) 0f else px(KeyboardGeometry.KEY_BOTTOM_EXTRA_DP, rowScale),
         bottomPad = px(KeyboardGeometry.KEY_BOTTOM_PAD_DP, rowScale),
     )
 
