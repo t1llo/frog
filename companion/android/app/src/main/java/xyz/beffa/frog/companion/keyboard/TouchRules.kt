@@ -55,8 +55,13 @@ class TouchConfig(
         /** Delete starts repeating after this hold, then repeats every [REPEAT_INTERVAL_MS] (LatinIME 400/50). */
         const val REPEAT_START_MS = 400L
         const val REPEAT_INTERVAL_MS = 50L
-        /** After this many single-character repeats (about 1.4 s of holding) Delete removes whole words; see [TouchRules.deletesWord]. */
-        const val DELETE_WORDS_AFTER_REPEATS = 20
+        /**
+         * After this many single-character repeats (2.35 s of holding) Delete removes whole words; see
+         * [TouchRules.deletesWord]. Gboard's held Delete removed 26 single characters in a row (one per
+         * 50 ms, no word jump within 1.3 s of repeating), so words start well after that; refit once a
+         * longer Gboard hold is captured.
+         */
+        const val DELETE_WORDS_AFTER_REPEATS = 40
         const val REPEAT_WORD_INTERVAL_MS = 180L
         /** Two spaces this close together end the sentence (LatinIME config_double_space_period_timeout). */
         const val DOUBLE_SPACE_MS = 1_100L
@@ -114,16 +119,18 @@ object TouchRules {
 }
 
 /**
- * Key preview timing, as Gboard shows it: a 17 ms pop from 98% to full size; after release the
- * bubble stays fully opaque for 70 ms, then shrinks to 94% and goes within 30 ms. The next key going
- * down removes every released bubble at once ([Pool.show]), so fast typing never stacks translucent
- * ghosts, and a key whose letter showed in a bubble is drawn normally again the moment it is let go
- * ([pressAmount]).
+ * Key preview timing, as Gboard shows it (rec_typing, 30 fps): a 17 ms pop from 98% to full size;
+ * after release the bubble stays fully opaque and full size for [LINGER_MS], then disappears in a
+ * single frame. Bubbles linger independently, so fast typing shows two or three opaque bubbles at
+ * once ("h", "e", "l" of "hello"), the newest on top; nothing ever fades translucent over the keys. A
+ * key whose letter showed in a bubble is drawn normally again the moment it is let go ([pressAmount]).
  */
 object PreviewTiming {
     const val SHOW_MS = 17L
-    const val LINGER_MS = 70L
-    const val DISMISS_MS = 30L
+    const val LINGER_MS = 100L
+
+    /** Gboard removes a released bubble in one frame: no fade, no shrink. */
+    const val DISMISS_MS = 0L
 
     /** A key without a preview bubble fades its pressed colour back over this long after release. */
     const val PRESS_FADE_MS = 75L
@@ -132,7 +139,6 @@ object PreviewTiming {
     const val PRESSED_LABEL_FADE = 0.7f
 
     private const val SHOW_FROM_SCALE = 0.98f
-    private const val DISMISS_TO_SCALE = 0.94f
 
     /**
      * How pressed a key looks at [now]: 1 while [pressed], then for a key without a preview a fade
@@ -155,43 +161,52 @@ object PreviewTiming {
 
     /**
      * The bubbles on screen, as plain bookkeeping (the overlay keeps their rects and labels in arrays
-     * of the same [capacity]). Nothing is allocated after construction.
+     * of the same [capacity]). Every bubble lingers on its own after its key-up; a new key going down
+     * never removes the others. Nothing is allocated after construction.
      */
     class Pool(val capacity: Int) {
         private val pointer = IntArray(capacity) { -1 }
+        private val key = IntArray(capacity) { NO_KEY }
         private val shownAt = LongArray(capacity)
+        /** Order of showing, for drawing the newest bubble on top (equal timestamps still order). */
+        private val serial = LongArray(capacity)
         private val releasedAt = LongArray(capacity)
         private val active = BooleanArray(capacity)
+        private var nextSerial = 1L
 
         /**
-         * A finger's bubble shows (key down, or the finger slid onto another key) at [now]: its own
-         * bubble is reused, every released bubble disappears at once, and the index to draw into is
-         * returned.
+         * A finger's bubble shows for [keyId] (key down, or the finger slid onto another key) at [now],
+         * and the index to draw into is returned. The finger's own held bubble moves along; a key whose
+         * bubble still lingers gets that bubble back; otherwise a free index is used, and with none left
+         * the oldest released bubble (or, with every bubble held, the oldest one) is taken over.
          */
-        fun show(pointerId: Int, now: Long): Int {
+        fun show(pointerId: Int, now: Long, keyId: Int = NO_KEY): Int {
             var slot = held(pointerId)
-            for (i in 0 until capacity) {
-                if (active[i] && releasedAt[i] != 0L) active[i] = false
+            if (keyId != NO_KEY) {
+                val lingering = lingering(keyId, now)
+                if (lingering >= 0) {
+                    // The finger slid here: its bubble on the key it left goes, as a sliding bubble would.
+                    if (slot >= 0 && slot != lingering) active[slot] = false
+                    slot = lingering
+                }
             }
-            if (slot < 0) slot = firstFree()
+            if (slot < 0) slot = takeSlot(now)
             pointer[slot] = pointerId
+            key[slot] = keyId
             shownAt[slot] = now
+            serial[slot] = nextSerial++
             releasedAt[slot] = 0L
             active[slot] = true
             return slot
         }
 
         /**
-         * The finger lifted at [now]: its bubble lingers, or with [linger] false goes at once. Only the
-         * last lifted bubble lingers, so rolled-over keys never leave two fading side by side; other
-         * fingers' held bubbles stay. Returns its index or -1.
+         * The finger lifted at [now]: its bubble lingers for [LINGER_MS], or with [linger] false goes
+         * at once. Other bubbles, held or lingering, are left alone. Returns its index or -1.
          */
         fun release(pointerId: Int, now: Long, linger: Boolean): Int {
             val i = held(pointerId)
             if (i < 0) return -1
-            for (j in 0 until capacity) {
-                if (j != i && active[j] && releasedAt[j] != 0L) active[j] = false
-            }
             if (linger) releasedAt[i] = now.coerceAtLeast(1L) else active[i] = false
             return i
         }
@@ -200,7 +215,7 @@ object PreviewTiming {
             for (i in 0 until capacity) active[i] = false
         }
 
-        /** Whether bubble [i] is still on screen at [now]; a bubble that has finished dismissing is freed. */
+        /** Whether bubble [i] is still on screen at [now]; a bubble whose linger is over is freed. */
         fun isVisible(i: Int, now: Long): Boolean {
             if (!active[i]) return false
             if (PreviewTiming.isGone(now, releasedAt[i])) {
@@ -216,8 +231,30 @@ object PreviewTiming {
             return n
         }
 
+        /**
+         * Writes the visible bubbles' indices into [out], oldest first (so drawing in that order puts
+         * the newest on top), and returns how many there are. Allocation-free.
+         */
+        fun drawOrder(now: Long, out: IntArray): Int {
+            var n = 0
+            for (i in 0 until capacity) {
+                if (!isVisible(i, now)) continue
+                // Insertion sort by serial: at most a handful of bubbles.
+                var j = n
+                while (j > 0 && serial[out[j - 1]] > serial[i]) {
+                    out[j] = out[j - 1]
+                    j--
+                }
+                out[j] = i
+                n++
+            }
+            return n
+        }
+
+        /** True while bubble [i] still changes: popping in, or lingering towards its removal frame. */
         fun isAnimating(i: Int, now: Long): Boolean = active[i] && PreviewTiming.isAnimating(now, shownAt[i], releasedAt[i])
 
+        /** Always opaque: Gboard never fades a bubble. */
         fun alpha(i: Int, now: Long): Float = PreviewTiming.alpha(now, releasedAt[i])
 
         fun scale(i: Int, now: Long): Float = PreviewTiming.scale(now, shownAt[i], releasedAt[i])
@@ -227,41 +264,47 @@ object PreviewTiming {
             return -1
         }
 
-        /** A free index; with every bubble held (more fingers than bubbles) the oldest one is taken over. */
-        private fun firstFree(): Int {
+        private fun lingering(keyId: Int, now: Long): Int {
+            for (i in 0 until capacity) if (isVisible(i, now) && releasedAt[i] != 0L && key[i] == keyId) return i
+            return -1
+        }
+
+        /** A free index; else the oldest released bubble; with every bubble held, the oldest one. */
+        private fun takeSlot(now: Long): Int {
+            var oldestReleased = -1
             var oldest = 0
             for (i in 0 until capacity) {
-                if (!active[i]) return i
-                if (shownAt[i] < shownAt[oldest]) oldest = i
+                if (!isVisible(i, now)) return i
+                if (releasedAt[i] != 0L && (oldestReleased < 0 || serial[i] < serial[oldestReleased])) oldestReleased = i
+                if (serial[i] < serial[oldest]) oldest = i
             }
-            return oldest
+            return if (oldestReleased >= 0) oldestReleased else oldest
+        }
+
+        companion object {
+            const val NO_KEY = Int.MIN_VALUE
         }
     }
 
-    /** True once a preview released at [releasedAt] (0 = still held) has finished dismissing. */
+    /** True once a preview released at [releasedAt] (0 = still held) has lingered its time. */
     fun isGone(now: Long, releasedAt: Long): Boolean = releasedAt != 0L && now - releasedAt >= LINGER_MS + DISMISS_MS
 
-    /** True while the preview still changes from frame to frame. */
+    /**
+     * True while the preview still needs frames: popping in, or released and waiting for its removal
+     * frame (the overlay must draw again once [isGone] turns true).
+     */
     fun isAnimating(now: Long, shownAt: Long, releasedAt: Long): Boolean =
         now - shownAt < SHOW_MS || (releasedAt != 0L && !isGone(now, releasedAt))
 
-    /** Opacity 0..1. */
-    fun alpha(now: Long, releasedAt: Long): Float {
-        val t = dismissProgress(now, releasedAt)
-        return 1f - t * t
-    }
+    /** Opacity 0..1: a bubble is opaque for as long as it is on screen. */
+    @Suppress("UNUSED_PARAMETER")
+    fun alpha(now: Long, releasedAt: Long): Float = 1f
 
-    /** Scale around the bubble's bottom centre. */
+    /** Scale around the bubble's bottom centre: the short pop-in, then full size until it goes. */
+    @Suppress("UNUSED_PARAMETER")
     fun scale(now: Long, shownAt: Long, releasedAt: Long): Float {
-        val dismiss = dismissProgress(now, releasedAt)
-        if (dismiss > 0f) return 1f - (1f - DISMISS_TO_SCALE) * dismiss * dismiss
         val shown = ((now - shownAt).toFloat() / SHOW_MS).coerceIn(0f, 1f)
         val eased = 1f - (1f - shown) * (1f - shown)
         return SHOW_FROM_SCALE + (1f - SHOW_FROM_SCALE) * eased
-    }
-
-    private fun dismissProgress(now: Long, releasedAt: Long): Float {
-        if (releasedAt == 0L) return 0f
-        return ((now - releasedAt - LINGER_MS).toFloat() / DISMISS_MS).coerceIn(0f, 1f)
     }
 }

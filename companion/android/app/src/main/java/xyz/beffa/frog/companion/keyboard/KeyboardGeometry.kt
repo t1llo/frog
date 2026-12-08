@@ -355,6 +355,64 @@ object MoreKeysStyle {
 
     /** The selection circle's diameter: the cell pitch, so neighbouring selections would touch. */
     fun highlightDiameter(cellWidth: Float, cellHeight: Float): Float = min(cellWidth, cellHeight)
+
+    /**
+     * Glyphs of the wide punctuation panel (34 dp cells) are drawn this much smaller than the accent
+     * panel's (Gboard's period panel: "&" 43 px tall, "?" 42, "'" 13, against 49, 48 and 16 at full size).
+     */
+    const val WIDE_GLYPH_SCALE = 0.875f
+
+    /**
+     * The selected cell's glyph is drawn this much larger (Gboard: a selected "3" or "é" is 37 x 62 px of
+     * ink against 29 x 49 unselected).
+     */
+    const val SELECTED_GLYPH_SCALE = 1.27f
+
+    /** Glyph scale for a cell of a panel whose cells are [wide] (more than five columns). */
+    fun glyphScale(wide: Boolean): Float = if (wide) WIDE_GLYPH_SCALE else 1f
+
+    /**
+     * Whether cell [i] is drawn enlarged while [selected] is the selection. Gboard keeps the default
+     * cell (0) in its selected look once the finger moves on: enlarged, in the on-accent colour, only
+     * without its circle, so on the light theme it vanishes into the panel ("è _ é" with é selected).
+     * With nothing selected ([selected] -1: the finger is past the slide allowance and lifting types
+     * nothing) every cell is plain, so the default stays visible.
+     */
+    fun isEnlarged(i: Int, selected: Int): Boolean = i == selected || (i == 0 && selected > 0)
+
+    /**
+     * Whether cell [i] draws its glyph in the on-accent colour (else the ink colour) while [selected]
+     * is the selection, as Gboard does: only the default cell, and only while some cell is selected.
+     */
+    fun usesAccentInk(i: Int, selected: Int): Boolean = i == 0 && selected >= 0
+
+    /** The panel pops in from [POP_IN_FROM_SCALE] and [POP_IN_FROM_ALPHA] to full over this long. */
+    const val POP_IN_MS = 75L
+    const val POP_IN_FROM_SCALE = 0.35f
+    const val POP_IN_FROM_ALPHA = 0.4f
+
+    /** The panel's pop-in clock before its first frame is drawn. */
+    const val POP_IN_NOT_DRAWN = -1L
+
+    /**
+     * When the pop-in started, drawing at [now] with the clock at [shownAt]: the first drawn frame
+     * starts it, so that frame shows [POP_IN_FROM_SCALE] however late it comes after the long-press.
+     */
+    fun popInStart(shownAt: Long, now: Long): Long = if (shownAt == POP_IN_NOT_DRAWN) now else shownAt
+
+    /** Decelerating progress 0..1 of the pop-in, [elapsed] ms after the panel opened. */
+    fun popInProgress(elapsed: Long): Float {
+        val t = (elapsed.toFloat() / POP_IN_MS).coerceIn(0f, 1f)
+        return 1f - (1f - t) * (1f - t)
+    }
+
+    /**
+     * Scale of the panel about its bottom centre, [elapsed] ms after it opened (Gboard's "e" panel:
+     * about 0.35, 0.65, 0.97 and 1 at 0, 20, 58 and 75 ms). It closes at once, with no animation.
+     */
+    fun popInScale(elapsed: Long): Float = POP_IN_FROM_SCALE + (1f - POP_IN_FROM_SCALE) * popInProgress(elapsed)
+
+    fun popInAlpha(elapsed: Long): Float = POP_IN_FROM_ALPHA + (1f - POP_IN_FROM_ALPHA) * popInProgress(elapsed)
 }
 
 /** Vertical row metrics in px. */

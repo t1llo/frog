@@ -710,6 +710,19 @@ class KeyTouchMachineTest {
         assertEquals("3", typed.toString())
     }
 
+    @Test fun aChoiceIsTypedInTheSameEventThatClosesThePanel() {
+        down(0, "e", 0)
+        machine.onTimer(300)
+        val (ex, ey) = center("e")
+        machine.move(0, ex + 40f, ey, 350)
+        events.clear()
+        machine.up(0, ex + 40f, ey, 400)
+        // One up event: the text first, then the panel goes; nothing is left for a later frame.
+        assertEquals(listOf("text:é", "hideMoreKeys"), events.filter { it.startsWith("text:") || it == "hideMoreKeys" })
+        assertEquals(KeyTouchMachine.NO_DEADLINE, machine.nextDeadline())
+        assertFalse(machine.isMoreKeysOpen)
+    }
+
     @Test fun popupChoiceFollowsShift() {
         board.shiftState = ShiftState.ON
         down(0, "e", 0)
@@ -743,21 +756,21 @@ class KeyTouchMachineTest {
             assertEquals("delete:$i", events.last { it.startsWith("delete:") })
             t += TouchConfig.REPEAT_INTERVAL_MS
         }
-        // After 20 characters (1.35 s) the repeats slow to whole words: the wait before the first word
+        // After 40 characters (2.35 s) the repeats slow to whole words: the wait before the first word
         // is already the word interval, and the service deletes a word from that repeat on.
         assertFalse(TouchRules.deletesWord(TouchConfig.DELETE_WORDS_AFTER_REPEATS))
         assertTrue(TouchRules.deletesWord(TouchConfig.DELETE_WORDS_AFTER_REPEATS + 1))
-        assertEquals(400L + 19 * 50 + TouchConfig.REPEAT_WORD_INTERVAL_MS, machine.nextDeadline())
-        up(0, "DELETE", 1_500)
+        assertEquals(400L + 39 * 50 + TouchConfig.REPEAT_WORD_INTERVAL_MS, machine.nextDeadline())
+        up(0, "DELETE", 2_500)
         assertEquals(KeyTouchMachine.NO_DEADLINE, machine.nextDeadline())
     }
 
     @Test fun wordRepeatsKeepTheWordInterval() {
         down(0, "DELETE", 0)
-        runTimersUntil(400L + 19 * 50)
-        assertEquals("delete:20", events.last { it.startsWith("delete:") })
+        runTimersUntil(400L + 39 * 50)
+        assertEquals("delete:40", events.last { it.startsWith("delete:") })
         var at = machine.nextDeadline()
-        for (repeat in 21..25) {
+        for (repeat in 41..45) {
             machine.onTimer(at)
             assertEquals("delete:$repeat", events.last { it.startsWith("delete:") })
             assertEquals(at + TouchConfig.REPEAT_WORD_INTERVAL_MS, machine.nextDeadline())
@@ -776,11 +789,37 @@ class KeyTouchMachineTest {
         assertEquals(1, events.count { it == "deleteRelease" })
     }
 
+    /** Holds Delete from 0 to [holdMs]: the single-character repeats, and the repeats that delete words. */
+    private fun holdDelete(holdMs: Long): Pair<Int, List<Int>> {
+        down(0, "DELETE", 0)
+        runTimersUntil(holdMs)
+        up(0, "DELETE", holdMs)
+        val repeats = events.filter { it.startsWith("delete:") }.map { it.removePrefix("delete:").toInt() }.filter { it > 0 }
+        return repeats.count { !TouchRules.deletesWord(it) } to repeats.filter { TouchRules.deletesWord(it) }
+    }
+
+    @Test fun aHoldOfUnderTwoSecondsDeletesOnlyCharactersLikeGboard() {
+        // Gboard's held Delete removed 26 single characters in a row, one per 50 ms, with no word jump.
+        val (chars, words) = holdDelete(1_900)
+        assertEquals(31, chars)
+        assertEquals(emptyList<Int>(), words)
+        assertEquals(1, events.count { it == "deleteRelease" })
+    }
+
+    @Test fun aLongerHoldSwitchesToWordsAfterRepeatForty() {
+        val (chars, words) = holdDelete(3_000)
+        assertEquals(40, chars)
+        // Repeat 40 lands at 2.35 s; words follow every REPEAT_WORD_INTERVAL_MS from 2.53 s.
+        assertEquals(41, words.first())
+        val expected = ((3_000L - (400L + 39 * 50)) / TouchConfig.REPEAT_WORD_INTERVAL_MS).toInt()
+        assertEquals(expected, words.size)
+    }
+
     @Test fun deleteRepeatTimingIsLatinImes() {
-        // Pinned: Gboard's held-Delete curve was not recorded, so these stay LatinIME's.
+        // Gboard's held Delete repeats at LatinIME's 400/50 ms (r02 capture); words start after repeat 40.
         assertEquals(400L, TouchConfig.REPEAT_START_MS)
         assertEquals(50L, TouchConfig.REPEAT_INTERVAL_MS)
-        assertEquals(20, TouchConfig.DELETE_WORDS_AFTER_REPEATS)
+        assertEquals(40, TouchConfig.DELETE_WORDS_AFTER_REPEATS)
         down(0, "DELETE", 1_000)
         assertEquals(1_400L, machine.nextDeadline())
         machine.onTimer(1_400)
