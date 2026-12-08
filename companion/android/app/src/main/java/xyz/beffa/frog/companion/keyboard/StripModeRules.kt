@@ -132,10 +132,13 @@ class StripFreeze {
 
     val live: Boolean get() = hold == StripHold.LIVE
 
-    /** The space bar became a trackpad while the strip showed [showing]. */
+    /**
+     * The space bar became a trackpad while the strip showed [showing]. A drag that starts while the
+     * last one is still settling ([showing] is then [StripMode.EMPTY]) keeps what that one held: the
+     * strip was not rebuilt in between, so a quick second drag still shows the words.
+     */
     fun dragStart(showing: StripMode) {
-        if (hold == StripHold.FROZEN) return
-        held = showing
+        if (hold == StripHold.LIVE) held = showing
         hold = StripHold.FROZEN
     }
 
@@ -215,8 +218,10 @@ class StripGeometry(
     fun chipTextX(chipLeft: Float): Float = chipLeft + dp(CHIP_TEXT_DP)
 
     /**
-     * Right edge the label may reach. A long clip's label (with its ellipsis) may run to 44 px before
-     * the edge, so "Call Anna back" is cut to Gboard's "Call Anna b…", whose ink ends 50 px before it.
+     * Right edge the label may reach. A long clip's label (with its ellipsis) may run to 32 px before
+     * the edge: 273 px of the widest chip, midway between "Call Anna b…" (261 px at 14.9 sp with its
+     * letter spacing) and "Call Anna ba…" (285 px), so a sub-pixel difference on a device cannot move
+     * the cut. "Call Anna back" is cut to Gboard's "Call Anna b…", whose ink ends 50 px before the edge.
      */
     fun chipTextLimit(chipRight: Float, fits: Boolean): Float = chipRight - dp(if (fits) CHIP_END_DP else CHIP_ELLIPSIS_END_DP)
 
@@ -271,7 +276,7 @@ class StripGeometry(
         const val CHIP_TEXT_DP = 28f
         /** Room after a label that fits ("Undo": 225 px chip). */
         const val CHIP_END_DP = 12f
-        const val CHIP_ELLIPSIS_END_DP = 44f / 3f
+        const val CHIP_ELLIPSIS_END_DP = 32f / 3f
 
         /**
          * Gboard's chip text, regular weight: "Call" 69 x 34 px and "Call Anna b…" 253 px of ink at 3x,

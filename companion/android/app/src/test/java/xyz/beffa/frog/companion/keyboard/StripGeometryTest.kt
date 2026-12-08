@@ -57,10 +57,11 @@ class StripGeometryTest {
         val right = 734f
         // First glyph ink at 431 px, about 2 px of it side bearing.
         near(86f, g.chipTextX(left) - left)
-        // A long clip's label may run to 44 px before the chip's edge: room for "Call Anna b…" (256 px
-        // advance at 14.9 sp, its ink ending at 683 like Gboard's) but not for "Call Anna ba…" (280 px).
+        // A long clip's label may run to 32 px before the chip's edge: room for "Call Anna b…" (261 px
+        // advance at 14.9 sp with its letter spacing, its ink ending at 683 like Gboard's) but not for
+        // "Call Anna ba…" (285 px), with 8 px to spare either way for a device's rounding.
         val avail = g.chipTextLimit(right, fits = false) - g.chipTextX(left)
-        assertTrue("room $avail", avail >= 256.4f + 2f && avail < 280f - 2f)
+        assertTrue("room $avail", avail >= 260.7f + 8f && avail < 285.3f - 8f)
         // A label that fits keeps 12 dp after it: Gboard's "Undo" chip is 225 px for 106 px of text.
         near(225f, g.chipWidth(106f)!!, 2f)
         assertTrue(g.chipFits(106f))

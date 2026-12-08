@@ -158,6 +158,21 @@ class StripModeRulesTest {
         assertEquals(StripMode.AUTOFILL, mode(text, StripModeRules.State(autofill = true, hold = StripHold.SETTLING)))
     }
 
+    @Test fun aSecondDragWhileSettlingKeepsTheWords() {
+        val f = StripFreeze()
+        f.dragStart(StripMode.SUGGESTIONS)
+        f.dragEnd()
+        // Within the empty moment the strip shows EMPTY; a quick second drag keeps the first one's words.
+        f.dragStart(mode(text, StripModeRules.State(hold = f.hold, held = f.held)))
+        assertEquals(StripHold.FROZEN, f.hold)
+        assertEquals(StripMode.SUGGESTIONS, mode(text, StripModeRules.State(hold = f.hold, held = f.held)))
+        assertTrue(f.dragEnd())
+        assertTrue(f.settle())
+        // Live again: the next drag holds what the strip shows then.
+        f.dragStart(StripMode.CHIP)
+        assertEquals(StripMode.CHIP, f.held)
+    }
+
     @Test fun aNewFieldDropsTheHold() {
         val f = StripFreeze()
         assertFalse(f.reset())
@@ -183,6 +198,8 @@ class StripModeRulesTest {
         assertFalse(StripModeRules.deleteUndoAllowed(webPassword))
         assertFalse(StripModeRules.deleteUndoAllowed(numberPassword))
         assertFalse(StripModeRules.deleteUndoAllowed(phone))
+        // So the pads, which collapse the strip, never have a delete's Undo to lose.
+        assertFalse(StripModeRules.deleteUndoAllowed(number))
     }
 
     @Test fun wordsMeansAnyFilledSlotOrEmoji() {
