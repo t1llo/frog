@@ -180,8 +180,11 @@ def measure(path, scene, thr):
         for i, face in enumerate(row):
             if names[r][i] == '_':
                 continue
+            # Only number keys with letters ("2|ABC", "0|+") have a caption; the "* #" key's # is part
+            # of its label, however far right of centre it sits.
+            caption = pad and ('|' in names[r][i] if scene in SCENES else i < 3)
             res.append(dict(key=names[r][i], row=r, col=i, face=list(face),
-                            parts=measure_face(grey, face, thr, pad and i < 3)))
+                            parts=measure_face(grey, face, thr, caption)))
     return res
 
 
