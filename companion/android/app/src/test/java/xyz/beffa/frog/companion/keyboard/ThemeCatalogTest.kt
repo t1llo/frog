@@ -10,6 +10,7 @@ import org.junit.Test
 import xyz.beffa.frog.companion.ui.ThemeCardSpec
 import xyz.beffa.frog.companion.ui.MyThemeOptions
 import xyz.beffa.frog.companion.ui.ThemeCatalog
+import xyz.beffa.frog.companion.ui.ThemeScrollbar
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -307,6 +308,67 @@ class ThemeCatalogTest {
         assertPx("plus bar", 12, px(ThemeCardSpec.PLUS_BAR_DP))
         assertPx("arrow ink", 48, px(ThemeCardSpec.BACK_ICON_DP * 2f / 3f))
         assertPx("arrow left", 60, px(ThemeCardSpec.BACK_CENTER_DP - ThemeCardSpec.BACK_ICON_DP / 3f))
+    }
+
+    // Scrollbar ---------------------------------------------------------------------------------------
+
+    @Test
+    fun scrollbarThumbMatchesGboardsOnOpenAndRunsTheWholeTrack() {
+        // The scrolling area runs from the top bar's bottom (y = 324) to the screen's bottom; Frog's
+        // page is about 1087 dp (3261 px) of titles and cards.
+        val viewport = 2412f - 324f
+        val content = 3261f
+        val trackTop = ThemeScrollbar.TRACK_TOP_DP * density
+        val length = ThemeScrollbar.thumbLength(viewport, content, trackTop)
+        val top = 324f + ThemeScrollbar.thumbTop(viewport, content, 0f, trackTop, length)
+        // Gboard's thumb on open: x 1068-1079, y 588-1531.
+        assertPx("thumb top", 588, top.roundToInt())
+        assertPx("thumb bottom", 1532, (top + length).roundToInt())
+        assertPx("thumb left", 1068, (1080f - ThemeScrollbar.WIDTH_DP * density).roundToInt())
+        // It moves down with the page and ends on the bottom edge.
+        val max = content - viewport
+        val half = ThemeScrollbar.thumbTop(viewport, content, max / 2f, trackTop, length)
+        assertTrue(half > trackTop)
+        assertEquals((trackTop + viewport - length) / 2f, half, 0.01f)
+        assertEquals(viewport, ThemeScrollbar.thumbTop(viewport, content, max, trackTop, length) + length, 0.01f)
+        // A longer page (a full My themes) gets a shorter thumb, sized by the page as Android's is.
+        assertEquals((viewport - trackTop) * viewport / 6000f, ThemeScrollbar.thumbLength(viewport, 6000f, trackTop), 0.01f)
+        // Nothing to scroll: no thumb.
+        assertEquals(0f, ThemeScrollbar.thumbLength(viewport, viewport, trackTop), 0f)
+    }
+
+    @Test
+    fun scrollbarHasGboardsColourAndTiming() {
+        fun assertNear(expected: Int, actual: Int) {
+            for (shift in intArrayOf(16, 8, 0)) {
+                val e = (expected shr shift) and 0xFF
+                val a = (actual shr shift) and 0xFF
+                assertTrue("channel ${shift / 8}: expected $e ±4, got $a", abs(e - a) <= 4)
+            }
+        }
+        // The page's own tones without Material You (background, label), as in ThemeScreen.
+        assertNear(0xFF96969F.toInt(), ThemeScrollbar.color(0xFFEEEDF4.toInt(), 0xFF44464F.toInt(), dark = false))
+        assertNear(0xFF45474D.toInt(), ThemeScrollbar.color(0xFF1E1F25.toInt(), 0xFFC5C6D0.toInt(), dark = true))
+        // Shown 1.2 s on open, 300 ms after the page stops, then a 250 ms fade.
+        assertTrue(ThemeScrollbar.holdMs(opening = true) in 1200L..1500L)
+        assertEquals(300L, ThemeScrollbar.holdMs(opening = false))
+        assertEquals(250, ThemeScrollbar.FADE_MS)
+    }
+
+    @Test
+    fun flexCaptionsTakeGboardsSizeAndTracking() {
+        // Flex's caption line lengths as the r4 capture measured them at 12 sp and -0.03 em, refit to
+        // 11 sp and +0.018 em: each moves to Gboard's within 2 px. Letter spacing adds (n - 1) x em x size.
+        fun refit(width: Int, chars: Int): Float {
+            val old = ThemeCardSpec.LABEL_SP * density
+            val new = ThemeCardSpec.FLEX_LABEL_SP * density
+            val glyphs = (width + (chars - 1) * 0.03f * old) / old
+            return glyphs * new + (chars - 1) * ThemeCardSpec.FLEX_LABEL_TRACKING_EM * new
+        }
+        assertPx("Dynamic Color", 217, refit(215, 13).roundToInt())
+        assertPx("System Auto", 184, refit(184, 11).roundToInt())
+        assertPx("Default Dark", 183, refit(180, 12).roundToInt())
+        assertPx("Default", 104, refit(104, 7).roundToInt())
     }
 
     // My themes ---------------------------------------------------------------------------------------

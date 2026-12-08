@@ -249,6 +249,14 @@ object ThemeCardSpec {
     const val SECTION_SP = 15f
     const val LABEL_SP = 12f
 
+    /**
+     * A card's label in the bundled Google Sans Flex (phones without Google Sans): 11 sp tracked out
+     * 0.018 em gives Gboard's cap height (23.6 px) and line lengths ("Dynamic Color" 217 px, "System
+     * Auto" 184, "Default Dark" 183, "Default" 104), where 12 sp at -0.03 em was 2 px taller and tighter.
+     */
+    const val FLEX_LABEL_SP = 11f
+    const val FLEX_LABEL_TRACKING_EM = 0.018f
+
     /** Card width in dp on a screen [screenWidthDp] wide. */
     fun cardWidthDp(screenWidthDp: Float): Float =
         (screenWidthDp - 2 * PAGE_PADDING_DP - (COLUMNS - 1) * GUTTER_DP) / COLUMNS
@@ -258,4 +266,59 @@ object ThemeCardSpec {
     /** The left edge of the card in [column], in dp from the screen's left edge. */
     fun cardLeftDp(screenWidthDp: Float, column: Int): Float =
         PAGE_PADDING_DP + column * (cardWidthDp(screenWidthDp) + GUTTER_DP)
+}
+
+/**
+ * The Theme page's scrollbar, after Gboard's (1080 x 2412 px capture, 3 px per dp): a 4 dp thumb flush
+ * with the right edge and no track, in the page's label tone over its background (#96969F light,
+ * #45474D dark). It runs from 88 dp under the scrolling area's top (y = 588 px, under the large title)
+ * to its bottom. Android's timing: shown on open for 1.2 s (4 x the 300 ms fade delay), shown while the
+ * page moves, and faded out over 250 ms once it has been still for 300 ms. Sizes are in px.
+ */
+object ThemeScrollbar {
+    const val WIDTH_DP = 4f
+    const val TRACK_TOP_DP = 88f
+    /**
+     * The longest thumb, as a share of its track: Gboard's on open (944 of 1824 px). Gboard's page is
+     * longer than Frog's (it has more sections), so a thumb sized by Frog's page alone would be 1168 px;
+     * the thumb takes the shorter of the two and still runs the whole track.
+     */
+    const val MAX_FRACTION = 944f / 1824f
+    const val INITIAL_MS = 1200L
+    const val DELAY_MS = 300L
+    const val FADE_MS = 250
+    /** The thumb's colour: this share of the way from the page's background to its label tone. */
+    const val LIGHT_MIX = 0.52f
+    const val DARK_MIX = 0.235f
+
+    /**
+     * The thumb's length in a [viewport] px tall showing [content] px: its share of the track, at most
+     * [MAX_FRACTION] of it; 0 when the page does not scroll.
+     */
+    fun thumbLength(viewport: Float, content: Float, trackTop: Float): Float {
+        val track = viewport - trackTop
+        if (content <= viewport || track <= 0f) return 0f
+        return minOf(track * viewport / content, track * MAX_FRACTION)
+    }
+
+    /** The thumb's top, from [trackTop] when the page is at its top to the bottom edge at its end. */
+    fun thumbTop(viewport: Float, content: Float, scroll: Float, trackTop: Float, length: Float): Float {
+        val max = content - viewport
+        if (max <= 0f) return trackTop
+        return trackTop + (viewport - trackTop - length) * (scroll / max).coerceIn(0f, 1f)
+    }
+
+    /** How long the thumb stays before it fades: longer when the page has just opened. */
+    fun holdMs(opening: Boolean): Long = if (opening) INITIAL_MS else DELAY_MS
+
+    /** The thumb's colour on a page with this [background] and [label] tone (ARGB). */
+    fun color(background: Int, label: Int, dark: Boolean): Int {
+        val t = if (dark) DARK_MIX else LIGHT_MIX
+        fun mix(shift: Int): Int {
+            val a = (background shr shift) and 0xFF
+            val b = (label shr shift) and 0xFF
+            return (a + (b - a) * t + 0.5f).toInt().coerceIn(0, 255) shl shift
+        }
+        return (0xFF shl 24) or mix(16) or mix(8) or mix(0)
+    }
 }

@@ -5,7 +5,10 @@ import android.content.res.Configuration
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -46,6 +49,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -53,10 +57,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -71,6 +77,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
@@ -91,6 +98,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import xyz.beffa.frog.companion.R
 import xyz.beffa.frog.companion.keyboard.KeyboardPalettes
 import xyz.beffa.frog.companion.keyboard.KeyboardPrefs
@@ -182,6 +191,22 @@ fun ThemeScreen(onBack: () -> Unit) {
         derivedStateOf { scroll.value > (Spec.TITLE_BASELINE_DP * context.resources.displayMetrics.density) }
     }
     val barTitleAlpha by animateFloatAsState(if (titleGone) 1f else 0f, label = "barTitle")
+    // The scrollbar ([ThemeScrollbar]): shown on open and while the page moves, then faded out.
+    val thumbColor = remember(page, darkPage) {
+        Color(ThemeScrollbar.color(page.background.toArgb(), page.label.toArgb(), darkPage))
+    }
+    val thumbAlpha = remember { Animatable(1f) }
+    LaunchedEffect(scroll) {
+        var opening = true
+        snapshotFlow { scroll.value to scroll.isScrollInProgress }.collectLatest { (_, moving) ->
+            val hold = ThemeScrollbar.holdMs(opening)
+            opening = false
+            thumbAlpha.snapTo(1f)
+            if (moving) return@collectLatest
+            delay(hold)
+            thumbAlpha.animateTo(0f, tween(ThemeScrollbar.FADE_MS, easing = LinearEasing))
+        }
+    }
 
     Column(Modifier.fillMaxSize().background(page.background).statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().height(Spec.TOP_BAR_DP.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -200,7 +225,27 @@ fun ThemeScreen(onBack: () -> Unit) {
                 )
             }
         }
-        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll)) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                // Drawn before the scroll, so in the visible area's own coordinates.
+                .drawWithContent {
+                    drawContent()
+                    val alpha = thumbAlpha.value
+                    val max = scroll.maxValue
+                    if (alpha <= 0f || max <= 0 || max == Int.MAX_VALUE) return@drawWithContent
+                    val viewport = size.height
+                    val content = viewport + max
+                    val trackTop = ThemeScrollbar.TRACK_TOP_DP.dp.toPx()
+                    val length = ThemeScrollbar.thumbLength(viewport, content, trackTop)
+                    if (length <= 0f) return@drawWithContent
+                    val top = ThemeScrollbar.thumbTop(viewport, content, scroll.value.toFloat(), trackTop, length)
+                    val w = ThemeScrollbar.WIDTH_DP.dp.toPx()
+                    drawRect(thumbColor, topLeft = Offset(size.width - w, top), size = Size(w, length), alpha = alpha)
+                }
+                .verticalScroll(scroll),
+        ) {
             BaselineText(
                 "Theme",
                 fonts.title,
@@ -317,8 +362,8 @@ internal class ThemeFonts(val barTitle: TextStyle, val title: TextStyle, val sec
 /**
  * The phone's Google Sans when it has one (Pixel), at the sizes Gboard's page uses. Otherwise the
  * bundled Google Sans Flex (SIL OFL 1.1), set to Gboard's letter heights and line lengths in the
- * capture: the title wider than Flex sets it ("Theme" 256 px), section titles and labels tighter
- * ("Default" 134 and 104 px).
+ * capture: the title wider than Flex sets it ("Theme" 256 px), section titles tighter ("Default"
+ * 134 px), and the cards' labels a size smaller and tracked out ([ThemeCardSpec.FLEX_LABEL_SP]).
  */
 @Composable
 private fun rememberThemeFonts(preview: Boolean): ThemeFonts = remember {
@@ -342,7 +387,7 @@ private fun rememberThemeFonts(preview: Boolean): ThemeFonts = remember {
             barTitle = TextStyle(fontFamily = flex, fontSize = 21.sp, letterSpacing = (-0.03).em),
             title = TextStyle(fontFamily = flex, fontSize = Spec.TITLE_SP.sp, letterSpacing = 0.035.em),
             section = TextStyle(fontFamily = flex, fontSize = (Spec.SECTION_SP + 0.1f).sp, letterSpacing = (-0.02).em),
-            label = TextStyle(fontFamily = flex, fontSize = Spec.LABEL_SP.sp, letterSpacing = (-0.03).em),
+            label = TextStyle(fontFamily = flex, fontSize = Spec.FLEX_LABEL_SP.sp, letterSpacing = Spec.FLEX_LABEL_TRACKING_EM.em),
         )
     }
 }
