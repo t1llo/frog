@@ -260,13 +260,73 @@ class PreviewTimingTest {
         assertEquals(-1f, PreviewTiming.pressAmount(pressed = false, releasedAt = releasedAt, now = releasedAt, previewed = true), 0f)
     }
 
-    @Test fun keysWithoutABubbleStillFadeTheirPressedColour() {
-        val mid = PreviewTiming.pressAmount(pressed = false, releasedAt = 1_000L, now = 1_000L + PreviewTiming.PRESS_FADE_MS / 2, previewed = false)
-        assertTrue(mid > 0f && mid < 1f)
-        assertEquals(-1f, PreviewTiming.pressAmount(false, 1_000L, 1_000L + PreviewTiming.PRESS_FADE_MS, previewed = false), 0f)
-        // Their labels never dim.
-        assertEquals(255, PreviewTiming.labelAlpha(mid, underPreview = false))
+    @Test fun noKeyFadesItsPressedColourAfterRelease() {
+        // Gboard (r03 rec_typing): space is pressed only in the frames it is touched and at rest in the
+        // next; a tapped Delete never shows a tint. So every key is idle the moment it is let go.
+        assertEquals(0L, PreviewTiming.PRESS_FADE_MS)
+        for (dt in listOf(0L, 1L, 16L, 75L, 100L)) {
+            assertEquals("at +$dt ms", -1f, PreviewTiming.pressAmount(pressed = false, releasedAt = 1_000L, now = 1_000L + dt, previewed = false), 0f)
+        }
+        // While held it is fully pressed, and its label never dims.
+        assertEquals(1f, PreviewTiming.pressAmount(pressed = true, releasedAt = 0L, now = 1_000L, previewed = false), 0f)
         assertEquals(255, PreviewTiming.labelAlpha(1f, underPreview = false))
+        // An empty fade range is no division by zero: a release in the future reads idle too.
+        val early = PreviewTiming.pressAmount(pressed = false, releasedAt = 1_000L, now = 999L, previewed = false)
+        assertEquals(-1f, early, 0f)
+        assertFalse(early.isNaN())
+    }
+
+    @Test fun gboardsR03TypingShowsUpToFourBubblesAtOnce() {
+        // r03 rec_typing (light), 2.516 s: Gboard shows "e", "h", "l" and "o" of the second "hello"
+        // together. The pool keeps four, each lingering its own LINGER_MS.
+        val pool = PreviewTiming.Pool(4)
+        var t = 0L
+        for (k in "helo") {
+            pool.show(pointerId = k.code, now = t, keyId = k.code)
+            pool.release(pointerId = k.code, now = t + 10L, linger = true)
+            t += 30L
+        }
+        assertEquals(4, pool.visibleCount(95L))
+        // The first is gone LINGER_MS after its own key-up, the others stay.
+        assertEquals(3, pool.visibleCount(10L + PreviewTiming.LINGER_MS))
+    }
+
+    @Test fun replayedR03TypingEndsEachBubbleWithinAFrameOfGboards() {
+        // r03 rec_typing (light), read per frame with one glyph template per key for both keyboards
+        // (motion4/bub2.py). Each "e" of "hello", "are", "teh", "helo": Gboard's first frame showing its
+        // bubble, last frame showing it and first frame without it (ms). `input tap` lifts within about
+        // 10 ms, just before the frame that first shows the bubble.
+        val gboardE = listOf(
+            Triple(800L, 893L, 932L), Triple(1_560L, 1_635L, 1_653L), Triple(2_187L, 2_276L, 2_303L), Triple(2_481L, 2_563L, 2_580L),
+        )
+        val frame = 25L
+        for ((shown, lastSeen, goneBy) in gboardE) {
+            val pool = PreviewTiming.Pool(4)
+            val down = shown - 5L
+            val i = pool.show(pointerId = 0, now = down, keyId = 'e'.code)
+            pool.release(pointerId = 0, now = down + 10L, linger = true)
+            var gone = down
+            while (pool.isVisible(i, gone)) gone++
+            // Still there in Gboard's last frame showing it, gone by its first frame without it (plus a
+            // frame of the recorder). A shorter linger (100 - 32 = 68 ms) would end every one too early.
+            assertTrue("e shown at $shown gone at $gone, Gboard last $lastSeen", gone > lastSeen)
+            assertTrue("e shown at $shown gone at $gone, Gboard gone by $goneBy", gone <= goneBy + frame)
+        }
+        // The second "hello": h, e, l land in one frame (2481 ms), the second l takes back the first l's
+        // bubble, and o's frame (2516 ms) shows all four, as Gboard's does.
+        val pool = PreviewTiming.Pool(4)
+        val keyAt = IntArray(4)
+        val taps = listOf('h' to 2_470L, 'e' to 2_474L, 'l' to 2_476L, 'l' to 2_500L, 'o' to 2_511L)
+        taps.forEachIndexed { n, (k, t) ->
+            keyAt[pool.show(pointerId = n, now = t, keyId = k.code)] = k.code
+            pool.release(pointerId = n, now = t + 10L, linger = true)
+        }
+        val at2516 = (0 until 4).filter { pool.isVisible(it, 2_516L) }.map { keyAt[it].toChar() }.sorted().joinToString("")
+        assertEquals("ehlo", at2516)
+        // Gboard's h: last seen 2536, gone by 2563.
+        val h = (0 until 4).first { keyAt[it] == 'h'.code }
+        assertTrue(pool.isVisible(h, 2_536L))
+        assertFalse(pool.isVisible(h, 2_563L + frame))
     }
 
     @Test fun nothingDimsAtRestOrOnTheTrackpad() {

@@ -133,6 +133,7 @@ class KeyTouchMachineTest {
         }
         override fun selectMoreKey(index: Int) { events += "select:$index" }
         override fun hideMoreKeys() { events += "hideMoreKeys" }
+        override fun closeMoreKeysAfterChoice() { events += "closeMoreKeys" }
 
         private fun type(text: String) {
             val cased = if (board.shiftState != ShiftState.OFF && board.rows.first().first().key.text == "q") text.uppercase() else text
@@ -670,7 +671,7 @@ class KeyTouchMachineTest {
         machine.onTimer(300)
         up(0, "e", 600)
         assertEquals("3", typed.toString())
-        assertTrue(events.contains("hideMoreKeys"))
+        assertTrue(events.contains("closeMoreKeys"))
     }
 
     @Test fun slidingSelectsAccentsAroundTheDigit() {
@@ -717,8 +718,9 @@ class KeyTouchMachineTest {
         machine.move(0, ex + 40f, ey, 350)
         events.clear()
         machine.up(0, ex + 40f, ey, 400)
-        // One up event: the text first, then the panel goes; nothing is left for a later frame.
-        assertEquals(listOf("text:é", "hideMoreKeys"), events.filter { it.startsWith("text:") || it == "hideMoreKeys" })
+        // One up event: the text first, then the panel closes (it may linger on screen while the strip
+        // updates, as Gboard's does, but owns no touch any more); nothing is left for a later frame.
+        assertEquals(listOf("text:é", "closeMoreKeys"), events.filter { it.startsWith("text:") || it.endsWith("MoreKeys") })
         assertEquals(KeyTouchMachine.NO_DEADLINE, machine.nextDeadline())
         assertFalse(machine.isMoreKeysOpen)
     }
@@ -1244,5 +1246,52 @@ class KeyTouchMachineTest {
             listOf("feedback:STANDARD", "feedback:SPACE", "feedback:DELETE", "feedback:ENTER"),
             events.filter { it.startsWith("feedback:") },
         )
+    }
+
+    @Test fun liftingOffThePanelClosesItAtOnceWithoutTyping() {
+        down(0, "e", 0)
+        machine.onTimer(300)
+        val (ex, ey) = center("e")
+        move(0, ex + 300f, ey + 120f, 350)
+        events.clear()
+        machine.up(0, ex + 300f, ey + 120f, 400)
+        // Nothing typed, so nothing lingers: the panel goes in this event.
+        assertEquals(listOf("hideMoreKeys"), events.filter { it.startsWith("text:") || it.endsWith("MoreKeys") })
+    }
+
+    @Test fun aTypedTextChoiceLetsThePanelLingerButAShortcutClosesItAtOnce() {
+        // Text: typed in the lift's own event, then the panel may stay on screen a moment (Gboard).
+        down(0, "e", 0)
+        machine.onTimer(300)
+        events.clear()
+        up(0, "e", 400)
+        assertEquals(listOf("text:3", "closeMoreKeys"), events.filter { it.startsWith("text:") || it.endsWith("MoreKeys") })
+        // A shortcut (the comma's settings) can switch or resize the keyboard, so its panel goes at once.
+        val settings = Choice.shortcut(ShortcutKind.SETTINGS)
+        board.rows = place(
+            letters.dropLast(1) + listOf(
+                listOf(
+                    Key(KeyType.TO_SYMBOLS, "?123", 1.5f), Key.char(",", more = "$settings ${Choice.shortcut(ShortcutKind.EMOJI)}"),
+                    Key(KeyType.EMOJI), Key(KeyType.SPACE, width = 4f), Key.char("."), Key(KeyType.ENTER, width = 1.5f),
+                ),
+            ),
+        )
+        down(0, ",", 1_000)
+        machine.onTimer(1_300)
+        events.clear()
+        up(0, ",", 1_400)
+        assertEquals(listOf("text:$settings", "hideMoreKeys"), events.filter { it.startsWith("text:") || it.endsWith("MoreKeys") })
+        assertFalse(machine.isMoreKeysOpen)
+    }
+
+    @Test fun aTypedChoiceLeavesNoPanelOwningTouches() {
+        down(0, "e", 0)
+        machine.onTimer(300)
+        up(0, "e", 400)
+        // The next tap types normally even while the closed panel may still be drawn.
+        events.clear()
+        tap("k", 410)
+        assertEquals("3k", typed.toString())
+        assertFalse(machine.isMoreKeysOpen)
     }
 }

@@ -390,9 +390,10 @@ object LabelFitter {
 }
 
 /**
- * Gboard's long-press panel surface: the key colour, no shadow, a corner radius of 81 px at 1080 px
+ * Gboard's long-press panel surface: the key colour, a corner radius of 81 px at 1080 px
  * (capped to half the panel height, so a one-row panel is a pill) and a selection drawn as a circle
- * as wide as a cell. Lengths are dp at Gboard's 360 dp reference width, scaled like key glyphs.
+ * as wide as a cell (its shadow and colours: [OverlayStyle]). Lengths are dp at Gboard's 360 dp
+ * reference width, scaled like key glyphs.
  */
 object MoreKeysStyle {
     const val PANEL_RADIUS_DP = 27f
@@ -425,22 +426,22 @@ object MoreKeysStyle {
 
     /**
      * Whether cell [i] is drawn enlarged while [selected] is the selection. Gboard keeps the default
-     * cell (0) in its selected look once the finger moves on: enlarged, in the on-accent colour, only
-     * without its circle, so on the light theme it vanishes into the panel ("è _ é" with é selected).
+     * cell (0) in its selected look once the finger moves on: enlarged, in the selection ink, only
+     * without its circle ("è 3 é" with é selected, the "3" navy; [OverlayStyle.cellInk]).
      * With nothing selected ([selected] -1: the finger is past the slide allowance and lifting types
      * nothing) every cell is plain, so the default stays visible.
      */
     fun isEnlarged(i: Int, selected: Int): Boolean = i == selected || (i == 0 && selected > 0)
 
     /**
-     * Whether cell [i] draws its glyph in the on-accent colour (else the ink colour) while [selected]
+     * Whether cell [i] draws its glyph in the selection ink (else the panel ink) while [selected]
      * is the selection, as Gboard does: only the default cell, and only while some cell is selected.
      */
     fun usesAccentInk(i: Int, selected: Int): Boolean = i == 0 && selected >= 0
 
     /** The panel pops in from [POP_IN_FROM_SCALE] and [POP_IN_FROM_ALPHA] to full over this long. */
-    const val POP_IN_MS = 75L
-    const val POP_IN_FROM_SCALE = 0.35f
+    const val POP_IN_MS = 55L
+    const val POP_IN_FROM_SCALE = 0.4f
     const val POP_IN_FROM_ALPHA = 0.4f
 
     /** The panel's pop-in clock before its first frame is drawn. */
@@ -459,8 +460,15 @@ object MoreKeysStyle {
     }
 
     /**
-     * Scale of the panel about its bottom centre, [elapsed] ms after it opened (Gboard's "e" panel:
-     * about 0.35, 0.65, 0.97 and 1 at 0, 20, 58 and 75 ms). It closes at once, with no animation.
+     * Scale of the panel about its bottom centre, [elapsed] ms after its first frame was drawn.
+     * Gboard's "e" panel (r03 rec_accent_cursor) shows about 0.43, 0.62, 0.96 and 1 in the frames 0,
+     * 34, 55 and 77 ms after its first; Frog's frames after the first reach the screen about 20 ms
+     * later than their clock (r03: 0.57, 0.77, 0.91 at 32, 53, 67 ms with a 75 ms curve), so this
+     * curve runs that much ahead. That is display latency, not a stall: the second frame was drawn one
+     * vsync after the first (its clock had moved 14 ms) but reached the screen 33 ms after it, as the
+     * first frame after an idle screen goes out a vsync sooner than the steady frames behind it. The
+     * same pipeline shows Gboard's frames, so the curves are matched as they reach the screen.
+     * A typed choice keeps it [OverlayStyle.CLOSE_LINGER_MS] more.
      */
     fun popInScale(elapsed: Long): Float = POP_IN_FROM_SCALE + (1f - POP_IN_FROM_SCALE) * popInProgress(elapsed)
 

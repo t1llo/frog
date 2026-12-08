@@ -51,17 +51,19 @@ class OverlayStyleTest {
     }
 
     @Test fun panelPopsInLikeGboards() {
-        // Gboard's "e" panel (rec_accent_cursor, light): about 35%, 65%, 97% and full size at 0, 20, 58
-        // and 75 ms, translucent at first.
-        near(0.35f, MoreKeysStyle.popInScale(0), 0.02f, "scale at 0 ms")
-        near(0.65f, MoreKeysStyle.popInScale(20), 0.02f, "scale at 20 ms")
-        near(0.97f, MoreKeysStyle.popInScale(58), 0.02f, "scale at 58 ms")
-        assertEquals(1f, MoreKeysStyle.popInScale(75), 0f)
+        // Gboard's "e" panel (r03 rec_accent_cursor, light): about 43%, 62%, 96% and full size in the
+        // frames 0, 34, 55 and 77 ms after its first, translucent at first. Frog's frames after the
+        // first reach the screen about 20 ms behind their clock, so its curve at t - 20 ms is compared.
+        near(0.40f, MoreKeysStyle.popInScale(0), 0.04f, "first frame")
+        near(0.62f, MoreKeysStyle.popInScale(34 - 20), 0.05f, "scale shown at 34 ms")
+        near(0.96f, MoreKeysStyle.popInScale(55 - 20), 0.05f, "scale shown at 55 ms")
+        assertEquals(1f, MoreKeysStyle.popInScale(77 - 20), 0f)
+        assertEquals(1f, MoreKeysStyle.popInScale(MoreKeysStyle.POP_IN_MS), 0f)
         assertEquals(1f, MoreKeysStyle.popInScale(500), 0f)
         near(0.4f, MoreKeysStyle.popInAlpha(0), 0.01f, "alpha at 0 ms")
-        assertEquals(1f, MoreKeysStyle.popInAlpha(75), 0f)
+        assertEquals(1f, MoreKeysStyle.popInAlpha(MoreKeysStyle.POP_IN_MS), 0f)
         // It decelerates: most of the growth happens early.
-        assertTrue(MoreKeysStyle.popInScale(20) - MoreKeysStyle.popInScale(0) > MoreKeysStyle.popInScale(75) - MoreKeysStyle.popInScale(55))
+        assertTrue(MoreKeysStyle.popInScale(15) - MoreKeysStyle.popInScale(0) > MoreKeysStyle.popInScale(50) - MoreKeysStyle.popInScale(35))
     }
 
     @Test fun panelSitsWhereGboardsDoes() {
@@ -77,12 +79,12 @@ class OverlayStyleTest {
     @Test fun selectionEnlargesItsGlyphAndTheDefaultCellKeepsItsLook() {
         // A selected "3" or "é" is 62 px tall against 49 unselected.
         near(62f / 49f, MoreKeysStyle.SELECTED_GLYPH_SCALE, 0.02f, "selected glyph scale")
-        // Default selected: only it is enlarged, in the on-accent colour.
+        // Default selected: only it is enlarged, in the selection ink.
         assertTrue(MoreKeysStyle.isEnlarged(0, selected = 0))
         assertTrue(MoreKeysStyle.usesAccentInk(0, selected = 0))
         assertTrue(!MoreKeysStyle.isEnlarged(2, selected = 0))
-        // "é" selected: it is enlarged in the ink colour, and "3" keeps its on-accent look without the
-        // circle, so on the light theme it disappears into the panel as on Gboard.
+        // "é" selected: it is enlarged in the panel ink, and "3" keeps its selection-ink look without the
+        // circle (navy on Gboard's light panel, r03 frames 11-14).
         assertTrue(MoreKeysStyle.isEnlarged(2, selected = 2))
         assertTrue(!MoreKeysStyle.usesAccentInk(2, selected = 2))
         assertTrue(MoreKeysStyle.isEnlarged(0, selected = 2))
@@ -91,8 +93,8 @@ class OverlayStyleTest {
     }
 
     @Test fun withNothingSelectedTheDefaultCellStaysVisible() {
-        // Past the slide allowance lifting types nothing: no cell is enlarged or drawn in the on-accent
-        // colour (white on the white light panel), so the default digit does not vanish.
+        // Past the slide allowance lifting types nothing: no cell is enlarged or drawn in the selection
+        // ink, so the default digit does not vanish.
         for (i in 0 until 6) {
             assertTrue("cell $i enlarged", !MoreKeysStyle.isEnlarged(i, selected = -1))
             assertTrue("cell $i on-accent", !MoreKeysStyle.usesAccentInk(i, selected = -1))
@@ -106,7 +108,7 @@ class OverlayStyleTest {
         near(MoreKeysStyle.POP_IN_FROM_SCALE, MoreKeysStyle.popInScale(5_016L - first), 0.001f, "first frame scale")
         // Later frames keep that start.
         assertEquals(first, MoreKeysStyle.popInStart(first, now = 5_033L))
-        near(0.65f, MoreKeysStyle.popInScale(5_036L - first), 0.02f, "scale 20 ms after the first frame")
+        near(0.62f, MoreKeysStyle.popInScale(5_030L - first), 0.05f, "scale shown 34 ms after the first frame")
     }
 
     @Test fun widePanelGlyphsAreSmaller() {
@@ -121,5 +123,156 @@ class OverlayStyleTest {
         // 47 px caps against the key's 50 at 1080 px.
         assertEquals(47f, ref.glyph(MoreKeysStyle.GLYPH_CAP_DP), 0.01f)
         assertTrue(MoreKeysStyle.TEXT_CHOICE_SCALE < 1f)
+    }
+
+    private val ink = 0xFF1B1C1F.toInt()
+    private val navy = 0xFF001945.toInt()
+
+    private val gboardInks = OverlayStyle.choiceInks(
+        panel = 0xFFFFFFFF.toInt(), ink = ink, circle = 0xFFB0C6FF.toInt(), circleInk = navy, gboardScheme = true,
+    )
+
+    @Test fun selectionUsesTheEnterKeyColoursAndTheDefaultStaysVisible() {
+        // Gboard, both themes: a #B0C6FF circle (the Enter key's fill) with the default "3" in #001945.
+        assertEquals(navy, OverlayStyle.cellInk(0, selected = 0, ink = ink, inks = gboardInks))
+        assertEquals(ink, OverlayStyle.cellInk(2, selected = 0, ink = ink, inks = gboardInks))
+        // After sliding to "é" (r03 rec_accent_cursor, light): "é" in the panel ink on the circle, the "3"
+        // still navy, which shows on the white panel (Frog's white on-accent ink used to vanish there).
+        assertEquals(ink, OverlayStyle.cellInk(2, selected = 2, ink = ink, inks = gboardInks))
+        assertEquals(navy, OverlayStyle.cellInk(0, selected = 2, ink = ink, inks = gboardInks))
+        for (i in 0 until 6) assertEquals(ink, OverlayStyle.cellInk(i, selected = -1, ink = ink, inks = gboardInks))
+    }
+
+    @Test fun gboardsSchemeKeepsItsExactRolesInTheDarkToo() {
+        // r03 rec_accent_cursor dark: the "3" left behind stays navy on the dark panel and "é" is drawn in
+        // the light panel ink on the #B0C6FF circle, faint as both are on Gboard.
+        val light = 0xFFE2E2E9.toInt()
+        val dark = OverlayStyle.choiceInks(panel = 0xFF33343A.toInt(), ink = light, circle = 0xFFB0C6FF.toInt(), circleInk = navy, gboardScheme = true)
+        assertEquals(navy, OverlayStyle.cellInk(0, selected = 2, ink = light, inks = dark))
+        assertEquals(light, OverlayStyle.cellInk(2, selected = 2, ink = light, inks = dark))
+        assertEquals(navy, OverlayStyle.cellInk(0, selected = 0, ink = light, inks = dark))
+    }
+
+    @Test fun otherPalettesFallBackWhereTheEnterInkWouldVanish() {
+        // Default light: a white panel, #0B57D0 circle with white ink. The "3" left behind would be
+        // white-on-white, so it takes the panel ink; "é" on the blue circle takes the white Enter ink.
+        val white = 0xFFFFFFFF.toInt()
+        val grey = 0xFF1F1F1F.toInt()
+        val inks = OverlayStyle.choiceInks(panel = white, ink = grey, circle = 0xFF0B57D0.toInt(), circleInk = white, gboardScheme = false)
+        assertEquals(white, OverlayStyle.cellInk(0, selected = 0, ink = grey, inks = inks))
+        assertEquals(grey, OverlayStyle.cellInk(0, selected = 2, ink = grey, inks = inks))
+        assertEquals(white, OverlayStyle.cellInk(2, selected = 2, ink = grey, inks = inks))
+        assertEquals(grey, OverlayStyle.cellInk(1, selected = 2, ink = grey, inks = inks))
+        // Where Gboard's roles read, a palette keeps them.
+        val clean = OverlayStyle.choiceInks(panel = white, ink = ink, circle = 0xFFB0C6FF.toInt(), circleInk = navy, gboardScheme = false)
+        assertEquals(navy, clean.leftBehind)
+        assertEquals(ink, clean.selected)
+    }
+
+    @Test fun everyPaletteKeepsPanelGlyphsLegible() {
+        // Every shipped palette but Gboard's own scheme (Clean, Dynamic Color, which keeps Gboard's faint
+        // dark pairing), light and dark, and the solid recipe My themes use: the default cell on its
+        // circle, the default left behind on the panel and any other selected cell on the circle read at
+        // 3:1 or better, or at least as well as the palette's own labels there (Green's white letters on
+        // its #56A95A keys are 2.9:1).
+        val customs = listOf(
+            MyTheme(0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt(), 0xFF202020.toInt()),
+            MyTheme(0xFFF2F2F2.toInt(), 0xFFFFFFFF.toInt(), 0xFF3050C0.toInt()),
+            MyTheme(0xFFF2F2F2.toInt(), 0xFFFFFFFF.toInt(), 0xFFFFD54F.toInt()),
+            MyTheme(0xFF101010.toInt(), 0xFF202020.toInt(), 0xFFE0E0E0.toInt()),
+            MyTheme(0xFF101010.toInt(), 0xFF202020.toInt(), 0xFF303A60.toInt()),
+        )
+        val fixed = KeyboardThemeStyle.entries.filter { it != KeyboardThemeStyle.DYNAMIC && it != KeyboardThemeStyle.CLEAN && !it.isMine }
+        val palettes = fixed.flatMap { style -> listOf(false, true).map { dark -> "$style dark=$dark" to KeyboardPalettes.fixedPalette(style, dark) } } +
+            customs.map { "custom $it" to KeyboardPalettes.customPalette(it) }
+        for ((name, p) in palettes) {
+            val inks = OverlayStyle.choiceInks(p.key, p.ink, p.enterKey, p.onEnterKey, gboardScheme = false)
+            fun legible(what: String, fg: Int, bg: Int, label: Int) {
+                val c = OverlayStyle.contrast(fg, bg)
+                val floor = minOf(OverlayStyle.MIN_CHOICE_CONTRAST, OverlayStyle.contrast(label, bg))
+                assertTrue("$name: $what at $c:1", c >= floor)
+            }
+            legible("default on the circle", inks.onCircle, p.enterKey, p.onEnterKey)
+            legible("default left behind", inks.leftBehind, p.key, p.ink)
+            legible("selected on the circle", inks.selected, p.enterKey, p.onEnterKey)
+            // And no glyph is ever drawn in its own background's colour.
+            assertTrue("$name: left behind", OverlayStyle.contrast(inks.leftBehind, p.key) >= 2f)
+            assertTrue("$name: selected", OverlayStyle.contrast(inks.selected, p.enterKey) >= 2f)
+        }
+    }
+
+    @Test fun contrastIsWcags() {
+        assertEquals(21f, OverlayStyle.contrast(0xFF000000.toInt(), 0xFFFFFFFF.toInt()), 0.01f)
+        assertEquals(1f, OverlayStyle.contrast(0xFF777777.toInt(), 0xFF777777.toInt()), 0.001f)
+        // #767676 on white is the classic 4.54:1.
+        assertEquals(4.54f, OverlayStyle.contrast(0xFF767676.toInt(), 0xFFFFFFFF.toInt()), 0.01f)
+    }
+
+    @Test fun panelShadowIsGboardsTwoLayers() {
+        // Fitted to Gboard's accent and punctuation panels, both themes (3 px per dp).
+        assertEquals(5.5f, ref.glyph(OverlayStyle.SHADOW_KEY_RADIUS_DP), 0.1f)
+        assertEquals(2.1f, ref.glyph(OverlayStyle.SHADOW_KEY_DY_DP), 0.1f)
+        assertEquals(24, OverlayStyle.SHADOW_KEY_ALPHA)
+        assertEquals(15.6f, ref.glyph(OverlayStyle.SHADOW_AMBIENT_RADIUS_DP), 0.1f)
+        assertEquals(15.9f, ref.glyph(OverlayStyle.SHADOW_AMBIENT_DY_DP), 0.1f)
+        assertEquals(39, OverlayStyle.SHADOW_AMBIENT_ALPHA)
+        // Straight under the bottom edge both layers lie mostly under the panel, so the strip there is
+        // darkened by about a fifth (Gboard: 238 to 188-192 light, 30 to 25 dark).
+        near(190f, 238f * strip(0.5f), 6f, "light strip right under the panel")
+        near(25f, 30f * strip(0.5f), 1.5f, "dark strip right under the panel")
+        // 18 px down most of it has gone (Gboard 221), and the reach covers where it ends (~33 px).
+        near(221f, 238f * strip(17.5f), 6f, "light strip 18 px under the panel")
+        assertTrue(ref.glyph(OverlayStyle.shadowExtentDp()) >= 33f)
+    }
+
+    /** What is left of the background [d] px below a long straight bottom edge of the panel at 480 dpi. */
+    private fun strip(d: Float): Float {
+        val key = OverlayStyle.SHADOW_KEY_ALPHA / 255f *
+            tail(d - ref.glyph(OverlayStyle.SHADOW_KEY_DY_DP), OverlayStyle.blurSigma(ref.glyph(OverlayStyle.SHADOW_KEY_RADIUS_DP)))
+        val ambient = OverlayStyle.SHADOW_AMBIENT_ALPHA / 255f *
+            tail(d - ref.glyph(OverlayStyle.SHADOW_AMBIENT_DY_DP), OverlayStyle.blurSigma(ref.glyph(OverlayStyle.SHADOW_AMBIENT_RADIUS_DP)))
+        return (1f - key) * (1f - ambient)
+    }
+
+    /** Fraction of a Gaussian (sigma [s]) past [d]: a blurred edge's shadow [d] px beyond it. */
+    private fun tail(d: Float, s: Float): Float {
+        // Abramowitz-Stegun erf approximation, ample for a few levels of 255.
+        val z = d / (s * kotlin.math.sqrt(2f))
+        val t = 1f / (1f + 0.3275911f * abs(z))
+        val y = 1f - (((((1.061405429f * t - 1.453152027f) * t) + 1.421413741f) * t - 0.284496736f) * t + 0.254829592f) * t * kotlin.math.exp(-z * z)
+        return 0.5f * (1f - if (z >= 0f) y else -y)
+    }
+
+    @Test fun panelGlyphsSitWhereGboardsDo() {
+        // Gboard's accent glyphs end 2 px, its punctuation 1 px above Frog's cap-centred rule (r03).
+        assertEquals(-1.5f, ref.glyph(OverlayStyle.CHOICE_GLYPH_DY_DP), 0.01f)
+    }
+
+    @Test fun aTypedChoiceKeepsThePanelForAMoment() {
+        // Gboard: the "e" panel went 44 ms after the frame that showed the lift, the strip updated under it.
+        assertTrue(OverlayStyle.isLingering(closedAt = 1_000L, now = 1_000L))
+        assertTrue(OverlayStyle.isLingering(closedAt = 1_000L, now = 1_000L + OverlayStyle.CLOSE_LINGER_MS - 1))
+        assertTrue(!OverlayStyle.isLingering(closedAt = 1_000L, now = 1_000L + OverlayStyle.CLOSE_LINGER_MS))
+        assertTrue(!OverlayStyle.isLingering(closedAt = OverlayStyle.NOT_CLOSING, now = 1_000L))
+        assertTrue(OverlayStyle.CLOSE_LINGER_MS in 30L..50L)
+    }
+
+    @Test fun previewLettersWithADescenderAreCentredByTheirInk() {
+        // preview_g (r03): Gboard's "g" (62 px of ink: x-height and descender) spans 1691..1753 and its
+        // "h" 1689..1751, in bubbles centred at 1722.5. With ink bounds relative to the baseline, at a
+        // 92 px preview text size:
+        val size = 92f
+        val dy = ref.glyph(OverlayStyle.PREVIEW_INK_DY_DP)
+        val shared = 29f
+        val g = OverlayStyle.previewBaseline(shared, inkTop = -44f, inkBottom = 18f, textSize = size, dy = dy)
+        near(1691f, 1722.5f + g - 44f, 2f, "g top")
+        near(1753f, 1722.5f + g + 18f, 2f, "g bottom")
+        assertEquals(OverlayStyle.inkCentredBaseline(-44f, 18f, dy), g, 0f)
+        // Letters without a descender keep the shared baseline: "h" (which matches Gboard on it) and the
+        // x-height letters (m, x, z, v; no capture shows Gboard lifting them), whose round or flat
+        // bottoms overshoot the baseline by a pixel or two at most.
+        assertEquals(shared, OverlayStyle.previewBaseline(shared, inkTop = -62f, inkBottom = 0f, textSize = size, dy = dy), 0f)
+        assertEquals(shared, OverlayStyle.previewBaseline(shared, inkTop = -44f, inkBottom = 1f, textSize = size, dy = dy), 0f)
+        assertEquals(shared, OverlayStyle.previewBaseline(shared, inkTop = -44f, inkBottom = 2f, textSize = size, dy = dy), 0f)
     }
 }

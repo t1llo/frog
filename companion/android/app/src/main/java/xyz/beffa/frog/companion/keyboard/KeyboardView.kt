@@ -3,7 +3,6 @@ package xyz.beffa.frog.companion.keyboard
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
@@ -665,7 +664,8 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
      * Shows the key's preview bubble. Gboard draws the glyph 1.167x the key label on the same
      * baseline rule, 7 reference px lower in the bubble than that rule puts it ("e" of x-height 44
      * from 14.5 px above the bubble centre), with three dots under it when the key has long-press
-     * choices. Numpads show none.
+     * choices. A lower-case letter without choices (no dots) and with a descender is centred by its
+     * ink instead ([OverlayStyle.previewBaseline]), so "g" sits as high as "h" does. Numpads show none.
      */
     private fun showPreviewFor(pointerId: Int, slot: Slot) {
         val o = overlay ?: return
@@ -679,8 +679,12 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             lower -> text.letterX / 2f
             else -> text.letterCap / 2f
         } * PREVIEW_SCALE + PREVIEW_GLYPH_DY * text.glyphUnit
+        val dots = slot.key.popup.isNotEmpty()
+        // Measured on lower-case letters only (preview_g, rec_typing); capitals keep the shared rule,
+        // and the overlay ink-centres only a glyph with a descender.
+        val centreInk = !dots && lower && label.length == 1 && label[0].isLetter()
         val keyId = slot.row * PREVIEW_KEY_ROW_STRIDE + slot.col
-        o.showPreview(pointerId, faceInOverlay(slot), label, KeyOverlay.PreviewStyle(size, baseline, slot.key.popup.isNotEmpty()), keyId)
+        o.showPreview(pointerId, faceInOverlay(slot), label, KeyOverlay.PreviewStyle(size, baseline, dots, centreInk), keyId)
     }
 
     /** A character as typed now: upper case while Shift is on, preserving ß in popups cleanly. */
@@ -783,6 +787,9 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         }
         override fun hideMoreKeys() {
             overlay?.hideChoices()
+        }
+        override fun closeMoreKeysAfterChoice() {
+            overlay?.hideChoices(linger = true)
         }
     }
 
@@ -1098,20 +1105,28 @@ private class KeyText {
  * Key previews and long-press panels drawn above the keyboard and strip. Previews pop in, stay fully
  * opaque for [PreviewTiming.LINGER_MS] after their own key-up and then go in a single frame, each on
  * its own ([PreviewTiming.Pool]), so fast typing shows two or three solid bubbles at once, the newest
- * on top, as Gboard does. While a long-press panel is open the whole keyboard is dimmed behind it;
- * the panel itself is Gboard's: the key colour, no shadow, rounded ends and a round accent selection,
- * popping in from its bottom centre and closing at once ([MoreKeysStyle]).
+ * on top, as Gboard does. While a long-press panel is open the keyboard may be dimmed behind it
+ * ([OverlayStyle.DIM_BEHIND]); the panel itself is Gboard's: the key colour, a soft two-layer shadow,
+ * rounded ends and a round selection in the Enter key's colours, popping in from its bottom centre
+ * ([MoreKeysStyle]) and, once a choice is typed, staying a moment while the strip updates
+ * ([OverlayStyle.CLOSE_LINGER_MS]); a panel left without typing closes at once.
  */
 @SuppressLint("ViewConstructor")
 class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(context) {
-    /** How a key preview draws its glyph: text size, baseline below the bubble centre, more-keys dots. */
-    class PreviewStyle(val textSize: Float, val baseline: Float, val dots: Boolean)
+    /**
+     * How a key preview draws its glyph: text size, baseline below the bubble centre and more-keys
+     * dots; with [centreInk] a glyph with a descender gets a baseline that centres its own ink instead
+     * ([OverlayStyle.previewBaseline]).
+     */
+    class PreviewStyle(val textSize: Float, val baseline: Float, val dots: Boolean, val centreInk: Boolean = false)
 
     /** What a bubble shows; its timing lives in [pool] at the same index. */
     private class PreviewEntry {
         val rect = RectF()
         var label = ""
         var style: PreviewStyle? = null
+        /** The glyph's baseline below the bubble centre, resolved once when the bubble is shown. */
+        var baseline = 0f
     }
 
     /**
@@ -1134,10 +1149,23 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
     private val previewOrder = IntArray(MAX_PREVIEWS)
     private var choicesPanel: MoreKeysPanel? = null
     /**
+     * The selection inks for this theme: Gboard's exact roles on its own colour scheme, a legible
+     * fallback where another palette's Enter ink would vanish on its panel ([OverlayStyle.choiceInks]).
+     */
+    private val choiceInks = OverlayStyle.choiceInks(
+        panel = theme.key,
+        ink = theme.ink,
+        circle = theme.enterKey,
+        circleInk = theme.onEnterKey,
+        gboardScheme = theme.style == KeyboardThemeStyle.DYNAMIC || theme.style == KeyboardThemeStyle.CLEAN,
+    )
+    /**
      * When the panel's first frame was drawn, for its pop-in ([MoreKeysStyle.popInScale]);
      * [MoreKeysStyle.POP_IN_NOT_DRAWN] until then, so that frame is the pop-in's 0 ms.
      */
     private var choicesShownAt = MoreKeysStyle.POP_IN_NOT_DRAWN
+    /** When a typed choice closed the panel, which is drawn until [OverlayStyle.isLingering] ends. */
+    private var choicesClosedAt = OverlayStyle.NOT_CLOSING
     private var choicesDx = 0f
     private var choicesDy = 0f
     private var choices: List<String> = emptyList()
@@ -1156,11 +1184,12 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
     private val bounds = Rect()
     private val panelRect = RectF()
     private val cellRect = RectF()
+    private val layerRect = RectF()
     /** The glide trail, drawn under previews and popups. */
     val glideTrail = GlideTrail(theme)
 
-    /** Gboard dims the keys and strip behind a long-press panel with the keyboard background at about 60%. */
-    private val scrim = ColorUtils.setAlphaComponent(theme.background, SCRIM_ALPHA)
+    /** The keys and strip behind a long-press panel, dimmed with the keyboard background at 60% ([OverlayStyle.DIM_BEHIND]). */
+    private val scrim = ColorUtils.setAlphaComponent(theme.background, OverlayStyle.SCRIM_ALPHA)
 
     init {
         isClickable = false
@@ -1190,6 +1219,17 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
         e.rect.set(cx - d / 2f, cy - d / 2f, cx + d / 2f, cy + d / 2f)
         e.label = label
         e.style = style
+        e.baseline = style?.baseline ?: 0f
+        if (style != null && style.centreInk) {
+            text.typeface = theme.keyLabelFace
+            text.textSize = style.textSize
+            text.getTextBounds(label, 0, label.length, bounds)
+            e.baseline = OverlayStyle.previewBaseline(
+                style.baseline, bounds.top.toFloat(), bounds.bottom.toFloat(), style.textSize, m.glyph(OverlayStyle.PREVIEW_INK_DY_DP),
+            )
+        }
+        // Typing on drops a panel still lingering after its choice was typed.
+        if (choicesClosedAt != OverlayStyle.NOT_CLOSING) dropChoices()
         invalidate()
     }
 
@@ -1206,6 +1246,7 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
         choiceKinds = Array(items.size) { Choice.shortcutOf(items[it]) }
         selected = panel.selected
         choicesShownAt = MoreKeysStyle.POP_IN_NOT_DRAWN
+        choicesClosedAt = OverlayStyle.NOT_CLOSING
         measureChoiceText()
         invalidate()
     }
@@ -1228,13 +1269,27 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
         }
     }
 
-    fun hideChoices() {
-        if (choicesPanel != null) {
-            choicesPanel = null
-            choices = emptyList()
-            choiceKinds = emptyArray()
+    /**
+     * Closes the panel: at once, or with [linger] (its choice was just typed) after
+     * [OverlayStyle.CLOSE_LINGER_MS], still drawn as it was meanwhile while the strip updates under it.
+     */
+    fun hideChoices(linger: Boolean = false) {
+        if (choicesPanel == null) return
+        if (linger && choicesClosedAt == OverlayStyle.NOT_CLOSING) {
+            choicesClosedAt = SystemClock.uptimeMillis()
+            invalidate()
+        } else if (!linger) {
+            dropChoices()
             invalidate()
         }
+    }
+
+    /** Forgets the panel; callers outside onDraw invalidate. */
+    private fun dropChoices() {
+        choicesPanel = null
+        choicesClosedAt = OverlayStyle.NOT_CLOSING
+        choices = emptyList()
+        choiceKinds = emptyArray()
     }
 
     fun clearAll() {
@@ -1259,7 +1314,13 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
         text.alpha = 255
 
         val panel = choicesPanel
-        if (panel != null && drawChoices(canvas, panel, now)) needsNextFrame = true
+        if (panel != null && choicesClosedAt != OverlayStyle.NOT_CLOSING && !OverlayStyle.isLingering(choicesClosedAt, now)) {
+            dropChoices()
+        } else if (panel != null) {
+            if (drawChoices(canvas, panel, now)) needsNextFrame = true
+            // A closing panel keeps frames coming until the one in which it is gone.
+            if (choicesClosedAt != OverlayStyle.NOT_CLOSING) needsNextFrame = true
+        }
         if (needsNextFrame) postInvalidateOnAnimation()
     }
 
@@ -1283,7 +1344,7 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
         val style = e.style
         if (style != null) {
             text.textSize = style.textSize
-            canvas.drawText(e.label, r.centerX(), r.centerY() + style.baseline, text)
+            canvas.drawText(e.label, r.centerX(), r.centerY() + e.baseline, text)
             if (style.dots) {
                 // Three dots under the glyph: this key has long-press choices.
                 bg.color = theme.ink
@@ -1303,33 +1364,45 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
 
     /** Draws the panel at [now]; true while it is still popping in. */
     private fun drawChoices(canvas: Canvas, panel: MoreKeysPanel, now: Long): Boolean {
-        bg.color = scrim
-        if (scrimRadius > 0f) {
-            scrimRect.set(0f, scrimTop, width.toFloat(), height.toFloat())
-            canvas.drawRoundRect(scrimRect, scrimRadius, scrimRadius, bg)
-        } else {
-            canvas.drawRect(0f, scrimTop, width.toFloat(), height.toFloat(), bg)
+        if (OverlayStyle.DIM_BEHIND) {
+            bg.color = scrim
+            if (scrimRadius > 0f) {
+                scrimRect.set(0f, scrimTop, width.toFloat(), height.toFloat())
+                canvas.drawRoundRect(scrimRect, scrimRadius, scrimRadius, bg)
+            } else {
+                canvas.drawRect(0f, scrimTop, width.toFloat(), height.toFloat(), bg)
+            }
         }
+        val m = theme.metrics
         val dx = choicesDx
         val dy = choicesDy
         panelRect.set(panel.left + dx, panel.top + dy, panel.right + dx, panel.bottom + dy)
-        // Gboard's pop-in: from a third of its size and translucent to full over 75 ms, about the
-        // panel's bottom centre. Only the drawing grows; the cells are hit-tested at full size at once.
+        // Gboard's pop-in: from 40% of its size and translucent to full, about the panel's bottom
+        // centre. Only the drawing grows; the cells are hit-tested at full size at once.
         choicesShownAt = MoreKeysStyle.popInStart(choicesShownAt, now)
         val elapsed = now - choicesShownAt
         val popping = elapsed < MoreKeysStyle.POP_IN_MS
-        val popAlpha = if (popping) (MoreKeysStyle.popInAlpha(elapsed) * 255f).toInt().coerceIn(0, 255) else 255
         val saved = canvas.save()
         if (popping) {
             val s = MoreKeysStyle.popInScale(elapsed)
             canvas.scale(s, s, panelRect.centerX(), panelRect.bottom)
+            // One translucent layer over panel, shadow and glyphs, so the twice-drawn fill (once per
+            // shadow layer) and the glyphs fade in together. Only for the few pop-in frames.
+            val reach = m.glyph(OverlayStyle.shadowExtentDp())
+            layerRect.set(panelRect.left - reach, panelRect.top - reach, panelRect.right + reach, panelRect.bottom + reach)
+            canvas.saveLayerAlpha(layerRect, (MoreKeysStyle.popInAlpha(elapsed) * 255f).toInt().coerceIn(0, 255))
         }
         bg.color = theme.key
-        bg.alpha = popAlpha
-        val radius = MoreKeysStyle.panelRadius(panelRect.height(), theme.metrics)
+        val radius = MoreKeysStyle.panelRadius(panelRect.height(), m)
+        // Two shadow layers, each drawn with the opaque panel on top of it.
+        bg.setShadowLayer(m.glyph(OverlayStyle.SHADOW_AMBIENT_RADIUS_DP), 0f, m.glyph(OverlayStyle.SHADOW_AMBIENT_DY_DP), OverlayStyle.SHADOW_AMBIENT_ALPHA shl 24)
         canvas.drawRoundRect(panelRect, radius, radius, bg)
+        bg.setShadowLayer(m.glyph(OverlayStyle.SHADOW_KEY_RADIUS_DP), 0f, m.glyph(OverlayStyle.SHADOW_KEY_DY_DP), OverlayStyle.SHADOW_KEY_ALPHA shl 24)
+        canvas.drawRoundRect(panelRect, radius, radius, bg)
+        bg.clearShadowLayer()
         text.typeface = theme.keyLabelFace
-        val unit = theme.metrics.glyph(1f / 3f)
+        val unit = m.glyph(1f / 3f)
+        val glyphDy = m.glyph(OverlayStyle.CHOICE_GLYPH_DY_DP)
         val panelScale = MoreKeysStyle.glyphScale(panel.columns > MoreKeysPanel.MAX_AUTO_COLUMNS)
         val count = min(min(choices.size, choiceKinds.size), panel.count)
         val sel = selected
@@ -1338,16 +1411,14 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
             val cx = cellRect.centerX()
             val cy = cellRect.centerY()
             if (i == sel) {
-                bg.color = theme.accent
-                bg.alpha = popAlpha
+                bg.color = theme.enterKey
                 canvas.drawCircle(cx, cy, MoreKeysStyle.highlightDiameter(cellRect.width(), cellRect.height()) / 2f, bg)
             }
-            // Gboard's look, kept as it is: the default cell keeps its selected look (enlarged, in the
-            // on-accent colour) without its circle once the finger moves on, and the newly selected
-            // cell is enlarged in the normal ink colour.
+            // Gboard's look: the default cell keeps its selected look (enlarged, in the Enter key's
+            // ink) without its circle once the finger moves on; the newly selected cell is enlarged
+            // in the panel ink on the circle ([OverlayStyle.cellInk], legible in every palette).
             val enlarged = MoreKeysStyle.isEnlarged(i, sel)
-            val base = if (MoreKeysStyle.usesAccentInk(i, sel)) theme.onAccent else theme.ink
-            val color = if (popAlpha == 255) base else ColorUtils.setAlphaComponent(base, Color.alpha(base) * popAlpha / 255)
+            val color = OverlayStyle.cellInk(i, sel, theme.ink, choiceInks)
             val kind = choiceKinds[i]
             if (kind != null) {
                 val glyph = when (kind) {
@@ -1369,10 +1440,9 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
             }
             text.color = color
             text.textSize = choiceTextSize * scale
-            canvas.drawText(s, cx, cy + choiceCap * scale / 2f, text)
+            canvas.drawText(s, cx, cy + choiceCap * scale / 2f + glyphDy, text)
         }
         canvas.restoreToCount(saved)
-        bg.alpha = 255
         return popping
     }
 
@@ -1398,6 +1468,5 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
         const val COMMA_CHOICE_SCALE = 1.535f
         const val COMMA_CHOICE_DX = 0.4f
         const val COMMA_CHOICE_DY = -5f
-        const val SCRIM_ALPHA = 153
     }
 }
