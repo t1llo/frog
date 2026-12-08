@@ -1986,6 +1986,7 @@ class FrogKeyboardService :
         m.config = toolbarConfig
         m.field = field
         m.linkTone = linkTone()
+        m.floatingOn = floating.enabled
         // Gboard's "Drag here to replace" tip greets the first open only (drags still show it).
         val shownBefore = toolbarPrefs.menuTipShown
         val tip = FeaturesMenuLayout.tipOnOpen(shownBefore, reopen, menuTipThisOpen)
