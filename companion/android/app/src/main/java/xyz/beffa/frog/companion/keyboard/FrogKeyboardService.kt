@@ -503,6 +503,8 @@ class FrogKeyboardService :
             spaceLabel = SuggestionLanguage.spaceLabel(suggestionLanguages)
             spaceLongPressEnabled = suggestionLanguages.size > 1
             this.shift = shift
+            // A new field opens on the letters; a rebuilt view reopening a symbols page keeps its state.
+            if (layout.name != "symbols" && layout.name != "more") symbolReturn.onLeaveSymbols()
         }
         updatePadStrip()
         updateGlide()
@@ -573,6 +575,7 @@ class FrogKeyboardService :
     }
 
     override fun onText(text: String) {
+        val backToLetters = symbolReturn.onTyped(text)
         if (emojiSearchActive) {
             emojiQuery.append(text)
             refreshEmojiSearch()
@@ -611,6 +614,7 @@ class FrogKeyboardService :
         if (!shiftHeld && keys?.shift == ShiftState.ON) keys?.shift = ShiftState.OFF
         if (!isWord) updateAutoShift()
         refreshStrip()
+        if (backToLetters) returnToLetters()
     }
 
     override fun onSpace() {
@@ -645,11 +649,9 @@ class FrogKeyboardService :
         ic.endBatchEdit()
         autoSpace = false
         lastSpaceAt = now
-        // Gboard rule: Space on symbols or more-symbols auto-returns to letters.
+        // Gboard rule: Space on a symbols page returns to letters once a symbol was typed there.
         val k = keys
-        if (k != null && (k.layout.name == "symbols" || k.layout.name == "more")) {
-            k.layout = Layouts.letters(field, prefs.numberRow, keyLayout, suggestionLanguages, showLanguageKey)
-        }
+        if (symbolReturn.shouldReturnOnSeparator()) returnToLetters()
         if (!shiftHeld && k?.shift == ShiftState.ON) k.shift = ShiftState.OFF
         updateAutoShift()
         refreshStrip()
@@ -893,11 +895,8 @@ class FrogKeyboardService :
         } else {
             ic.performEditorAction(enterAction)
         }
-        // Return to letters on Enter from symbols/more.
-        val k = keys
-        if (k != null && (k.layout.name == "symbols" || k.layout.name == "more")) {
-            k.layout = Layouts.letters(field, prefs.numberRow, keyLayout, suggestionLanguages, showLanguageKey)
-        }
+        // Return to letters on Enter from a symbols page once a symbol was typed there.
+        if (symbolReturn.shouldReturnOnSeparator()) returnToLetters()
         updateAutoShift()
         refreshStrip()
     }
@@ -910,9 +909,20 @@ class FrogKeyboardService :
 
     override fun onSymbolChordEnd() {
         val k = keys ?: return
+        val onSymbols = k.layout.name == "symbols" || k.layout.name == "more"
+        returnToLetters()
+        if (onSymbols) updateAutoShift()
+    }
+
+    /** Space and Enter return from a symbols page only once a symbol was typed there (LatinIME's switch states). */
+    private val symbolReturn = SymbolReturn(chordHeld = { keys?.isSymbolKeyHeld == true })
+
+    /** Back to the letters from a symbols page: after a symbol and Space/Enter, a switch-back character, or a ?123 chord. */
+    private fun returnToLetters() {
+        symbolReturn.onLeaveSymbols()
+        val k = keys ?: return
         if (k.layout.name == "symbols" || k.layout.name == "more") {
             k.layout = Layouts.letters(field, prefs.numberRow, keyLayout, suggestionLanguages, showLanguageKey)
-            updateAutoShift()
         }
     }
 
@@ -932,6 +942,7 @@ class FrogKeyboardService :
             KeyType.TO_NUMBERS -> k.layout = Layouts.numbers(phone = false, allowReturnToLetters = true)
             else -> k.layout = Layouts.letters(field, prefs.numberRow, keyLayout, suggestionLanguages, showLanguageKey)
         }
+        if (type == KeyType.TO_SYMBOLS || type == KeyType.TO_MORE_SYMBOLS) symbolReturn.onEnterSymbols() else symbolReturn.onLeaveSymbols()
         if (type == KeyType.TO_LETTERS) updateAutoShift()
     }
 

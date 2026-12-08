@@ -582,6 +582,9 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
 
     private val machine = KeyTouchMachine(board, output, touchConfig)
 
+    /** A finger holds ?123 (a chord): typing on the symbols page must not switch back meanwhile. */
+    val isSymbolKeyHeld: Boolean get() = machine.isSymbolKeyHeld
+
     /** True while the machine runs; a layout swap requested meanwhile cancels touches only after it returns. */
     private var dispatching = false
     private var pendingReset = RESET_NONE

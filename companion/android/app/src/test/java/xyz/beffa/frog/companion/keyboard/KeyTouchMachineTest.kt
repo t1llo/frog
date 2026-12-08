@@ -84,6 +84,8 @@ class KeyTouchMachineTest {
     private val typed = StringBuilder()
     private var heldShift = false
     private var moreKeysItems: List<String> = emptyList()
+    /** What [KeyTouchMachine.isSymbolKeyHeld] said each time something was typed (the service asks then). */
+    private val symbolHeldWhenTyped = ArrayList<Boolean>()
     private lateinit var machine: KeyTouchMachine<Slot>
 
     private val output = object : TouchOutput<Slot> {
@@ -134,6 +136,7 @@ class KeyTouchMachineTest {
 
         private fun type(text: String) {
             val cased = if (board.shiftState != ShiftState.OFF && board.rows.first().first().key.text == "q") text.uppercase() else text
+            symbolHeldWhenTyped += machine.isSymbolKeyHeld
             typed.append(cased)
             events += "text:$cased"
             // The service drops a one-shot Shift after one letter unless a finger holds it.
@@ -478,6 +481,58 @@ class KeyTouchMachineTest {
         assertEquals("(", typed.toString())
         assertTrue(events.contains("symbolChordEnd"))
         assertEquals("q", board.rows[0].first().toString())
+    }
+
+    @Test fun symbolKeyHeldOnlyWhileAFingerIsOnIt() {
+        assertFalse(machine.isSymbolKeyHeld)
+        down(0, "?123", 0)
+        assertTrue(machine.isSymbolKeyHeld)
+        // Typing with the other thumb keeps it held (the service must not switch back meanwhile).
+        tap("!", 60, id = 1)
+        assertEquals(listOf(true), symbolHeldWhenTyped)
+        lift(0, 200)
+        assertFalse(machine.isSymbolKeyHeld)
+
+        // Rollover: ?123 lifted before the symbol finger, which is typed first, still as a chord.
+        down(0, "?123", 1_000)
+        down(1, "@", 1_040)
+        lift(0, 1_080)
+        assertEquals(listOf(true, true), symbolHeldWhenTyped)
+        assertEquals("!@", typed.toString())
+        lift(1, 1_100)
+        assertEquals("!@", typed.toString())
+
+        // Slid onto a symbol: by the time that symbol is typed, ?123 no longer counts as held.
+        down(0, "?123", 2_000)
+        val (x, y) = center("(")
+        move(0, x, y, 2_050)
+        assertFalse(machine.isSymbolKeyHeld)
+        machine.up(0, x, y, 2_100)
+        assertEquals("!@(", typed.toString())
+        assertEquals(listOf(true, true, false), symbolHeldWhenTyped)
+    }
+
+    @Test fun spaceDuringASymbolChordTypesAndTheChordStillEnds() {
+        down(0, "?123", 0)
+        tap("1", 50, id = 1)
+        tap("SPACE", 120, id = 1)
+        assertEquals("1 ", typed.toString())
+        assertFalse(events.contains("symbolChordEnd"))
+        lift(0, 300)
+        assertEquals(1, events.count { it == "symbolChordEnd" })
+    }
+
+    @Test fun cancellingASymbolChordReturnsToLetters() {
+        down(0, "?123", 0)
+        tap("!", 50, id = 1)
+        machine.cancelAll()
+        assertEquals(1, events.count { it == "symbolChordEnd" })
+        assertEquals("q", board.rows[0].first().toString())
+        // A plain ?123 press that is cancelled typed nothing, so it stays on the symbols.
+        events.clear()
+        down(0, "?123", 500)
+        machine.cancel(0)
+        assertFalse(events.contains("symbolChordEnd"))
     }
 
     @Test fun abcSwitchesOnTouchDown() {

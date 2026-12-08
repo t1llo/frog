@@ -161,6 +161,16 @@ class KeyTouchMachine<S : Any>(
     val isMoreKeysOpen: Boolean get() = moreKeysOwner != null
     val pointerCount: Int get() = active.size
 
+    /** A finger is still holding ?123 (it has not slid off or been released): a chord may be in progress. */
+    val isSymbolKeyHeld: Boolean
+        get() {
+            for (i in 0 until active.size) {
+                val p = active[i]
+                if (p.chord == CHORD_SYMBOL && !p.released && !p.ignored && !p.slid) return true
+            }
+            return false
+        }
+
     // region events
 
     fun down(id: Int, x: Float, y: Float, time: Long) {
