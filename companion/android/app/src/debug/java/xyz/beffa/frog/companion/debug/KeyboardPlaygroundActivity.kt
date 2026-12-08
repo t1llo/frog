@@ -26,6 +26,11 @@ import xyz.beffa.frog.companion.keyboard.KeyboardDemo
  *     adb shell am start -n com.tillo.frogcompanion/xyz.beffa.frog.companion.debug.KeyboardPlaygroundActivity \
  *         --es field text --es mac_demo connected --es mac_clip 'Dinner at 8?'
  *
+ * Clips without key events (`--es copy 'first|second'` copies each in turn once the keyboard is up):
+ *
+ *     adb shell am start -n com.tillo.frogcompanion/xyz.beffa.frog.companion.debug.KeyboardPlaygroundActivity \
+ *         --es field text --es copy 'Meeting at 5pm|Call Anna back'
+ *
  * Password-manager chips without a password manager ([DemoAutofillService]):
  *
  *     adb shell settings put secure autofill_service com.tillo.frogcompanion/xyz.beffa.frog.companion.debug.DemoAutofillService
@@ -76,5 +81,13 @@ class KeyboardPlaygroundActivity : Activity() {
         setContentView(root)
         edit.requestFocus()
         edit.post { getSystemService(InputMethodManager::class.java).showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT) }
+        // `--es copy 'first|second|third'`: copies each clip in turn while the keyboard is up, the way a
+        // person copies text, without the key events that would put a keyboard into hardware-keyboard mode.
+        intent.getStringExtra("copy")?.split('|')?.filter { it.isNotEmpty() }?.forEachIndexed { i, clip ->
+            edit.postDelayed({
+                getSystemService(android.content.ClipboardManager::class.java)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("playground", clip))
+            }, 1200L + 700L * i)
+        }
     }
 }
