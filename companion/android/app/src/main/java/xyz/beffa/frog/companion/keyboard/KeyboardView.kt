@@ -683,8 +683,17 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         // Measured on lower-case letters only (preview_g, rec_typing); capitals keep the shared rule,
         // and the overlay ink-centres only a glyph with a descender.
         val centreInk = !dots && lower && label.length == 1 && label[0].isLetter()
+        // Sideways, every one-glyph preview is centred by its ink, like its key label (same face, the
+        // label's offset scaled to the preview size); a label the key does not draw itself gets none.
+        val labelInkDx = when {
+            label.length != 1 -> 0f
+            shifted && label == slot.upper -> inkDxOf(slot, upper = true)
+            !shifted && label == slot.label -> inkDxOf(slot, upper = false)
+            else -> 0f
+        }
+        val dx = OverlayStyle.previewGlyphDx(labelInkDx, PREVIEW_SCALE)
         val keyId = slot.row * PREVIEW_KEY_ROW_STRIDE + slot.col
-        o.showPreview(pointerId, faceInOverlay(slot), label, KeyOverlay.PreviewStyle(size, baseline, dots, centreInk), keyId)
+        o.showPreview(pointerId, faceInOverlay(slot), label, KeyOverlay.PreviewStyle(size, baseline, dots, centreInk, dx), keyId)
     }
 
     /** A character as typed now: upper case while Shift is on, preserving ß in popups cleanly. */
@@ -1121,9 +1130,10 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
     /**
      * How a key preview draws its glyph: text size, baseline below the bubble centre and more-keys
      * dots; with [centreInk] a glyph with a descender gets a baseline that centres its own ink instead
-     * ([OverlayStyle.previewBaseline]).
+     * ([OverlayStyle.previewBaseline]). [dx] moves it right of the bubble centre so its ink is centred
+     * there ([OverlayStyle.previewGlyphDx]).
      */
-    class PreviewStyle(val textSize: Float, val baseline: Float, val dots: Boolean, val centreInk: Boolean = false)
+    class PreviewStyle(val textSize: Float, val baseline: Float, val dots: Boolean, val centreInk: Boolean = false, val dx: Float = 0f)
 
     /** What a bubble shows; its timing lives in [pool] at the same index. */
     private class PreviewEntry {
@@ -1201,17 +1211,18 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
     }
 
     /**
-     * Shows Gboard's key preview: a 54 dp circle in the key colour, centred 53.3 dp above the key and
-     * free to rise above the keyboard's top edge, shifted sideways only to stay on screen. Bubbles of
-     * keys already let go keep lingering; [keyId] (any stable number per key) lets a key pressed again
-     * while its bubble lingers take that bubble back instead of stacking a second one.
+     * Shows Gboard's key preview: a 54 dp circle in the key colour, centred 53.1 dp above the key and
+     * free to rise above the keyboard's top edge, shifted sideways only to stay on screen
+     * ([OverlayStyle.PREVIEW_RISE_DP]). Bubbles of keys already let go keep lingering; [keyId] (any
+     * stable number per key) lets a key pressed again while its bubble lingers take that bubble back
+     * instead of stacking a second one.
      */
     fun showPreview(pointerId: Int, key: RectF, label: String, style: PreviewStyle? = null, keyId: Int = PreviewTiming.Pool.NO_KEY) {
         val now = SystemClock.uptimeMillis()
         val m = theme.metrics
-        val d = m.glyph(PREVIEW_DIAMETER_DP)
-        val cx = key.centerX().coerceIn(d / 2f, max(d / 2f, width - d / 2f))
-        val cy = key.centerY() - m.glyph(PREVIEW_RISE_DP)
+        val d = m.glyph(OverlayStyle.PREVIEW_DIAMETER_DP)
+        val cx = OverlayStyle.previewCentreX(key.centerX(), d, width.toFloat())
+        val cy = key.centerY() - m.glyph(OverlayStyle.PREVIEW_RISE_DP)
         val e = previews[pool.show(pointerId, now, keyId)]
         e.rect.set(cx - d / 2f, cy - d / 2f, cx + d / 2f, cy + d / 2f)
         e.label = label
@@ -1341,14 +1352,14 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
         val style = e.style
         if (style != null) {
             text.textSize = style.textSize
-            canvas.drawText(e.label, r.centerX(), r.centerY() + e.baseline, text)
+            canvas.drawText(e.label, r.centerX() + style.dx, r.centerY() + e.baseline, text)
             if (style.dots) {
                 // Three dots under the glyph: this key has long-press choices.
                 bg.color = theme.ink
                 bg.alpha = alpha
                 val dotR = m.glyph(1f)
-                val step = m.glyph(PREVIEW_DOT_STEP_DP)
-                val dy = r.centerY() + m.glyph(PREVIEW_DOT_DY_DP)
+                val step = m.glyph(OverlayStyle.PREVIEW_DOT_STEP_DP)
+                val dy = r.centerY() + m.glyph(OverlayStyle.PREVIEW_DOT_DY_DP)
                 for (k in -1..1) canvas.drawCircle(r.centerX() + k * step, dy, dotR, bg)
             }
         } else {
@@ -1436,10 +1447,6 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
     }
 
     private companion object {
-        const val PREVIEW_DIAMETER_DP = 54f
-        const val PREVIEW_RISE_DP = 160f / 3f
-        const val PREVIEW_DOT_STEP_DP = 11.5f / 3f
-        const val PREVIEW_DOT_DY_DP = 59.5f / 3f
         // Two shadow layers (blur radius, drop, alpha), fitted to Gboard's light-theme bubble.
         const val PREVIEW_SHADOW_NEAR_RADIUS_DP = 0.7f
         const val PREVIEW_SHADOW_NEAR_DY_DP = 1.2f

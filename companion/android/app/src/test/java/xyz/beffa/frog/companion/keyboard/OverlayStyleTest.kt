@@ -255,6 +255,44 @@ class OverlayStyleTest {
         assertEquals(255, PreviewTiming.labelAlpha(press = 1f, underPreview = false))
     }
 
+    @Test fun previewBubblesSitWhereGboardsDo() {
+        // preview_q, preview_g (r04, both themes, 1080 px): Gboard's bubbles are 162 px across, centred
+        // at (81.0, 1572.0) over "q" (face 13..105 x 1671..1792, centre 59 x 1731.5) and at
+        // (538.5, 1723.1..1723.3) over "g" (face 492..585 x 1822..1943), their dots' centres 11.5 px
+        // apart at 1631.2. Frog's at a 160 px rise sat 0.7-0.8 px higher.
+        val d = ref.glyph(OverlayStyle.PREVIEW_DIAMETER_DP)
+        assertEquals(162f, d, 0.01f)
+        val rise = ref.glyph(OverlayStyle.PREVIEW_RISE_DP)
+        near(81f, OverlayStyle.previewCentreX(59f, d, 1080f), 0.5f, "q bubble x (kept on screen)")
+        near(1572f, 1731.5f - rise, 0.5f, "q bubble y")
+        near(538.5f, OverlayStyle.previewCentreX(538.5f, d, 1080f), 0.5f, "g bubble x")
+        near(1723.2f, 1882.5f - rise, 0.5f, "g bubble y")
+        near(1631.2f, 1731.5f - rise + ref.glyph(OverlayStyle.PREVIEW_DOT_DY_DP), 0.5f, "q dots y")
+        assertEquals(11.5f, ref.glyph(OverlayStyle.PREVIEW_DOT_STEP_DP), 0.01f)
+        // The right edge keeps it on screen too ("p").
+        assertEquals(999f, OverlayStyle.previewCentreX(1020f, d, 1080f), 0.01f)
+    }
+
+    @Test fun previewGlyphsAreCentredByTheirInkLikeGboards() {
+        // rec_typing (r04): against Frog's advance-centred glyphs, Gboard's "r" sat 2.35 px left, "q"
+        // 0.8 px right (preview_q, both themes), "t" 0.6 px right: it centres the ink. Frog Key Sans at
+        // 1000 px: "r" advance 348, ink 64..336; "q" advance 579, ink 39..512. Key labels are 69.8 px
+        // (50 px caps), previews 1.167 times that.
+        val letterSize = 50f / 0.716f
+        val scale = 1.167f
+        fun dx(left: Float, right: Float, advance: Float): Float =
+            OverlayStyle.previewGlyphDx(KeyLabels.inkCentreDx(left, right, advance) * letterSize / 1000f, scale)
+        /** The ink's middle, relative to the bubble centre, of a glyph drawn centre-aligned there plus its dx. */
+        fun inkMiddle(left: Float, right: Float, advance: Float): Float {
+            val s = letterSize * scale / 1000f
+            return dx(left, right, advance) - advance * s / 2f + (left + right) / 2f * s
+        }
+        assertEquals(0f, inkMiddle(64f, 336f, 348f), 0.01f)
+        assertEquals(0f, inkMiddle(39f, 512f, 579f), 0.01f)
+        near(-2.35f, dx(64f, 336f, 348f), 0.5f, "r")
+        near(0.8f, dx(39f, 512f, 579f), 0.5f, "q")
+    }
+
     @Test fun panelGlyphsSitWhereGboardsDo() {
         // Gboard's accent glyphs end 2 px, its punctuation 1 px above Frog's cap-centred rule (r03).
         assertEquals(-1.5f, ref.glyph(OverlayStyle.CHOICE_GLYPH_DY_DP), 0.01f)
