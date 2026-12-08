@@ -510,9 +510,10 @@ class KeyboardMetrics(
     heightFactor: Float = 1f,
     /** The floating card's own key area ([FloatingGeometry.metrics]); null for the docked keyboard's. */
     keyArea: KeyAreaSpec? = null,
+    /** Whether the screen is landscape; the floating card passes its real screen's, its [heightDp] being scaled. */
+    val landscape: Boolean = widthDp > heightDp,
 ) {
     val scale: Float = widthDp.coerceIn(KeyboardGeometry.MIN_WIDTH_DP, KeyboardGeometry.MAX_WIDTH_DP) / KeyboardGeometry.REF_WIDTH_DP
-    val landscape: Boolean = widthDp > heightDp
     val maxBodyFraction: Float =
         if (landscape) KeyboardGeometry.MAX_BODY_FRACTION_LANDSCAPE else KeyboardGeometry.MAX_BODY_FRACTION_PORTRAIT
 

@@ -105,4 +105,15 @@ class FloatingGeometryTest {
         assertEquals(FloatingGeometry.KEY_FACE_REF * u, wide.keyRows.face, 0.05f)
         assertEquals(FloatingGeometry.SIDE_PAD_REF * u, wide.sidePad, 1e-4f)
     }
+
+    @Test
+    fun orientationIsTheRealScreensNotTheScaledHeights() {
+        assertTrue(!m.landscape)
+        assertEquals(KeyboardGeometry.MAX_BODY_FRACTION_PORTRAIT, m.maxBodyFraction, 0f)
+        // A near-square landscape tablet: 1024 x 768 dp is landscape though 768 / 0.7 is over 1024.
+        val tablet = FloatingGeometry.metrics(2f, 1024f, 768f)
+        assertTrue(tablet.landscape)
+        assertEquals(KeyboardGeometry.MAX_BODY_FRACTION_LANDSCAPE, tablet.maxBodyFraction, 0f)
+        assertTrue(!FloatingGeometry.metrics(2f, 768f, 1024f).landscape)
+    }
 }

@@ -224,6 +224,8 @@ object FloatingGeometry {
             heightDp = screenHeightDp / LABEL_SCALE,
             heightFactor = heightFactor * rowFactor,
             keyArea = KeyAreaSpec(SIDE_PAD_REF * u, HALF_GAP_REF * u, gapFactor, bottomRowExtra = false),
+            // The scaled height only moves the window cap; landscape is the real screen's.
+            landscape = screenWidthDp > screenHeightDp,
         )
     }
 
