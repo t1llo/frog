@@ -40,7 +40,8 @@ shadow and the held key should equal the rest frame within 2 per channel, in bot
 
 - Pressed at 1.297 s.
 - First character gone at 1.734 s.
-- After that, 72 characters had gone by 5.279 s: 49.9 ms each, with no word jump.
+- After that, one character about every 50 ms, with no word jump: 71 characters in all by
+  5.279 s, ending at "The quick brown " (87 − 16).
 
 **Frog before.**
 
@@ -58,11 +59,13 @@ shadow and the held key should equal the rest frame within 2 per channel, in bot
     no fade) and emits `delete(1)`. After that there is one delete every 50 ms
     (`REPEAT_INTERVAL_MS`). Lifting after repeats deletes nothing more.
   - Rollover: a key landing on a Delete that hasn't repeated yet deletes first, then the new
-    key acts. This happens in `settleForNewKey` for letters, in `releaseAll` for modifiers,
-    and in `flushBeforeDownAction` for a second Delete. A Delete that is already repeating
-    just stops.
-  - Delete going down still types older held letters first, because its repeat could
-    otherwise act before them.
+    key acts. This happens in `settleForNewKey` for letters and a second Delete, and in
+    `releaseAll` for modifiers. A Delete that is already repeating just stops.
+  - Delete going down rolls over like a letter (review fix): older held letters are only
+    settled (their long-press is cancelled) and type on their own release. If they are still
+    down when Delete first acts, they type just before it: before a tap's `delete(0)` (in
+    `up`), before the first repeat (`fireRepeat`), and before a swipe starts (`moveDelete`),
+    so the order stays the order the fingers landed in.
   - A swipe left past 18 dp before 400 ms starts the existing delete-swipe with nothing
     deleted.
   - A cancelled tap deletes nothing.

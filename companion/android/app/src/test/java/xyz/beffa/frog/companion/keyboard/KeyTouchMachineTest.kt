@@ -915,17 +915,60 @@ class KeyTouchMachineTest {
         up(0, "DELETE", 500)
     }
 
-    @Test fun deleteWhileALetterIsHeldTypesTheLetterFirst() {
+    @Test fun aLetterHeldUnderDeleteTypesOnItsOwnRelease() {
+        // Delete rolls over like a letter: the older letter is not typed as Delete lands.
         typed.append("ab")
         down(0, "c", 0)
         down(1, "DELETE", 40)
-        // The older letter is typed as Delete lands (its repeat could otherwise act first).
-        assertEquals(listOf("text:c"), events.filter { it.startsWith("text:") || it.startsWith("delete:") })
-        assertEquals("abc", typed.toString())
+        assertEquals(emptyList<String>(), events.filter { it.startsWith("text:") || it.startsWith("delete:") })
+        assertEquals("ab", typed.toString())
         up(0, "c", 80)
+        assertEquals(listOf("text:c"), events.filter { it.startsWith("text:") || it.startsWith("delete:") })
         up(1, "DELETE", 120)
         assertEquals(listOf("text:c", "delete:0"), events.filter { it.startsWith("text:") || it.startsWith("delete:") })
         assertEquals("ab", typed.toString())
+    }
+
+    @Test fun deleteTappedWhileALetterIsHeldTypesTheLetterFirst() {
+        typed.append("ab")
+        down(0, "c", 0)
+        down(1, "DELETE", 40)
+        up(1, "DELETE", 100)
+        assertEquals(listOf("text:c", "delete:0"), events.filter { it.startsWith("text:") || it.startsWith("delete:") })
+        up(0, "c", 150)
+        assertEquals(1, events.count { it == "text:c" })
+        assertEquals("ab", typed.toString())
+    }
+
+    @Test fun aLetterStillHeldWhenDeleteRepeatsTypesJustBeforeTheFirstDelete() {
+        typed.append("ab")
+        down(0, "c", 0)
+        down(1, "DELETE", 40)
+        // The letter's own long-press is settled by the newer key, as in letter rollover.
+        machine.onTimer(400)
+        assertEquals(emptyList<String>(), events.filter { it.startsWith("text:") || it.startsWith("delete:") })
+        assertFalse(events.any { it.startsWith("moreKeys") })
+        machine.onTimer(440)
+        assertEquals(listOf("text:c", "delete:1"), events.filter { it.startsWith("text:") || it.startsWith("delete:") })
+        up(0, "c", 460)
+        up(1, "DELETE", 470)
+        assertEquals(1, events.count { it == "text:c" })
+        assertEquals(listOf("delete:1"), deletes())
+    }
+
+    @Test fun aLetterStillHeldWhenADeleteSwipeStartsTypesBeforeTheSwipe() {
+        down(0, "c", 0)
+        down(1, "DELETE", 40)
+        assertFalse(events.any { it.startsWith("text:") })
+        val (x, y) = center("DELETE")
+        move(1, x - 45f, y, 80)
+        val firstSwipe = events.indexOfFirst { it.startsWith("swipe:") }
+        assertTrue(firstSwipe > 0)
+        assertTrue(events.indexOf("text:c") in 0 until firstSwipe)
+        up(0, "c", 100)
+        assertEquals(1, events.count { it == "text:c" })
+        machine.up(1, x - 45f, y, 140)
+        assertEquals(emptyList<String>(), deletes())
     }
 
     @Test fun aLetterLandingOnAPendingDeleteTapDeletesFirst() {

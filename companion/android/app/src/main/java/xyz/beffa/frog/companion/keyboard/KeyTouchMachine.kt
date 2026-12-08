@@ -204,8 +204,8 @@ class KeyTouchMachine<S : Any>(
         val type = board.keyOf(slot).type
         when {
             isModifier(type) -> releaseAll(except = null, time = time)
-            // Delete may repeat while older fingers are still down, so they are typed first to keep the order.
-            type == KeyType.DELETE -> flushBeforeDownAction(time)
+            // Delete rolls over like a letter: older fingers stay live and type on their own release,
+            // or just before Delete first acts on the text (its first repeat or a swipe).
             else -> for (i in 0 until active.size) settleForNewKey(active[i])
         }
         if (type != KeyType.SHIFT) clearShiftTap()
@@ -377,7 +377,7 @@ class KeyTouchMachine<S : Any>(
             KeyType.CHAR -> slideChar(p, x, y, time)
             KeyType.SHIFT, KeyType.TO_SYMBOLS -> if (p.chord != CHORD_NONE && !p.chordTyped) slideFromModifier(p, x, y, time)
             KeyType.SPACE -> moveSpace(p, x, y)
-            KeyType.DELETE -> moveDelete(p, x)
+            KeyType.DELETE -> moveDelete(p, x, time)
             KeyType.ENTER, KeyType.EMOJI, KeyType.LANGUAGE -> slideOff(p, x, y, config.actionSlideOff)
             KeyType.TO_LETTERS, KeyType.TO_MORE_SYMBOLS, KeyType.TO_NUMBERS -> Unit
         }
@@ -452,11 +452,13 @@ class KeyTouchMachine<S : Any>(
         }
     }
 
-    private fun moveDelete(p: Pointer<S>, x: Float) {
+    private fun moveDelete(p: Pointer<S>, x: Float, time: Long) {
         if (p.repeats > 0) return
         val dx = p.downX - x
         if (!p.dragging) {
             if (dx <= config.deleteSwipeStart) return
+            // Older fingers type before the swipe starts marking words, so they never land in its selection.
+            releaseOlderThan(p, time)
             p.dragging = true
             p.repeatAt = NO_DEADLINE
         }
@@ -510,6 +512,8 @@ class KeyTouchMachine<S : Any>(
     }
 
     private fun fireRepeat(p: Pointer<S>, now: Long) {
+        // Older fingers still down type before the first delete, keeping the order they landed in.
+        if (p.repeats == 0) releaseOlderThan(p, now)
         p.repeats++
         // Gboard's held Delete shows its rest colour from the first repeat on, in one frame (no fade).
         if (p.repeats == 1) out.press(p.slot, false)
@@ -583,18 +587,6 @@ class KeyTouchMachine<S : Any>(
     // endregion
 
     // region rollover
-
-    /**
-     * Delete went down: older fingers are typed now, before its repeat could act while they are still
-     * down, so text keeps the order the fingers landed in. Held modifiers and drags stay live.
-     */
-    private fun flushBeforeDownAction(time: Long) {
-        for (i in 0 until active.size) {
-            val o = active[i]
-            if (o.ignored || o.released) continue
-            if (isHeldModifier(o) || inGesture(o)) settleForNewKey(o) else release(o, time)
-        }
-    }
 
     /**
      * A non-modifier key went down: older fingers stay live, but stop long-pressing and repeating. A
