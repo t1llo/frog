@@ -637,7 +637,8 @@ class ClipPanel(
             val box = theme.dp(14f)
             when (icon) {
                 ClipPanelModel.TipIcon.TOGGLE -> ChipGlyphs.draw(canvas, ChipGlyphs.Kind.TOGGLE_ON, cx, cy, box, tint, fill)
-                ClipPanelModel.TipIcon.CLIP -> ChipGlyphs.draw(canvas, ChipGlyphs.Kind.CLIP, cx, cy, box, tint, fill)
+                // Gboard's second tip has a plain board, without the lines of the bar's clipboard.
+                ClipPanelModel.TipIcon.CLIP -> ToolbarIcons.draw(canvas, ToolbarIcons.Kind.CLIP_PLAIN, cx, cy, box, tint, fill)
                 ClipPanelModel.TipIcon.PIN -> ToolbarIcons.draw(canvas, ToolbarIcons.Kind.PIN, cx, cy, box, tint, fill)
                 ClipPanelModel.TipIcon.EDIT -> ToolbarIcons.draw(canvas, ToolbarIcons.Kind.PENCIL, cx, cy, box, tint, fill)
                 ClipPanelModel.TipIcon.MAC -> ChipGlyphs.draw(canvas, ChipGlyphs.Kind.MAC, cx, cy, box, tint, fill)
