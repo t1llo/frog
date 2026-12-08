@@ -2214,6 +2214,14 @@ class FrogKeyboardService :
 
     // endregion
 
+    // region shortcuts
+
+    /** A choice from the comma key's long-press panel: the same actions as the emoji key and the toolbar. */
+    override fun onShortcut(kind: ShortcutKind) =
+        Choice.dispatch(kind, emoji = { onEmojiButton() }, tool = { onTool(it) }, settings = { onSettings() })
+
+    // endregion
+
     private companion object {
         /** Log-likelihood bonus for a glide candidate that often follows the previous word. */
         const val GLIDE_CONTEXT_BONUS = 1.5f

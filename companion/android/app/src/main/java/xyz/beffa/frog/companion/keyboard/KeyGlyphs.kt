@@ -16,10 +16,77 @@ import android.graphics.RectF
 object KeyGlyphs {
     enum class Glyph {
         SHIFT, SHIFT_ON, SHIFT_LOCKED, DELETE, ENTER, SEARCH, SEND, NEXT, DONE, EMOJI, GLOBE, SPACE,
+
+        /** The bottom row's comma and period, drawn small and low as Gboard's (relative to the key centre). */
+        COMMA, PERIOD,
+
+        /** The second symbols page's ✓: a thin check like Gboard's, not the heavy fallback-font mark. */
+        CHECK,
+
+        /** The second symbols page's π, which the key font lacks (the fallback face's is narrower than Gboard's). */
+        PI,
+
+        /** Icons of the comma key's shortcut panel. */
+        GEAR, ONE_HANDED,
     }
 
     /** Gboard's outline icon weight: 2 dp. */
     private const val STROKE = 6f
+
+    /** A slanted, slightly tapering stroke: Gboard's comma, 14 px tall, its top 15.4 px below the key centre. */
+    private val comma = Path().apply {
+        moveTo(-1.05f, 15.4f)
+        lineTo(4.35f, 15.4f)
+        lineTo(-0.85f, 28.8f)
+        lineTo(-5.15f, 28.8f)
+        close()
+    }
+
+    /** Fitted to Gboard's ✓ coverage (64 x 51 px ink, 1.5 dp stroke). */
+    private val check = Path().apply {
+        moveTo(-27f, 2.9f)
+        lineTo(-9.9f, 21f)
+        lineTo(30.25f, -22.5f)
+    }
+
+    /** A bar over a straight left leg and a right leg whose foot flares right: Gboard's π is 44 x 38 px of ink. */
+    private val pi = Path().apply {
+        addRect(-21.1f, -16.7f, 22.3f, -11.5f, Path.Direction.CW)
+        addRect(-13.6f, -11.6f, -8.1f, 19.5f, Path.Direction.CW)
+        moveTo(7.85f, -11.6f)
+        lineTo(13.35f, -11.6f)
+        lineTo(13.35f, 11.6f)
+        quadTo(13.65f, 14.6f, 20.25f, 14.6f)
+        lineTo(20.25f, 19.5f)
+        lineTo(13.15f, 19.5f)
+        quadTo(7.85f, 18.5f, 7.85f, 12.6f)
+        close()
+    }
+
+    /** An eight-tooth cog with a round hole (filled, even-odd). */
+    private val gear = Path().apply {
+        val teeth = 8
+        val outer = 26f
+        val inner = 19.5f
+        for (k in 0 until teeth) {
+            val a = Math.toRadians(k * 360.0 / teeth)
+            val points = doubleArrayOf(-14.0, -8.0, 8.0, 14.0)
+            for (j in points.indices) {
+                val r = if (j == 0 || j == 3) inner else outer
+                val t = a + Math.toRadians(points[j])
+                val x = (r * kotlin.math.sin(t)).toFloat()
+                val y = (-r * kotlin.math.cos(t)).toFloat()
+                if (k == 0 && j == 0) moveTo(x, y) else lineTo(x, y)
+            }
+        }
+        close()
+        addCircle(0f, 0f, 8f, Path.Direction.CCW)
+        fillType = Path.FillType.EVEN_ODD
+    }
+
+    /** A phone outline with its keyboard pushed to the right edge. */
+    private val phone = RectF(-22f, -28f, 22f, 28f)
+    private val sideKeyboard = RectF(-4f, 4f, 16f, 20f)
 
     private val shiftOutline = Path().apply {
         moveTo(0f, -30f)
@@ -148,6 +215,34 @@ object KeyGlyphs {
                 canvas.drawPath(globe, paint)
             }
             Glyph.SPACE -> canvas.drawPath(space, paint)
+            Glyph.COMMA -> {
+                paint.style = Paint.Style.FILL
+                canvas.drawPath(comma, paint)
+            }
+            Glyph.PERIOD -> {
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(-0.15f, 19.2f, 3.6f, paint)
+            }
+            Glyph.CHECK -> {
+                paint.strokeWidth = 4.5f
+                paint.strokeJoin = Paint.Join.MITER
+                canvas.drawPath(check, paint)
+            }
+            Glyph.PI -> {
+                paint.style = Paint.Style.FILL
+                canvas.drawPath(pi, paint)
+            }
+            Glyph.GEAR -> {
+                paint.style = Paint.Style.FILL_AND_STROKE
+                paint.strokeWidth = 2f
+                canvas.drawPath(gear, paint)
+            }
+            Glyph.ONE_HANDED -> {
+                paint.strokeWidth = 5f
+                canvas.drawRoundRect(phone, 7f, 7f, paint)
+                paint.style = Paint.Style.FILL
+                canvas.drawRoundRect(sideKeyboard, 3f, 3f, paint)
+            }
         }
         canvas.restore()
         paint.style = Paint.Style.FILL

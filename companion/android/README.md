@@ -101,11 +101,11 @@ The application ID is `com.tillo.frogcompanion`; the Kotlin package is `xyz.beff
 
 ## Third-party assets
 
-- **Google Sans Flex** (`app/src/main/res/font/google_sans_flex_regular.ttf`, `google_sans_flex_medium.ttf`), the key label font of Frog Keyboard. Copyright 2015 The Google Sans Flex Authors, licensed under the SIL Open Font License 1.1 (no Reserved Font Name). The bundled files are static instances of the variable font from [google/fonts](https://github.com/google/fonts/tree/main/ofl/googlesansflex) (weights 400 and 500, optical size 12, ROND 0), subset to Latin, punctuation, currency and math characters. Full licence: `app/src/main/assets/licenses/GoogleSansFlex-OFL.txt`. When the device ships Google Sans Text, the keyboard uses that instead.
+- **Google Sans Flex** (`app/src/main/res/font/google_sans_flex_regular.ttf`, `google_sans_flex_medium.ttf`), the key label font of Frog Keyboard. Copyright 2015 The Google Sans Flex Authors, licensed under the SIL Open Font License 1.1 (no Reserved Font Name). The bundled files are static instances of the variable font from [google/fonts](https://github.com/google/fonts/tree/main/ofl/googlesansflex) (regular wght 380 / wdth 86 and medium wght 485 / wdth 100, optical size 15, ROND 0, built by `tools/key_font/instance_key_font.py`), subset to Latin, punctuation, currency and math characters. Full licence: `app/src/main/assets/licenses/GoogleSansFlex-OFL.txt`. When the device ships Google Sans Text, the keyboard uses that instead.
 
 ## Third-party code
 
-- **AOSP LatinIME** (Copyright (C) 2011 The Android Open Source Project, Apache License 2.0): the column placement of Frog Keyboard's long-press panel (`keyboard/MoreKeysPanel.kt`) is derived from LatinIME's `MoreKeysKeyboard.java`. The notice and the license text ship in the app as `app/src/main/assets/licenses/aosp-latinime.txt`.
+- **AOSP LatinIME** (Copyright (C) 2011 The Android Open Source Project, Apache License 2.0): the column placement of Frog Keyboard's long-press panel (`keyboard/MoreKeysPanel.kt`) is derived from LatinIME's `MoreKeysKeyboard.java`, and the US English long-press letters (`keyboard/Layouts.kt`) follow the English entries of its `KeyboardTextsTable.java`. The notice and the license text ship in the app as `app/src/main/assets/licenses/aosp-latinime.txt`.
 
 ## Third-party data
 

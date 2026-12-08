@@ -53,6 +53,45 @@ data class KeyboardLayout(
     val units: Float = rows.indices.maxOf { i -> rows[i].sumOf { it.width.toDouble() }.toFloat() + 2 * indent[i] }
 }
 
+/** What a long-press choice that runs an action instead of typing does (Gboard's comma-key panel). */
+enum class ShortcutKind { EMOJI, ONE_HANDED, SETTINGS }
+
+/**
+ * Long-press choices are strings ([Key.more]); an action choice is a private-use marker followed by
+ * its [ShortcutKind] name, so it can never be typed and passes through the touch machine unchanged
+ * (its upper case is itself, so Shift leaves it alone too).
+ */
+object Choice {
+    private const val SHORTCUT_MARK = ''
+
+    fun shortcut(kind: ShortcutKind): String = SHORTCUT_MARK + kind.name
+
+    /** The action [choice] stands for, or null when it is text to type. Allocates nothing. */
+    fun shortcutOf(choice: String): ShortcutKind? {
+        if (choice.length < 2 || choice[0] != SHORTCUT_MARK) return null
+        for (kind in ShortcutKind.entries) {
+            val name = kind.name
+            if (choice.length == name.length + 1 && choice.regionMatches(1, name, 0, name.length)) return kind
+        }
+        return null
+    }
+
+    /** Where a committed long-press [choice] goes: an action to [onShortcut], text to [onText] (KeyboardView's commitChoice). */
+    inline fun route(choice: String, onShortcut: (ShortcutKind) -> Unit, onText: (String) -> Unit) {
+        val kind = shortcutOf(choice)
+        if (kind != null) onShortcut(kind) else onText(choice)
+    }
+
+    /** What each shortcut runs (the service's onShortcut): the emoji key's action, the toolbar's one-handed tool, settings. */
+    inline fun dispatch(kind: ShortcutKind, emoji: () -> Unit, tool: (ToolbarTool) -> Unit, settings: () -> Unit) {
+        when (kind) {
+            ShortcutKind.EMOJI -> emoji()
+            ShortcutKind.ONE_HANDED -> tool(ToolbarTool.ONE_HANDED)
+            ShortcutKind.SETTINGS -> settings()
+        }
+    }
+}
+
 /** How the editor wants its text, from EditorInfo, reduced to what changes the keyboard. */
 enum class FieldKind { TEXT, EMAIL, URL, NUMBER, PHONE, PASSWORD }
 
@@ -235,14 +274,32 @@ enum class SuggestionLanguage(
 }
 
 object Layouts {
+    /**
+     * English (US) long-press letters, as Gboard and AOSP LatinIME's English more-keys table
+     * (KeyboardTextsTable, locale "en", Apache License 2.0; see assets/licenses/aosp-latinime.txt)
+     * have them: only a, c, e, i, n, o, s, u and y have choices, so no other letter shows the
+     * preview's "…" or opens a panel. Other languages add theirs through
+     * [SuggestionLanguage.accentOverrides]; the dedicated ä ö ü ñ keys keep their own sets.
+     */
     private val defaultAccents = mapOf(
-        "q" to "", "w" to "", "e" to "é è ê ë ē", "r" to "", "t" to "þ", "y" to "ÿ ý",
-        "u" to "ù ú û ü ū", "i" to "ì í î ï ī į", "o" to "ò ó ô ö õ ø œ ō", "p" to "",
-        "a" to "à á â ä æ ã å ā", "s" to "ß ś š", "d" to "ð", "f" to "", "g" to "ğ", "h" to "",
-        "j" to "", "k" to "", "l" to "ł", "z" to "ž ź ż", "x" to "", "c" to "ç ć č",
-        "v" to "", "b" to "", "n" to "ñ ń", "m" to "",
+        "a" to "à á â ä æ ã å ā",
+        "c" to "ç",
+        "e" to "é è ê ë ē",
+        "i" to "î ï í ī ì",
+        "n" to "ñ",
+        "o" to "ô ö ò ó œ ø ō õ",
+        "s" to "ß",
+        "u" to "û ü ù ú ū",
+        "y" to "ÿ ý",
         "ä" to "à á â æ", "ö" to "ò ó ô œ ø", "ü" to "ù ú û", "ñ" to "n ń",
     )
+
+    /** The comma key's long-press panel: Gboard's shortcuts, with emoji only where the emoji key is hidden. */
+    private fun commaShortcuts(withEmoji: Boolean): String = buildList {
+        if (withEmoji) add(Choice.shortcut(ShortcutKind.EMOJI))
+        add(Choice.shortcut(ShortcutKind.ONE_HANDED))
+        add(Choice.shortcut(ShortcutKind.SETTINGS))
+    }.joinToString(" ")
     private val digits = "1234567890"
 
     private fun letterRow(letters: String, withDigits: Boolean, languages: List<SuggestionLanguage>) = letters.mapIndexed { i, c ->
@@ -264,30 +321,33 @@ object Layouts {
         showLanguageKey: Boolean = false,
         numpadToggle: Boolean = false,
     ): List<Key> {
+        // Letters: Gboard's globe takes the emoji key's place once two or more languages are on, and
+        // the comma's long-press then offers emoji. Symbol pages keep their 12/34 key beside the globe.
+        val globeForEmoji = showLanguageKey && !numpadToggle
+        val emojiKey = !numpadToggle && !globeForEmoji && field != FieldKind.PASSWORD
         val left = when (field) {
             FieldKind.EMAIL -> Key.char("@", more = ",")
             FieldKind.URL -> Key.char("/", more = ", :")
-            else -> Key.char(",", more = "@ /")
+            else -> Key.char(",", more = commaShortcuts(withEmoji = !emojiKey && field != FieldKind.PASSWORD))
         }
         val period = when (field) {
             FieldKind.EMAIL, FieldKind.URL -> Key.char(".", more = ".com .org .net - _")
             // Gboard's 2 x 8 punctuation panel; MoreKeysPanel puts "," above the finger and the rest around it.
             else -> Key.char(".", more = ", ? ! # ) ( / ; ' @ : - \" + % &")
         }
-        // Passwords get no emoji key (except symbols layout which shows the 12/34 numpad key).
-        val hasCenterAction = numpadToggle || field != FieldKind.PASSWORD
-        val fixed = toOther.width + left.width +
-            (if (showLanguageKey) 1f else 0f) +
-            (if (hasCenterAction) 1f else 0f) +
-            period.width + 1.5f
+        val centre: List<Key> = when {
+            numpadToggle -> listOfNotNull(Key(KeyType.LANGUAGE).takeIf { showLanguageKey }, Key(KeyType.TO_NUMBERS, "1234"))
+            globeForEmoji -> listOf(Key(KeyType.LANGUAGE))
+            emojiKey -> listOf(Key(KeyType.EMOJI))
+            // Passwords get no emoji key.
+            else -> emptyList()
+        }
+        val fixed = toOther.width + left.width + centre.sumOf { it.width.toDouble() }.toFloat() + period.width + 1.5f
         val spaceWidth = totalUnits - fixed
         return buildList {
             add(toOther)
             add(left)
-            if (showLanguageKey) add(Key(KeyType.LANGUAGE))
-            if (hasCenterAction) {
-                add(if (numpadToggle) Key(KeyType.TO_NUMBERS, "1234") else Key(KeyType.EMOJI))
-            }
+            addAll(centre)
             add(Key(KeyType.SPACE, width = spaceWidth))
             add(period)
             add(Key(KeyType.ENTER, width = 1.5f))
@@ -375,7 +435,8 @@ object Layouts {
         val dash = Key.char("-", label = "–")
         val rows = if (phone) {
             listOf(
-                listOf(Key.char("1"), Key.char("2", sub = "ABC"), Key.char("3", sub = "DEF"), dash),
+                // "1" has no letters but stands in the digit column like the others (an empty caption).
+                listOf(Key.char("1", sub = ""), Key.char("2", sub = "ABC"), Key.char("3", sub = "DEF"), dash),
                 listOf(Key.char("4", sub = "GHI"), Key.char("5", sub = "JKL"), Key.char("6", sub = "MNO"), Key(KeyType.SPACE)),
                 listOf(Key.char("7", sub = "PQRS"), Key.char("8", sub = "TUV"), Key.char("9", sub = "WXYZ"), Key(KeyType.DELETE)),
                 listOf(Key(KeyType.TO_MORE_SYMBOLS, "*#", label = "* #"), Key.char("0", more = "+", sub = "+"), Key.char("."), Key(KeyType.ENTER)),

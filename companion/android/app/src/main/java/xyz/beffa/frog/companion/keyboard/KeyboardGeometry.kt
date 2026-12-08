@@ -57,7 +57,8 @@ object KeyboardGeometry {
     /** Rows with 11 keys (QWERTZ with umlauts) keep a little more face width. */
     const val HALF_GAP_DENSE_DP = 1.75f
 
-    const val KEY_RADIUS_DP = 5.85f
+    /** Corner radius of square keys: 18 px at 1080 px, fitted to Gboard's letter, Shift and Delete corners. */
+    const val KEY_RADIUS_DP = 6f
 
     /** The number row is shorter than a letter row. */
     const val NUMBER_ROW_WEIGHT = 0.8f
@@ -136,6 +137,67 @@ object KeyboardGeometry {
 
     /** Gboard snaps key edges down to whole pixels (measured: never rounds up). */
     private fun snap(v: Float): Float = floor(v + 1e-3f)
+}
+
+/**
+ * Label placement measured on Gboard's key captures at 1080 px. Values are reference pixels (3 per dp
+ * at 360 dp), scaled per key by the view's glyph unit like every other label measure.
+ */
+object KeyLabels {
+    /** Bottom-row symbols other than , and . (@ / < >) are drawn at this fraction of the letter size. */
+    const val BOTTOM_SYMBOL_SCALE = 0.8f
+
+    /** Gboard's bottom-row < and > sit this much lower than a cap-centred glyph would. */
+    const val ANGLE_BRACKET_DY = 2.5f
+
+    /** © is drawn at the size and height of the font's raised ® (Gboard: 33 px tall, top at cap height). */
+    const val COPYRIGHT_MIN_SCALE = 0.5f
+
+    /** The key font's ¢ sits lower than Gboard's (its bar starts 3 px under Gboard's): raised this much. */
+    const val CENT_DY = -1.5f
+
+    /** Phone pad: the digit's ink centre left of the face centre ("1" too, though it has no letters). */
+    const val PAD_DIGIT_DX = -22.5f
+
+    /** Phone pad "0", wider than the other digits, sits further left to make room for its "+". */
+    const val PAD_ZERO_DX = -26f
+
+    /** Phone pad: centre of the letter group right of the face centre. */
+    const val PAD_CAPTION_DX = 63.3f
+
+    /** Phone pad letter groups' cap height (a little under the 29 px "Pause"/"Wait" captions). */
+    const val PAD_CAPTION_CAP = 28f
+
+    /** The "+" beside the phone pad's 0: 24 px tall, its centre 4.5 px below the face centre. */
+    const val PAD_PLUS_HEIGHT = 24f
+    const val PAD_PLUS_DY = 4.5f
+
+    /** Where a phone-pad digit's ink is centred, for a face centred at [faceCenterX]. */
+    fun padDigitX(faceCenterX: Float, digit: String, unit: Float): Float =
+        faceCenterX + (if (digit == "0") PAD_ZERO_DX else PAD_DIGIT_DX) * unit
+
+    /** Where a phone-pad letter group is centred, for a face centred at [faceCenterX]. */
+    fun padCaptionX(faceCenterX: Float, unit: Float): Float = faceCenterX + PAD_CAPTION_DX * unit
+}
+
+/**
+ * Gboard's long-press panel surface: the key colour, no shadow, a corner radius of 81 px at 1080 px
+ * (capped to half the panel height, so a one-row panel is a pill) and a selection drawn as a circle
+ * as wide as a cell. Lengths are dp at Gboard's 360 dp reference width, scaled like key glyphs.
+ */
+object MoreKeysStyle {
+    const val PANEL_RADIUS_DP = 27f
+
+    /** Cell glyphs: 47 px caps (Gboard's accents are a little smaller than the key's own 50 px letter). */
+    const val GLYPH_CAP_DP = 47f / 3f
+
+    /** Multi-character choices (".com") use a smaller size. */
+    const val TEXT_CHOICE_SCALE = 0.68f
+
+    fun panelRadius(panelHeight: Float, m: KeyboardMetrics): Float = min(m.glyph(PANEL_RADIUS_DP), panelHeight / 2f)
+
+    /** The selection circle's diameter: the cell pitch, so neighbouring selections would touch. */
+    fun highlightDiameter(cellWidth: Float, cellHeight: Float): Float = min(cellWidth, cellHeight)
 }
 
 /** Vertical row metrics in px. */
