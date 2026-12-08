@@ -10,6 +10,7 @@ import xyz.beffa.frog.companion.keyboard.glide.GestureDecoder
 import xyz.beffa.frog.companion.keyboard.glide.GlideIndex
 import xyz.beffa.frog.companion.keyboard.glide.GlideLexicon
 import xyz.beffa.frog.companion.keyboard.glide.GlideRules
+import xyz.beffa.frog.companion.keyboard.glide.GlideStrokeLog
 import xyz.beffa.frog.companion.keyboard.glide.LearnedLexicon
 
 /**
@@ -84,7 +85,12 @@ class GlideEngine {
             }
         // The word and, for the strip, at least two alternatives (a second, wider look when the first
         // finds fewer; about a millisecond at most, once per glide).
-        return decoder.decodeWithAlternatives(stroke.keyboard, stroke.xs, stroke.ys, stroke.size, context)
+        val result = decoder.decodeWithAlternatives(stroke.keyboard, stroke.xs, stroke.ys, stroke.size, context)
+        // Off unless enabled (adb shell setprop log.tag.FrogGlideStroke DEBUG): the glide as a JVM fixture line.
+        if (Log.isLoggable(GlideStrokeLog.TAG, Log.DEBUG)) {
+            Log.d(GlideStrokeLog.TAG, GlideStrokeLog.format(stroke.keyboard, stroke.xs, stroke.ys, stroke.size, result.map { it.word }))
+        }
+        return result
     }
 
     /**
