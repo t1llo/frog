@@ -1512,16 +1512,11 @@ class FrogKeyboardService :
         if (strip?.activePanel == Strip.ActivePanel.APPEARANCE) onBackFromPanel() else openQuickPanel(QuickPanel.Mode.APPEARANCE)
     }
 
+    /** Shows [target] in one frame: Gboard swaps panels without any fade, whatever [animate] asks. */
+    @Suppress("UNUSED_PARAMETER")
     private fun showPanelAnimated(target: View, animate: Boolean) {
-        if (animate) {
-            target.alpha = 0f
-            target.visibility = View.VISIBLE
-            target.animate().alpha(1f).setDuration(110L).start()
-        } else {
-            target.animate().cancel()
-            target.alpha = 1f
-            target.visibility = View.VISIBLE
-        }
+        target.alpha = 1f
+        target.visibility = View.VISIBLE
     }
 
     private fun openClipPanel(animate: Boolean = true) {
@@ -1802,27 +1797,21 @@ class FrogKeyboardService :
     }
 
     private fun hideSubPanels() {
-        clipPanel?.apply { animate().cancel(); visibility = View.GONE }
-        quickPanel?.apply { animate().cancel(); visibility = View.GONE }
-        emoji?.apply { animate().cancel(); visibility = View.GONE }
-        featuresMenu?.apply { animate().cancel(); visibility = View.GONE }
-        textEditPanel?.apply { animate().cancel(); visibility = View.GONE }
-        resizePanel?.apply { animate().cancel(); visibility = View.GONE }
+        clipPanel?.visibility = View.GONE
+        quickPanel?.visibility = View.GONE
+        emoji?.visibility = View.GONE
+        featuresMenu?.visibility = View.GONE
+        textEditPanel?.visibility = View.GONE
+        resizePanel?.visibility = View.GONE
     }
 
+    /** Back to the keys in one frame, as Gboard does ([animate] is kept for callers, no fade runs). */
+    @Suppress("UNUSED_PARAMETER")
     private fun closePanel(animate: Boolean = true) {
         hideSubPanels()
-        val k = keys
-        if (k != null) {
-            if (animate && k.visibility != View.VISIBLE) {
-                k.alpha = 0f
-                k.visibility = View.VISIBLE
-                k.animate().alpha(1f).setDuration(100L).start()
-            } else {
-                k.animate().cancel()
-                k.alpha = 1f
-                k.visibility = View.VISIBLE
-            }
+        keys?.apply {
+            alpha = 1f
+            visibility = View.VISIBLE
         }
         strip?.activePanel = Strip.ActivePanel.NONE
         strip?.toolbarForced = false
