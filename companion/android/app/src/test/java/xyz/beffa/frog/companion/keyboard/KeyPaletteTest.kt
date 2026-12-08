@@ -131,6 +131,39 @@ class KeyPaletteTest {
         val mine = KeyboardPalettes.customPalette(MyTheme(0xFFECEFF1.toInt(), 0xFFFFFFFF.toInt(), 0xFF1A73E8.toInt()))
         assertEquals(mine.specialKey, mine.modeKey)
         assertEquals(mine.specialKey, mine.padDeleteKey)
+        assertEquals(mine.specialKey, mine.panelTonal)
+    }
+
+    @Test
+    fun panelsKeepTheirTonalPairInMaterialYouDark() {
+        // The panels' tonal fills stay accent2 700 / 100 while the dark function keys turned neutral.
+        val dark = dynamic(dark = true)
+        assertEquals(sys(android.R.color.system_accent2_700), dark.panelTonal)
+        assertEquals(sys(android.R.color.system_accent2_100), dark.onPanelTonal)
+        assertEquals(KeyboardPalettes.blendArgb(dark.panelTonal, dark.ink, 0.16f), dark.pressedPanelTonal)
+        assertEquals(KeyboardPalettes.blendArgb(dark.panelTonal, dark.key, 0.30f), dark.popup)
+        val light = dynamic(dark = false)
+        assertEquals(light.specialKey, light.panelTonal)
+        assertEquals(light.onSpecialKey, light.onPanelTonal)
+        assertEquals(light.pressedSpecialKey, light.pressedPanelTonal)
+
+        val cleanDark = KeyboardPalettes.fixedPalette(KeyboardThemeStyle.CLEAN, dark = true)
+        assertEquals(
+            listOf("#404659", "#DCE2F9", "#545B73"),
+            listOf(cleanDark.panelTonal, cleanDark.onPanelTonal, cleanDark.pressedPanelTonal).map(::hex),
+        )
+        val cleanLight = KeyboardPalettes.fixedPalette(KeyboardThemeStyle.CLEAN, dark = false)
+        assertEquals(cleanLight.specialKey, cleanLight.panelTonal)
+        assertEquals(cleanLight.onSpecialKey, cleanLight.onPanelTonal)
+
+        val others = KeyboardThemeStyle.entries.filter { it != KeyboardThemeStyle.CLEAN && it != KeyboardThemeStyle.DYNAMIC && !it.isMine }
+        for (style in others) for (d in listOf(false, true)) {
+            val p = KeyboardPalettes.fixedPalette(style, d)
+            val name = "${style.id} dark=$d"
+            assertEquals(name, p.specialKey, p.panelTonal)
+            assertEquals(name, p.onSpecialKey, p.onPanelTonal)
+            assertEquals(name, p.pressedSpecialKey, p.pressedPanelTonal)
+        }
     }
 
     // Which keys take which fill ----------------------------------------------------------------------

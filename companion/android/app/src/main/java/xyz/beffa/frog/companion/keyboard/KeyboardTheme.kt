@@ -177,6 +177,9 @@ class KeyboardTheme(
     val padDeleteKey = palette.padDeleteKey
     val onPadDeleteKey = palette.onPadDeleteKey
     val pressedPadDeleteKey = palette.pressedPadDeleteKey
+    val panelTonal = palette.panelTonal
+    val onPanelTonal = palette.onPanelTonal
+    val pressedPanelTonal = palette.pressedPanelTonal
     val pressedKey = palette.pressedKey
     val pressedSpecialKey = palette.pressedSpecialKey
     val card = palette.card
@@ -253,6 +256,10 @@ internal object KeyboardPalettes {
      * roles of their own, as in Gboard's Material You themes: Enter ([enterKey]), the bottom row's
      * letters/symbols switch ?123 / ABC ([modeKey]) and the number and phone pads' Delete
      * ([padDeleteKey]). Themes without them draw those keys like the other function keys.
+     * [panelTonal] is the panels' tonal fill (the text-editing panel's Select when on, the clipboard
+     * card's pill, the Mac and language pages' selected chips and icon discs, resize mode's Reset):
+     * the function keys' colour, except in Material You dark, where the keys turned neutral2 700 in
+     * r4 and the panels keep the accent2 700 / 100 pair the r3 captures were judged on.
      */
     data class Palette(
         val background: Int,
@@ -281,6 +288,9 @@ internal object KeyboardPalettes {
         val padDeleteKey: Int = specialKey,
         val onPadDeleteKey: Int = onSpecialKey,
         val pressedPadDeleteKey: Int = pressedSpecialKey,
+        val panelTonal: Int = specialKey,
+        val onPanelTonal: Int = onSpecialKey,
+        val pressedPanelTonal: Int = pressedSpecialKey,
     )
 
     /** How far a pressed Enter, ?123 / ABC or pad Delete key moves from its fill towards its glyph's ink. */
@@ -413,6 +423,7 @@ internal object KeyboardPalettes {
                 blendArgb(n1_800, n1_700, 0.20f)
             }
             val special = sys(android.R.color.system_neutral2_700)
+            val panelTonal = sys(android.R.color.system_accent2_700)
             val inkColor = sys(android.R.color.system_neutral1_100)
             val accentColor = sys(android.R.color.system_accent1_200)
             Palette(
@@ -436,7 +447,7 @@ internal object KeyboardPalettes {
                 accentSoft = withAlpha(accentColor, 0x33),
                 onAccent = sys(android.R.color.system_accent1_900),
                 // The clipboard's popup keeps its tone from before the function keys turned neutral.
-                popup = blendArgb(sys(android.R.color.system_accent2_700), keyColor, 0.30f),
+                popup = blendArgb(panelTonal, keyColor, 0.30f),
                 pressedEnterKey = blendArgb(enter, onEnter, PRESSED_TONAL_MIX),
                 modeKey = mode,
                 onModeKey = onMode,
@@ -444,6 +455,9 @@ internal object KeyboardPalettes {
                 padDeleteKey = padDelete,
                 onPadDeleteKey = onPadDelete,
                 pressedPadDeleteKey = blendArgb(padDelete, onPadDelete, PRESSED_TONAL_MIX),
+                panelTonal = panelTonal,
+                onPanelTonal = sys(android.R.color.system_accent2_100),
+                pressedPanelTonal = blendArgb(panelTonal, inkColor, 0.16f),
             )
         } else {
             val bg = if (sdk >= 34) {
@@ -580,6 +594,9 @@ internal object KeyboardPalettes {
             padDeleteKey = CLEAN_PAD_DELETE,
             onPadDeleteKey = CLEAN_ON_PAD_DELETE,
             pressedPadDeleteKey = CLEAN_PRESSED_PAD_DELETE,
+            panelTonal = 0xFF404659.toInt(),
+            onPanelTonal = 0xFFDCE2F9.toInt(),
+            pressedPanelTonal = 0xFF545B73.toInt(),
         )
     } else {
         Palette(
