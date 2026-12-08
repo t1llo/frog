@@ -86,10 +86,14 @@ class KeyTouchMachineTest {
     private var moreKeysItems: List<String> = emptyList()
     /** What [KeyTouchMachine.isSymbolKeyHeld] said each time something was typed (the service asks then). */
     private val symbolHeldWhenTyped = ArrayList<Boolean>()
+    /** Keys drawn pressed right now. */
+    private val pressed = HashSet<String>()
     private lateinit var machine: KeyTouchMachine<Slot>
 
     private val output = object : TouchOutput<Slot> {
-        override fun press(slot: Slot, down: Boolean) = Unit
+        override fun press(slot: Slot, down: Boolean) {
+            if (down) pressed += slot.toString() else pressed -= slot.toString()
+        }
         override fun showPreview(pointer: Int, slot: Slot) { events += "preview:$slot" }
         override fun hidePreview(pointer: Int, linger: Boolean) = Unit
         override fun keyDownFeedback(kind: KeyFeedback) { events += "feedback:$kind" }
@@ -738,90 +742,75 @@ class KeyTouchMachineTest {
 
     // region delete
 
-    @Test fun deleteFiresOnTouchDown() {
+    private fun deletes() = events.filter { it.startsWith("delete:") }
+
+    @Test fun touchDownDeletesNothingAndATapDeletesOnRelease() {
         typed.append("abc")
         down(0, "DELETE", 0)
-        assertEquals("ab", typed.toString())
+        assertEquals("abc", typed.toString())
+        assertEquals(emptyList<String>(), deletes())
+        assertTrue("DELETE" in pressed)
         up(0, "DELETE", 80)
+        // Exactly one delete, on the release, then the release itself.
         assertEquals("ab", typed.toString())
-        assertTrue(events.contains("deleteRelease"))
-    }
-
-    @Test fun deleteRepeatsAfterFourHundredMsEveryFiftyThenWords() {
-        down(0, "DELETE", 0)
-        machine.onTimer(399)
-        assertEquals(listOf("delete:0"), events.filter { it.startsWith("delete:") })
-        assertEquals(400L, machine.nextDeadline())
-        var t = 400L
-        for (i in 1..TouchConfig.DELETE_WORDS_AFTER_REPEATS) {
-            machine.onTimer(t)
-            assertEquals("delete:$i", events.last { it.startsWith("delete:") })
-            t += TouchConfig.REPEAT_INTERVAL_MS
-        }
-        // After 40 characters (2.35 s) the repeats slow to whole words: the wait before the first word
-        // is already the word interval, and the service deletes a word from that repeat on.
-        assertFalse(TouchRules.deletesWord(TouchConfig.DELETE_WORDS_AFTER_REPEATS))
-        assertTrue(TouchRules.deletesWord(TouchConfig.DELETE_WORDS_AFTER_REPEATS + 1))
-        assertEquals(400L + 39 * 50 + TouchConfig.REPEAT_WORD_INTERVAL_MS, machine.nextDeadline())
-        up(0, "DELETE", 2_500)
+        assertEquals(listOf("delete:0", "deleteRelease"), events.filter { it.startsWith("delete") })
+        assertFalse("DELETE" in pressed)
         assertEquals(KeyTouchMachine.NO_DEADLINE, machine.nextDeadline())
     }
 
-    @Test fun wordRepeatsKeepTheWordInterval() {
+    @Test fun aHeldDeleteFollowsGboardsTimeline() {
+        // rec_delete_hold (Gboard 15.1): nothing for 400 ms, then one character every 50 ms, the key
+        // at its rest colour from the first repeat on, never a whole word, nothing more on release.
         down(0, "DELETE", 0)
-        runTimersUntil(400L + 39 * 50)
-        assertEquals("delete:40", events.last { it.startsWith("delete:") })
-        var at = machine.nextDeadline()
-        for (repeat in 41..45) {
-            machine.onTimer(at)
-            assertEquals("delete:$repeat", events.last { it.startsWith("delete:") })
-            assertEquals(at + TouchConfig.REPEAT_WORD_INTERVAL_MS, machine.nextDeadline())
-            at = machine.nextDeadline()
+        runTimersUntil(399)
+        assertEquals(emptyList<String>(), deletes())
+        assertTrue("DELETE" in pressed)
+        assertEquals(400L, machine.nextDeadline())
+        machine.onTimer(400)
+        assertEquals(listOf("delete:1"), deletes())
+        assertFalse("DELETE" in pressed)
+        var t = 400L
+        for (repeat in 2..73) {
+            t += TouchConfig.REPEAT_INTERVAL_MS
+            assertEquals(t, machine.nextDeadline())
+            machine.onTimer(t)
+            assertEquals("delete:$repeat", deletes().last())
+            assertFalse(TouchRules.deletesWord(repeat))
         }
+        // t = 4 s: still single characters, one per 50 ms.
+        assertEquals(4_000L, t)
+        assertEquals(73, deletes().size)
+        assertFalse("DELETE" in pressed)
+        up(0, "DELETE", 4_020)
+        assertEquals(73, deletes().size)
+        assertFalse(events.contains("delete:0"))
+        assertEquals(1, events.count { it == "deleteRelease" })
+        assertEquals(KeyTouchMachine.NO_DEADLINE, machine.nextDeadline())
     }
 
     @Test fun releasingDeleteMidRepeatStopsIt() {
         down(0, "DELETE", 0)
         runTimersUntil(500)
-        assertEquals("delete:3", events.last { it.startsWith("delete:") })
+        assertEquals(listOf("delete:1", "delete:2", "delete:3"), deletes())
         up(0, "DELETE", 520)
         assertEquals(KeyTouchMachine.NO_DEADLINE, machine.nextDeadline())
         machine.onTimer(2_000)
-        assertEquals("delete:3", events.last { it.startsWith("delete:") })
+        assertEquals("delete:3", deletes().last())
         assertEquals(1, events.count { it == "deleteRelease" })
     }
 
-    /** Holds Delete from 0 to [holdMs]: the single-character repeats, and the repeats that delete words. */
-    private fun holdDelete(holdMs: Long): Pair<Int, List<Int>> {
+    @Test fun aReleaseJustBeforeTheFirstRepeatIsATap() {
         down(0, "DELETE", 0)
-        runTimersUntil(holdMs)
-        up(0, "DELETE", holdMs)
-        val repeats = events.filter { it.startsWith("delete:") }.map { it.removePrefix("delete:").toInt() }.filter { it > 0 }
-        return repeats.count { !TouchRules.deletesWord(it) } to repeats.filter { TouchRules.deletesWord(it) }
-    }
-
-    @Test fun aHoldOfUnderTwoSecondsDeletesOnlyCharactersLikeGboard() {
-        // Gboard's held Delete removed 26 single characters in a row, one per 50 ms, with no word jump.
-        val (chars, words) = holdDelete(1_900)
-        assertEquals(31, chars)
-        assertEquals(emptyList<Int>(), words)
-        assertEquals(1, events.count { it == "deleteRelease" })
-    }
-
-    @Test fun aLongerHoldSwitchesToWordsAfterRepeatForty() {
-        val (chars, words) = holdDelete(3_000)
-        assertEquals(40, chars)
-        // Repeat 40 lands at 2.35 s; words follow every REPEAT_WORD_INTERVAL_MS from 2.53 s.
-        assertEquals(41, words.first())
-        val expected = ((3_000L - (400L + 39 * 50)) / TouchConfig.REPEAT_WORD_INTERVAL_MS).toInt()
-        assertEquals(expected, words.size)
+        machine.onTimer(399)
+        up(0, "DELETE", 399)
+        machine.onTimer(400)
+        assertEquals(listOf("delete:0"), deletes())
     }
 
     @Test fun deleteRepeatTimingIsLatinImes() {
-        // Gboard's held Delete repeats at LatinIME's 400/50 ms (r02 capture); words start after repeat 40.
+        // Gboard's held Delete repeats at LatinIME's 400/50 ms.
         assertEquals(400L, TouchConfig.REPEAT_START_MS)
         assertEquals(50L, TouchConfig.REPEAT_INTERVAL_MS)
-        assertEquals(40, TouchConfig.DELETE_WORDS_AFTER_REPEATS)
         down(0, "DELETE", 1_000)
         assertEquals(1_400L, machine.nextDeadline())
         machine.onTimer(1_400)
@@ -835,9 +824,20 @@ class KeyTouchMachineTest {
         machine.onTimer(500)
         machine.onTimer(550)
         assertEquals(2, events.count { it == "deleteFeedback" })
+        // The touch-down's own feedback is the only one before the first repeat.
+        assertEquals(1, events.count { it == "feedback:DELETE" })
     }
 
-    @Test fun swipeLeftFromDeleteSelectsWords() {
+    @Test fun aCancelledDeleteTapDeletesNothing() {
+        typed.append("ab")
+        down(0, "DELETE", 0)
+        machine.cancel(0)
+        assertEquals("ab", typed.toString())
+        assertEquals(emptyList<String>(), deletes())
+        assertTrue(events.contains("deleteRelease"))
+    }
+
+    @Test fun swipeLeftFromDeleteSelectsWordsAndDeletesNothingUntilItEnds() {
         down(0, "DELETE", 0)
         val (x, y) = center("DELETE")
         move(0, x - 10f, y, 20)
@@ -848,10 +848,11 @@ class KeyTouchMachineTest {
         assertEquals("swipe:2", events.last { it.startsWith("swipe:") })
         // The repeat never starts once swiping.
         machine.onTimer(1_000)
-        assertFalse(events.contains("delete:1"))
         machine.up(0, x - 45f, y, 1_100)
         assertTrue(events.contains("swipeEnd:true"))
         assertFalse(events.contains("deleteRelease"))
+        // Nothing was deleted on the way: the swipe's commit takes the words.
+        assertEquals(emptyList<String>(), deletes())
     }
 
     @Test fun swipingBackToZeroCancels() {
@@ -862,6 +863,7 @@ class KeyTouchMachineTest {
         assertEquals("swipe:0", events.last { it.startsWith("swipe:") })
         machine.up(0, x - 5f, y, 120)
         assertTrue(events.contains("swipeEnd:false"))
+        assertEquals(emptyList<String>(), deletes())
     }
 
     @Test fun eachSwipeWordTicksOnce() {
@@ -875,13 +877,13 @@ class KeyTouchMachineTest {
         assertEquals(3, events.count { it == "haptic:TICK" })
     }
 
-    @Test fun swipingRightFromDeleteDoesNothing() {
+    @Test fun swipingRightFromDeleteIsStillATap() {
         down(0, "DELETE", 0)
         val (x, y) = center("DELETE")
         move(0, x + 40f, y, 30)
         assertFalse(events.any { it.startsWith("swipe:") })
         machine.up(0, x + 40f, y, 80)
-        assertTrue(events.contains("deleteRelease"))
+        assertEquals(listOf("delete:0", "deleteRelease"), events.filter { it.startsWith("delete") })
     }
 
     @Test fun cancelledSwipeDoesNotCommit() {
@@ -890,6 +892,7 @@ class KeyTouchMachineTest {
         move(0, x - 45f, y, 40)
         machine.cancel(0)
         assertEquals("swipeEnd:false", events.last())
+        assertEquals(emptyList<String>(), deletes())
     }
 
     @Test fun aLetterLandingDuringASwipeKeepsTheSwipe() {
@@ -900,6 +903,7 @@ class KeyTouchMachineTest {
         assertFalse(events.contains("deleteRelease"))
         machine.up(0, x - 45f, y, 200)
         assertEquals("swipeEnd:true", events.last())
+        assertEquals(emptyList<String>(), deletes())
     }
 
     @Test fun noSwipeOnceTheRepeatStarted() {
@@ -915,11 +919,53 @@ class KeyTouchMachineTest {
         typed.append("ab")
         down(0, "c", 0)
         down(1, "DELETE", 40)
-        assertEquals(listOf("text:c", "delete:0"), events.filter { it.startsWith("text:") || it.startsWith("delete:") })
-        assertEquals("ab", typed.toString())
+        // The older letter is typed as Delete lands (its repeat could otherwise act first).
+        assertEquals(listOf("text:c"), events.filter { it.startsWith("text:") || it.startsWith("delete:") })
+        assertEquals("abc", typed.toString())
         up(0, "c", 80)
         up(1, "DELETE", 120)
+        assertEquals(listOf("text:c", "delete:0"), events.filter { it.startsWith("text:") || it.startsWith("delete:") })
         assertEquals("ab", typed.toString())
+    }
+
+    @Test fun aLetterLandingOnAPendingDeleteTapDeletesFirst() {
+        // Rollover: Delete down, "a" down 100 ms later (before the repeat): the delete goes first.
+        typed.append("xy")
+        down(0, "DELETE", 0)
+        down(1, "a", 100)
+        assertEquals(listOf("delete:0"), deletes())
+        assertFalse("DELETE" in pressed)
+        machine.onTimer(400)
+        up(0, "DELETE", 150)
+        up(1, "a", 200)
+        assertEquals(listOf("delete:0", "text:a"), events.filter { it.startsWith("text:") || it.startsWith("delete:") })
+        assertEquals("xa", typed.toString())
+        assertEquals(1, events.count { it == "deleteRelease" })
+        assertEquals(KeyTouchMachine.NO_DEADLINE, machine.nextDeadline())
+    }
+
+    @Test fun aLetterLandingStopsTheDeleteRepeat() {
+        down(0, "DELETE", 0)
+        runTimersUntil(450)
+        down(1, "a", 460)
+        machine.onTimer(500)
+        // Already repeating: it just stops, with no extra delete for the press.
+        assertEquals(listOf("delete:1", "delete:2"), deletes())
+        up(1, "a", 520)
+        up(0, "DELETE", 560)
+        assertEquals(listOf("delete:1", "delete:2", "text:a"), events.filter { it.startsWith("text:") || it.startsWith("delete:") })
+        assertEquals(1, events.count { it == "deleteRelease" })
+    }
+
+    @Test fun aModifierLandingOnAPendingDeleteTapDeletesFirst() {
+        typed.append("ab")
+        down(0, "DELETE", 0)
+        down(1, "SHIFT", 100)
+        assertEquals(listOf("delete:0", "shift:ON:held"), events.filter { it.startsWith("delete:") || it.startsWith("shift:") })
+        up(0, "DELETE", 150)
+        up(1, "SHIFT", 200)
+        assertEquals(listOf("delete:0"), deletes())
+        assertEquals("a", typed.toString())
     }
 
     @Test fun deleteKeepsAHeldShiftChordLive() {
@@ -931,16 +977,6 @@ class KeyTouchMachineTest {
         up(0, "SHIFT", 200)
         assertEquals("A", typed.toString())
         assertEquals(ShiftState.OFF, board.shiftState)
-    }
-
-    @Test fun aLetterLandingStopsTheDeleteRepeat() {
-        down(0, "DELETE", 0)
-        down(1, "a", 200)
-        machine.onTimer(500)
-        assertFalse(events.contains("delete:1"))
-        up(1, "a", 260)
-        up(0, "DELETE", 300)
-        assertEquals(1, events.count { it == "deleteRelease" })
     }
 
     // endregion
@@ -1213,8 +1249,9 @@ class KeyTouchMachineTest {
         down(0, "h", 0)
         machine.glideStarted(0)
         down(1, "DELETE", 100)
-        assertEquals(listOf("delete:0"), events.filter { it.startsWith("delete:") || it.startsWith("text:") })
+        assertEquals(emptyList<String>(), events.filter { it.startsWith("delete:") || it.startsWith("text:") })
         lift(1, 160)
+        assertEquals(listOf("delete:0"), events.filter { it.startsWith("delete:") || it.startsWith("text:") })
         machine.glideTyped(0)
         assertEquals("", typed.toString())
     }

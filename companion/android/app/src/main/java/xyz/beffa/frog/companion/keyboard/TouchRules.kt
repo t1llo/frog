@@ -52,16 +52,18 @@ class TouchConfig(
         const val SPACE_LONG_PRESS_MS = 500L
         /** A second Shift press this soon after the first tap's release locks caps (ViewConfiguration double-tap timeout). */
         const val DOUBLE_TAP_SHIFT_MS = 300L
-        /** Delete starts repeating after this hold, then repeats every [REPEAT_INTERVAL_MS] (LatinIME 400/50). */
+        /**
+         * A held Delete deletes its first character after this hold, then one every [REPEAT_INTERVAL_MS]
+         * for as long as it is held (LatinIME 400/50). Gboard 15.1, rec_delete_hold (r04b): pressed at
+         * 1.297 s, first character gone at 1.734 s, then 71 characters by 5.279 s (49.9 ms each), never
+         * a whole word.
+         */
         const val REPEAT_START_MS = 400L
         const val REPEAT_INTERVAL_MS = 50L
         /**
-         * After this many single-character repeats (2.35 s of holding) Delete removes whole words; see
-         * [TouchRules.deletesWord]. Gboard's held Delete removed 26 single characters in a row (one per
-         * 50 ms, no word jump within 1.3 s of repeating), so words start well after that; refit once a
-         * longer Gboard hold is captured.
+         * Unused by the keys: a held Delete never speeds up to whole words ([TouchRules.deletesWord] is
+         * always false). Kept for the emoji panel's Delete, which still asks.
          */
-        const val DELETE_WORDS_AFTER_REPEATS = 40
         const val REPEAT_WORD_INTERVAL_MS = 180L
         /** Two spaces this close together end the sentence (LatinIME config_double_space_period_timeout). */
         const val DOUBLE_SPACE_MS = 1_100L
@@ -70,8 +72,21 @@ class TouchConfig(
 
 /** Pure rules behind delete, the space-bar trackpad and the double-space period, kept apart from Android for tests. */
 object TouchRules {
-    /** Whether Delete's [repeat] (0 = touch-down) removes a whole word: every repeat after the first [TouchConfig.DELETE_WORDS_AFTER_REPEATS]. */
-    fun deletesWord(repeat: Int): Boolean = repeat > TouchConfig.DELETE_WORDS_AFTER_REPEATS
+    /**
+     * Whether Delete's [repeat] removes a whole word: never. Gboard's held Delete takes one character
+     * every 50 ms however long it is held (rec_delete_hold, over 4 s of repeats, no word jump); only a
+     * swipe across Delete takes words.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    fun deletesWord(repeat: Int): Boolean = false
+
+    /**
+     * Whether Delete's [repeat] is the first delete of its press: a tap's (0, on release) or a hold's
+     * first repeat (1, at [TouchConfig.REPEAT_START_MS]). Only that one undoes an autocorrection or a
+     * double-space period and takes a whole glided word, as LatinIME's first backspace does. (The emoji
+     * panel's Delete still sends 0 on touch-down and then 1: by its 1 the 0 has already done that work.)
+     */
+    fun isFirstOfPress(repeat: Int): Boolean = repeat <= 1
 
     /** Characters at the end of [text] that [wordCount] whole words take, with the spaces after them. */
     fun spanForWordsFromEnd(text: CharSequence, wordCount: Int): Int {
