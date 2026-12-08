@@ -75,11 +75,16 @@ class TextRulesTest {
     }
 
     @Test fun aWordTypedRightGetsItsEmojiInTheCentre() {
-        // Gboard 15: [pizza | 🍕 | Pizza], plain; the capitalised form is another word.
-        val pizza = TextRules.arrangeStrip("pizza", listOf("Pizza", "pizzas"), null, "🍕")
+        // Gboard 15: [pizza | 🍕 | Pizza], plain, when the predictor says the capital leads clearly.
+        val pizza = TextRules.arrangeStrip("pizza", listOf("Pizza", "pizzas"), null, "🍕", besideEmoji = "Pizza")
         assertEquals(TextRules.StripSlots(listOf("pizza", "", "Pizza"), -1, "🍕"), pizza)
-        // [world | 🌍 | worlds]; the typed word is never offered again on the right.
+        // Otherwise the typed word in another case is skipped: [cat | 😺 | catch], [world | 🌍 | worlds].
+        assertEquals(listOf("cat", "", "catch"), TextRules.arrangeStrip("cat", listOf("Cat", "catch"), null, "😺").words)
+        // The typed word is never offered again on the right.
         assertEquals(listOf("world", "", "worlds"), TextRules.arrangeStrip("world", listOf("world", "worlds"), null, "🌍").words)
+        assertEquals(listOf("world", "", "worlds"), TextRules.arrangeStrip("world", listOf("worlds"), null, "🌍", "world").words)
+        // The capital alone is still better than an empty slot.
+        assertEquals(listOf("cat", "", "Cat"), TextRules.arrangeStrip("cat", listOf("Cat"), null, "😺").words)
         // With no other word the right slot stays empty beside the emoji.
         assertEquals(TextRules.StripSlots(listOf("cat", "", ""), -1, "😺"), TextRules.arrangeStrip("cat", emptyList(), null, "😺"))
     }
@@ -98,7 +103,10 @@ class TextRulesTest {
         val words = listOf(emptyList(), listOf("hello"), listOf("Hello", "help"), listOf("Hello", "help", "hell", "held", "he'll"))
         val strips = ArrayList<TextRules.StripSlots>()
         for (suggestions in words) for (auto in listOf(null, "hello")) for (emoji in listOf(null, "🤗")) {
-            for (typed in listOf("", "hello", "helo")) strips.add(TextRules.arrangeStrip(typed, suggestions, auto, emoji))
+            for (typed in listOf("", "hello", "helo")) {
+                strips.add(TextRules.arrangeStrip(typed, suggestions, auto, emoji))
+                strips.add(TextRules.arrangeStrip(typed, suggestions, auto, emoji, "Hello"))
+            }
         }
         for (predictions in words) strips.add(TextRules.arrangePredictions(predictions))
         for (slots in strips) {

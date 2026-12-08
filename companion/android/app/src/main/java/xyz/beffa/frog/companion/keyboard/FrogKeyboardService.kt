@@ -1395,7 +1395,7 @@ class FrogKeyboardService :
             val result = answer.result
             // A word typed right with nothing to correct gets Gboard's one centre emoji ("pizza | 🍕 | Pizza").
             val emoji = if (result.typedIsValid && result.autoCorrection == null) stripEmojiFor(result.typed, result.emoji) else null
-            TextRules.arrangeStrip(result.typed, result.suggestions, result.autoCorrection, emoji)
+            TextRules.arrangeStrip(result.typed, result.suggestions, result.autoCorrection, emoji, result.besideEmoji)
         }
         showSlots(slots)
     }

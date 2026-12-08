@@ -75,6 +75,12 @@ class WordPredictor(
          * emoji moment: "pizza", never the typo "helo"), best first; [StripEmoji] picks the one shown.
          */
         val emoji: List<String>,
+        /**
+         * The word Gboard's emoji moment shows right of the emoji, when [emoji] is not empty: the best word
+         * that is not [typed] in another case ("world | 🌍 | worlds", "cat | 😺 | catch"), unless [typed]
+         * capitalised clearly leads it ("pizza | 🍕 | Pizza").
+         */
+        val besideEmoji: String? = null,
     ) {
         companion object {
             val EMPTY = Result("", emptyList(), null, false, emptyList())
@@ -170,9 +176,11 @@ class WordPredictor(
         shown.sortByDescending { it.second }
         // Like Gboard, a valid lower-case word also offers its capitalised form ("pizza" -> "Pizza"), unless
         // it is a word the strip never offers.
+        var capital: String? = null
         if (valid.asTyped && typed.length > 1 && typed[0].isLowerCase() && candidates[key]?.hidden != true && !isRare(key)) {
             val typedScore = candidates[key]?.score ?: 0f
-            shown.add(typed.replaceFirstChar { it.titlecase(locale) } to typedScore - CAPITAL_VARIANT)
+            capital = typed.replaceFirstChar { it.titlecase(locale) }
+            shown.add(capital to typedScore - CAPITAL_VARIANT)
             shown.sortByDescending { it.second }
         }
         val suggestions = ArrayList<String>(MAX_SUGGESTIONS)
@@ -189,7 +197,24 @@ class WordPredictor(
         // Like Gboard 15, emoji only for a word typed right that Space keeps ("pizza"): none for a typo or
         // a pending correction ("helo"), nor for a word that is neither ("th").
         val emoji = if (valid.asTyped && auto == null) emojiFor(typed) else emptyList()
-        return Result(typed, suggestions, auto, valid.asTyped, emoji)
+        val beside = if (emoji.isEmpty()) null else besideEmoji(typed, suggestions, shown, capital)
+        return Result(typed, suggestions, auto, valid.asTyped, emoji, beside)
+    }
+
+    /**
+     * [Result.besideEmoji]: the best of [suggestions] that is not [typed] in another case, unless the
+     * [capital] variant leads it by [CAPITAL_LEAD] in [shown]'s scores.
+     */
+    private fun besideEmoji(typed: String, suggestions: List<String>, shown: List<Pair<String, Float>>, capital: String?): String? {
+        val other = suggestions.firstOrNull { !it.equals(typed, ignoreCase = true) }
+        if (capital == null || capital !in suggestions) return other ?: suggestions.firstOrNull()
+        if (other == null) return capital
+        return if (scoreOf(shown, capital) - scoreOf(shown, other) >= CAPITAL_LEAD) capital else other
+    }
+
+    private fun scoreOf(shown: List<Pair<String, Float>>, word: String): Float {
+        for ((w, score) in shown) if (w == word) return score
+        return Float.NEGATIVE_INFINITY
     }
 
     /** "NASA", "TV's", "PCs": an entry written in capitals, which only typed capitals ask for. */
@@ -865,6 +890,14 @@ class WordPredictor(
 
         /** How far a valid word's capitalised variant ranks below it ("pizza" -> "Pizza" in the centre). */
         private const val CAPITAL_VARIANT = 0.7f
+
+        /**
+         * How far the capitalised variant must lead the best other word to stand right of the emoji
+         * ([besideEmoji]). Measured on Gboard's captured moments: "Pizza" leads "pizzas" by 1.7 and Gboard
+         * shows it; "World" leads "world's" by 1.2 and "Cat" leads "catch" by 0.1, and Gboard shows the
+         * other word ("worlds", "catch").
+         */
+        private const val CAPITAL_LEAD = 1.4f
 
         /** How far other words rank down when the typed word is valid and they don't continue it. */
         private const val VALID_TYPED_CORRECTION = 2.5f

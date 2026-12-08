@@ -106,13 +106,24 @@ object TextRules {
     /**
      * The strip while a word is typed, like Gboard: the typed word on the left, the best candidate in the
      * centre (bold when Space will commit it), then the next candidate. With an [emoji] for a word typed
-     * right and nothing to correct, Gboard 15's emoji moment: the emoji takes the centre and the best other
-     * word the right ("pizza | 🍕 | Pizza"). A pending [autoCorrection] never shows an emoji.
+     * right and nothing to correct, Gboard 15's emoji moment: the emoji takes the centre and the right shows
+     * [besideEmoji] (the predictor's choice, [WordPredictor.Result.besideEmoji]) or else the best word that is
+     * not [typed] in another case ("world | 🌍 | worlds", "pizza | 🍕 | Pizza"). A pending [autoCorrection]
+     * never shows an emoji.
      */
-    fun arrangeStrip(typed: String, suggestions: List<String>, autoCorrection: String?, emoji: String? = null): StripSlots {
+    fun arrangeStrip(
+        typed: String,
+        suggestions: List<String>,
+        autoCorrection: String?,
+        emoji: String? = null,
+        besideEmoji: String? = null,
+    ): StripSlots {
         if (typed.isEmpty()) return StripSlots.EMPTY
         if (emoji != null && autoCorrection == null) {
-            return StripSlots(listOf(typed, "", suggestions.firstOrNull { it != typed }.orEmpty()), emoji = emoji)
+            val right = besideEmoji?.takeIf { it != typed }
+                ?: suggestions.firstOrNull { !it.equals(typed, ignoreCase = true) }
+                ?: suggestions.firstOrNull { it != typed }
+            return StripSlots(listOf(typed, "", right.orEmpty()), emoji = emoji)
         }
         val centre = autoCorrection ?: suggestions.firstOrNull { it != typed }
             ?: return StripSlots(listOf("", typed, ""))

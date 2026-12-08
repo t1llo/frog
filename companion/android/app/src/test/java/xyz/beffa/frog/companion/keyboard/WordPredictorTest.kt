@@ -327,7 +327,7 @@ class WordPredictorTest {
     private fun typingStrip(typed: String, context: TypingContext = TypingContext.NONE): TextRules.StripSlots {
         val r = en.suggest(typed, context)
         val emoji = if (r.typedIsValid && r.autoCorrection == null) ShippedEmoji.pick(typed, r.emoji) else null
-        return TextRules.arrangeStrip(typed, r.suggestions, r.autoCorrection, emoji)
+        return TextRules.arrangeStrip(typed, r.suggestions, r.autoCorrection, emoji, r.besideEmoji)
     }
 
     /** Types [text] as the keyboard commits it (Space autocorrects); the context after it and its strip. */
@@ -358,13 +358,17 @@ class WordPredictorTest {
         val strip = typingStrip("world", committed("hello "))
         assertEquals("\uD83C\uDF0D", strip.emoji)
         assertEquals("world", strip.words[0])
+        // Gboard shows "worlds" on the right, never the typed word again in capitals.
+        assertTrue(strip.words[2], strip.words[2].startsWith("world") && strip.words[2] != "World")
     }
 
-    /** "cat" (the emoji search strip): cat / 😺 / …, the grinning cat before the animals. */
+    /** "cat" (the emoji search strip): cat / 😺 / …, the grinning cat before the animals, "catch" not "Cat". */
     @Test fun catShowsTheGrinningCat() {
         val strip = typingStrip("cat")
         assertEquals("\uD83D\uDE3A", strip.emoji)
-        assertEquals(listOf("cat", ""), strip.words.take(2))
+        assertEquals(listOf("cat", "", "catch"), strip.words)
+        // The emoji search strip asks without autocorrection and shows the same.
+        assertEquals("catch", en.suggest("cat", TypingContext.NONE, allowAutoCorrect = false).besideEmoji)
     }
 
     /** "helo": helo / **hello** / help, no emoji for a typo or a pending correction. */
