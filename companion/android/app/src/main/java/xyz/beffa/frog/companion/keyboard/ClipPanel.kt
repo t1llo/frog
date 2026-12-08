@@ -40,28 +40,54 @@ import kotlin.math.roundToInt
 
 /**
  * What the clipboard panel shows, kept free of Android so it is unit-tested: Gboard's three states
- * (off: the "turn on" card and tips; on and empty: tips; with clips: pinned, then recent) and its
- * staggered two-column placement.
+ * (off: the "turn on" card and tips; on and empty: tips; with clips: pinned, then recent, the tips
+ * still below them) and its staggered two-column placement.
  */
 object ClipPanelModel {
     enum class Section { OFF_CARD, TIPS, PINNED, RECENT }
 
-    /** The panel's sections, top to bottom. */
-    fun sections(enabled: Boolean, pinned: Int, recent: Int): List<Section> = when {
-        !enabled -> listOf(Section.OFF_CARD, Section.TIPS)
-        pinned == 0 && recent == 0 -> listOf(Section.TIPS)
-        pinned == 0 -> listOf(Section.RECENT)
-        recent == 0 -> listOf(Section.PINNED)
-        else -> listOf(Section.PINNED, Section.RECENT)
-    }
+    /** The panel's sections, top to bottom. Gboard keeps its tips below the clips. */
+    fun sections(enabled: Boolean, pinned: Int, recent: Int): List<Section> =
+        if (!enabled) {
+            listOf(Section.OFF_CARD, Section.TIPS)
+        } else {
+            buildList {
+                if (pinned > 0) add(Section.PINNED)
+                if (recent > 0) add(Section.RECENT)
+                add(Section.TIPS)
+            }
+        }
 
-    /** The small label over [section], or null: recent clips are labelled only below pinned ones. */
-    fun label(section: Section, sections: List<Section>): String? = when (section) {
+    /** The small label over [section], or null for the off card: every list of cards is labelled, as on Gboard. */
+    fun label(section: Section): String? = when (section) {
         Section.OFF_CARD -> null
         Section.TIPS -> "TIPS"
         Section.PINNED -> "PINNED"
-        Section.RECENT -> if (Section.PINNED in sections) "RECENT" else null
+        Section.RECENT -> "RECENT"
     }
+
+    // Gboard's measurements at 3 px per dp: a first label's baseline 29 px under the panel top, a
+    // later one's 65 px under the cards above it, the cards 27 px under a label's baseline.
+    const val LABEL_FIRST_BASELINE_DP = 29f / 3f
+    const val LABEL_NEXT_BASELINE_DP = 65f / 3f
+    const val LABEL_TO_CARDS_DP = 9f
+    /** Labels start 28 px in ('R' of RECENT inks at x 33, 'T' of TIPS at 31). */
+    const val LABEL_X_DP = 28f / 3f
+
+    /**
+     * A card's text: 14.75 sp (a 280 px wide "Call Anna back"), 64 px between lines, the first
+     * baseline 83.5 px under a clip card's top (185.5 px under a tip card's, below its icon) and the
+     * card ending 52.5 px under the last one: a one-line clip is 136 px tall, two lines 200, a tip 238 and 302.
+     */
+    const val TEXT_SP = 14.75f
+    const val LINE_PITCH_DP = 64f / 3f
+    const val CLIP_FIRST_BASELINE_DP = 83.5f / 3f
+    const val TIP_FIRST_BASELINE_DP = 185.5f / 3f
+    const val CARD_BOTTOM_DP = 52.5f / 3f
+
+    /** A card's height for [lines] of text whose first baseline is [firstBaselineDp] down. */
+    fun cardHeightDp(lines: Int, firstBaselineDp: Float): Float =
+        firstBaselineDp + (lines.coerceAtLeast(1) - 1) * LINE_PITCH_DP + CARD_BOTTOM_DP
 
     enum class TipIcon { CLIP, PIN, EDIT, MAC }
     data class Tip(val icon: TipIcon, val text: String)
@@ -104,7 +130,7 @@ object ClipPanelModel {
  * Gboard's clipboard panel, in the keys' place. The header (drawn by [Strip]) has the back circle,
  * "Clipboard", the on/off switch and the edit pencil. Below, as on Gboard: while the clipboard is off a
  * card offering to turn it on (pointing at the switch) and the tips; while it is on and empty only
- * the tips; otherwise the pinned and recent clips as a staggered 2-column grid. Tap pastes and keeps
+ * the tips; otherwise the pinned and recent clips as a staggered 2-column grid, the tips below them. Tap pastes and keeps
  * the panel open, touch and hold offers Pin / Delete (plus Frog's "Send to Mac"), and the pencil
  * selects several clips for the header's pin and delete. Clips from the Mac carry the green Mac glyph.
  */
@@ -158,19 +184,39 @@ class ClipPanel(
 
     // Shared drawing state: every view below draws on the main thread, one at a time.
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-    /** Tile text: 14 sp regular ink, as Gboard's clips and tips. */
+    /** Tile text: regular ink, as Gboard's clips and tips. */
     private val tilePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = theme.keyFace
-        textSize = theme.sp(14f)
+        textSize = theme.sp(ClipPanelModel.TEXT_SP)
         color = theme.ink
     }
+    /** "RECENT", "TIPS": 12 sp caps, spaced out, in Material's outline tone (#757780 / #8F9099). */
     private val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = theme.keyFace
         textSize = theme.sp(12f)
         letterSpacing = 0.1f
-        color = ColorUtils.blendARGB(theme.muted, theme.background, 0.15f)
+        color = systemColor(if (theme.dark) android.R.color.system_neutral2_400 else android.R.color.system_neutral2_500)
+            ?: ColorUtils.blendARGB(theme.muted, theme.background, 0.17f)
     }
-    private val tileLinePitch = theme.dp(64f / 3f)
+
+    /**
+     * A tip's icon circle and glyph: Gboard's primary container (#D9E2FF light, #2F4578 dark) and the
+     * opposite tone at 80 % over it. Themes without wallpaper colours use their own tonal key colours.
+     */
+    private val tipCircle: Int
+    private val tipGlyph: Int
+    init {
+        val container = systemColor(if (theme.dark) android.R.color.system_accent1_700 else android.R.color.system_accent1_100)
+        val onContainer = systemColor(if (theme.dark) android.R.color.system_accent1_100 else android.R.color.system_accent1_700)
+        tipCircle = container ?: theme.specialKey
+        tipGlyph = ColorUtils.blendARGB(tipCircle, onContainer ?: theme.onSpecialKey, 0.8f)
+    }
+
+    /** A Material You system colour, only for the Dynamic Color theme (the others keep their own). */
+    private fun systemColor(res: Int): Int? =
+        if (theme.style == KeyboardThemeStyle.DYNAMIC && android.os.Build.VERSION.SDK_INT >= 31) context.getColor(res) else null
+
+    private val tileLinePitch = theme.dp(ClipPanelModel.LINE_PITCH_DP)
     private val gridMargin = theme.dp(20f / 3f)
     private val gridGutter = theme.dp(28f / 3f)
     private val gridGap = theme.dp(8f)
@@ -226,10 +272,10 @@ class ClipPanel(
         val sections = ClipPanelModel.sections(enabled, pinned.size, recent.size)
         var afterCard = false
         for ((i, section) in sections.withIndex()) {
-            // Gboard: a first label's baseline sits 9 dp under the panel top, a later one's 17 dp under
-            // what came before it.
-            val label = ClipPanelModel.label(section, sections)
-            val topGap = if (i == 0 && !afterCard) LABEL_FIRST_DP else LABEL_NEXT_DP
+            // Gboard: a first label's baseline sits 29 px under the panel top, a later one's 65 px
+            // under the cards before it.
+            val label = ClipPanelModel.label(section)
+            val topGap = if (i == 0 && !afterCard) ClipPanelModel.LABEL_FIRST_BASELINE_DP else ClipPanelModel.LABEL_NEXT_BASELINE_DP
             if (label != null) content.addView(LabelView(label, theme.dp(topGap)))
             when (section) {
                 ClipPanelModel.Section.OFF_CARD -> {
@@ -247,9 +293,9 @@ class ClipPanel(
 
     private fun grid(tiles: List<TileView>, labelled: Boolean): View = StaggeredGrid().apply {
         for (t in tiles) addView(t)
-        // Under a label the cards start 29 px (9.7 dp) below its baseline; without one, 8 dp down.
+        // Under a label the cards start 27 px (9 dp) below its baseline; without one, 8 dp down.
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = theme.dp(if (labelled) 29f / 3f else 8f).roundToInt()
+            topMargin = theme.dp(if (labelled) ClipPanelModel.LABEL_TO_CARDS_DP else 8f).roundToInt()
         }
     }
 
@@ -393,7 +439,7 @@ class ClipPanel(
             setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), baselineFromTop.roundToInt())
 
         override fun onDraw(canvas: Canvas) {
-            canvas.drawText(text, theme.dp(10f), baselineFromTop, labelPaint)
+            canvas.drawText(text, theme.dp(ClipPanelModel.LABEL_X_DP), baselineFromTop, labelPaint)
         }
     }
 
@@ -510,12 +556,12 @@ class ClipPanel(
                     .build()
                 layoutWidth = avail
             }
-            // Gboard: a tip's first line sits 27.3 dp under its 22 dp circle (12 dp in), a clip's 26 dp
-            // under the card top; the card ends 18 dp under the last baseline.
-            firstBaseline = if (tipIcon != null) theme.dp(12f + 22f + 82f / 3f) else theme.dp(CLIP_FIRST_BASELINE_DP)
+            // Gboard: a tip's first line sits under its 22 dp circle (12 dp in), a clip's near the card
+            // top; the card ends 17.5 dp under the last baseline ([ClipPanelModel.cardHeightDp]).
+            val firstDp = if (tipIcon != null) ClipPanelModel.TIP_FIRST_BASELINE_DP else ClipPanelModel.CLIP_FIRST_BASELINE_DP
+            firstBaseline = theme.dp(firstDp)
             val lines = layout?.lineCount ?: 1
-            val h = firstBaseline + (lines - 1) * tileLinePitch + theme.dp(18f)
-            setMeasuredDimension(w, h.roundToInt())
+            setMeasuredDimension(w, theme.dp(ClipPanelModel.cardHeightDp(lines, firstDp)).roundToInt())
         }
 
         override fun onDraw(canvas: Canvas) {
@@ -562,9 +608,9 @@ class ClipPanel(
         private fun drawTipIcon(canvas: Canvas, icon: ClipPanelModel.TipIcon) {
             val cx = theme.dp(12f + 11f)
             val cy = theme.dp(12f + 11f)
-            fill.color = theme.specialKey
+            fill.color = tipCircle
             canvas.drawCircle(cx, cy, theme.dp(11f), fill)
-            val tint = ColorUtils.blendARGB(theme.accent, theme.muted, 0.4f)
+            val tint = tipGlyph
             val box = theme.dp(14f)
             when (icon) {
                 ClipPanelModel.TipIcon.CLIP -> ChipGlyphs.draw(canvas, ChipGlyphs.Kind.CLIP, cx, cy, box, tint, fill)
@@ -767,10 +813,7 @@ class ClipPanel(
         const val PREVIEW_CHARS = 400
         const val CLIP_MAX_LINES = 4
         const val TIP_MAX_LINES = 8
-        const val CLIP_FIRST_BASELINE_DP = 26f
         const val IMAGE_TILE_DP = 96f
-        const val LABEL_FIRST_DP = 9f
-        const val LABEL_NEXT_DP = 17f
         const val TITLE = "Clipboard is off"
         const val BODY = "Turn it on to keep what you copy for an hour and pin the clips you paste often."
         const val PILL = "Turn on clipboard"
