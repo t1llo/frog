@@ -1250,7 +1250,6 @@ class FrogKeyboardService :
             status.macName,
             resetManage = resetManage,
             enabled = toolbarPrefs.clipboardHistory,
-            showTip = !toolbarPrefs.clipTipDismissed,
             paired = status.paired,
         )
         syncClipHeader()
@@ -1757,16 +1756,6 @@ class FrogKeyboardService :
         clipChip.onDeleted(entry.text)
     }
 
-    override fun onClearUnpinned() {
-        localClips.clearUnpinned()
-        // Mac clips live in Frog's history; hide every unpinned one from before now in the keyboard.
-        toolbarPrefs.clipsClearedAt = System.currentTimeMillis()
-        clipChip.dropOffer()
-        clipPanel?.setEditing(false)
-        refreshClipPanel()
-        refreshStrip()
-    }
-
     override fun onCloseClipPanel() = onBackFromPanel()
 
     override fun onClipboardHeader(action: Strip.ClipHeaderAction) {
@@ -1798,11 +1787,6 @@ class FrogKeyboardService :
 
     override fun onEnableClipboard() {
         toolbarPrefs.clipboardHistory = true
-        refreshClipPanel()
-    }
-
-    override fun onDismissClipTip() {
-        toolbarPrefs.clipTipDismissed = true
         refreshClipPanel()
     }
 
