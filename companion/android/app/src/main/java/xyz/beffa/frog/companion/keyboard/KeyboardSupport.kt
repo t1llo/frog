@@ -4,6 +4,7 @@ import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
 import kotlinx.coroutines.CoroutineScope
@@ -14,8 +15,8 @@ import xyz.beffa.frog.companion.CompanionApp
 import xyz.beffa.frog.companion.clipboard.ContentReader
 
 /** The keyboard's switches, shared by the keyboard and the app's Settings screen. */
-class KeyboardPrefs(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("keyboard", Context.MODE_PRIVATE)
+class KeyboardPrefs internal constructor(private val prefs: SharedPreferences) {
+    constructor(context: Context) : this(context.applicationContext.getSharedPreferences("keyboard", Context.MODE_PRIVATE))
 
     var sendCopies: Boolean
         get() = prefs.getBoolean("send_copies", true)
@@ -135,17 +136,26 @@ class KeyboardPrefs(context: Context) {
             prefs.edit().putString("suggestion_languages", clean.joinToString(",") { it.id }).apply()
         }
 
+    /** The Theme page's card, by [KeyboardThemeStyle.id]. */
     var themeStyle: KeyboardThemeStyle
-        get() = KeyboardThemeStyle.byId(prefs.getString("theme_style", null))
-        set(v) = prefs.edit().putString("theme_style", v.id).apply()
+        get() = KeyboardThemeStyle.byId(prefs.getString(KEY_THEME_STYLE, null))
+        set(v) = prefs.edit().putString(KEY_THEME_STYLE, v.id).apply()
 
+    /** Settings > Layout > Keyboard height. */
     var heightPreset: KeyboardHeight
-        get() = KeyboardHeight.byId(prefs.getString("height_preset", null))
-        set(v) = prefs.edit().putString("height_preset", v.id).apply()
+        get() = KeyboardHeight.byId(prefs.getString(KEY_HEIGHT_PRESET, null))
+        set(v) = prefs.edit().putString(KEY_HEIGHT_PRESET, v.id).apply()
 
+    /** Settings > Layout > Bottom spacing. */
     var bottomLift: KeyboardLift
-        get() = KeyboardLift.byId(prefs.getString("bottom_lift", null))
-        set(v) = prefs.edit().putString("bottom_lift", v.id).apply()
+        get() = KeyboardLift.byId(prefs.getString(KEY_BOTTOM_LIFT, null))
+        set(v) = prefs.edit().putString(KEY_BOTTOM_LIFT, v.id).apply()
+
+    companion object {
+        const val KEY_THEME_STYLE = "theme_style"
+        const val KEY_HEIGHT_PRESET = "height_preset"
+        const val KEY_BOTTOM_LIFT = "bottom_lift"
+    }
 }
 
 /** Keeps the keyboard's [UserHistory] in [KeyboardPrefs]; called on the suggestion thread. */

@@ -20,11 +20,10 @@ import android.widget.TextView
  * Inline quick-settings panel that takes the keys' place for fast in-keyboard adjustments:
  * - [Mode.LANGUAGE]: independently pick physical key layout (e.g. QWERTZ + ÄÖÜ) and active word
  *   suggestion languages (e.g. English, or English + Deutsch), plus Switch keyboard.
- * - [Mode.APPEARANCE]: live-switch keyboard theme (Dynamic, Frog, Clean, AMOLED, Sage), height
- *   (Compact / Normal / Tall), bottom spacing (Low / Normal / Raised), and number row / autocorrect.
  * - [Mode.MAC]: Frog's Mac page behind the bar's Mac button: link status, send the clipboard now,
  *   the automatic-send switch and a way into the app.
  * Like Gboard's panels there is no bottom bar; the header's back circle returns to the keys.
+ * Themes live on the app's full-screen Theme page and sizes in Settings > Layout, as on Gboard.
  */
 @SuppressLint("ViewConstructor")
 class QuickPanel(
@@ -33,17 +32,11 @@ class QuickPanel(
     private val listener: Listener,
 ) : FrameLayout(context) {
 
-    enum class Mode { LANGUAGE, APPEARANCE, MAC }
+    enum class Mode { LANGUAGE, MAC }
 
     interface Listener {
         fun onPickKeyLayout(layout: KeyLayout)
         fun onToggleSuggestionLanguage(language: SuggestionLanguage)
-        fun onPickThemeStyle(style: KeyboardThemeStyle)
-        fun onPickHeight(height: KeyboardHeight)
-        fun onPickLift(lift: KeyboardLift)
-        fun onToggleNumberRow()
-        fun onToggleAutocorrect()
-        fun onToggleAutoCapitalize()
         fun onSwitchSystemKeyboard()
         fun onCloseQuickPanel()
         /** Mac page: send what is on the phone's clipboard now. */
@@ -178,56 +171,6 @@ class QuickPanel(
         }
     }
 
-    fun showAppearance(
-        style: KeyboardThemeStyle,
-        height: KeyboardHeight,
-        lift: KeyboardLift,
-        numberRow: Boolean,
-        autocorrect: Boolean,
-        autoCapitalize: Boolean,
-    ) {
-        mode = Mode.APPEARANCE
-        content.removeAllViews()
-
-        content.addView(sectionTitle("Theme", null, topDp = 0f))
-        content.addView(
-            chipFlow(
-                KeyboardThemeStyle.entries.map { s ->
-                    chip(s.label, selected = s == style) { listener.onPickThemeStyle(s) }
-                },
-            ),
-        )
-
-        content.addView(sectionTitle("Keyboard height", null, topDp = 8f))
-        content.addView(
-            segmentedRow(
-                KeyboardHeight.entries.map { h ->
-                    Triple(h.label, h == height) { listener.onPickHeight(h) }
-                },
-            ),
-        )
-
-        content.addView(sectionTitle("Bottom spacing", null, topDp = 8f))
-        content.addView(
-            segmentedRow(
-                KeyboardLift.entries.map { l ->
-                    Triple(l.label, l == lift) { listener.onPickLift(l) }
-                },
-            ),
-        )
-
-        content.addView(sectionTitle("Typing", null, topDp = 8f))
-        content.addView(
-            chipFlow(
-                listOf(
-                    chip("Number row", selected = numberRow) { listener.onToggleNumberRow() },
-                    chip("Auto-correct", selected = autocorrect) { listener.onToggleAutocorrect() },
-                    chip("Auto-caps", selected = autoCapitalize) { listener.onToggleAutoCapitalize() },
-                ),
-            ),
-        )
-    }
-
     private fun sectionTitle(title: String, caption: String?, topDp: Float = 2f): View = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -265,40 +208,6 @@ class QuickPanel(
         setOnClickListener {
             if (theme.vibrateEnabled) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             onClick()
-        }
-    }
-
-    private fun segmentedRow(items: List<Triple<String, Boolean, () -> Unit>>): View {
-        val gap = theme.dp(6f).toInt()
-        return LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            items.forEachIndexed { idx, (label, selected, onClick) ->
-                val v = TextView(context).apply {
-                    text = label
-                    gravity = Gravity.CENTER
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                    typeface = if (selected) theme.keyMediumFace else theme.keyFace
-                    setTextColor(if (selected) theme.onSpecialKey else theme.ink)
-                    val pv = theme.dp(7f).toInt()
-                    setPadding(theme.dp(8f).toInt(), pv, theme.dp(8f).toInt(), pv)
-                    val shape = GradientDrawable().apply {
-                        cornerRadius = theme.dp(12f)
-                        setColor(if (selected) theme.specialKey else theme.card)
-                    }
-                    background = RippleDrawable(ColorStateList.valueOf(theme.pressedKey), shape, null)
-                    isClickable = true
-                    setOnClickListener {
-                        if (theme.vibrateEnabled) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                        onClick()
-                    }
-                }
-                addView(
-                    v,
-                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                        if (idx > 0) marginStart = gap
-                    },
-                )
-            }
         }
     }
 

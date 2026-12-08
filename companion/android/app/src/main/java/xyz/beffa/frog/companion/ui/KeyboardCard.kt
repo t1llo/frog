@@ -31,7 +31,6 @@ import xyz.beffa.frog.companion.keyboard.KeyLayout
 import xyz.beffa.frog.companion.keyboard.KeyboardHeight
 import xyz.beffa.frog.companion.keyboard.KeyboardLift
 import xyz.beffa.frog.companion.keyboard.KeyboardPrefs
-import xyz.beffa.frog.companion.keyboard.KeyboardThemeStyle
 import xyz.beffa.frog.companion.keyboard.SkinTone
 import xyz.beffa.frog.companion.keyboard.SuggestionLanguage
 
@@ -114,16 +113,15 @@ fun KeyboardCard(
     }
 }
 
-/** The Keyboard section of Settings: layout, suggestion languages, theme, height, and switches. */
+/** The Keyboard section of Settings: layout, suggestion languages, theme, and switches. */
 @Composable
-fun KeyboardSection(state: KeyboardState, onNext: () -> Unit) {
+fun KeyboardSection(state: KeyboardState, onOpenTheme: () -> Unit = {}, onNext: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { KeyboardPrefs(context) }
     var sendCopies by remember { mutableStateOf(prefs.sendCopies) }
     var autocorrect by remember { mutableStateOf(prefs.autocorrect) }
     var autoCapitalize by remember { mutableStateOf(prefs.autoCapitalize) }
     var doubleSpace by remember { mutableStateOf(prefs.doubleSpacePeriod) }
-    var numberRow by remember { mutableStateOf(prefs.numberRow) }
     var vibrate by remember { mutableStateOf(prefs.vibrate) }
     var sound by remember { mutableStateOf(prefs.sound) }
     var glideTyping by remember { mutableStateOf(prefs.glideTyping) }
@@ -131,15 +129,12 @@ fun KeyboardSection(state: KeyboardState, onNext: () -> Unit) {
     var skinTone by remember { mutableStateOf(prefs.emojiSkinTone) }
     var keyLayout by remember { mutableStateOf(prefs.keyLayout) }
     var suggestionLanguages by remember { mutableStateOf(prefs.suggestionLanguages) }
-    var themeStyle by remember { mutableStateOf(prefs.themeStyle) }
-    var heightPreset by remember { mutableStateOf(prefs.heightPreset) }
-    var bottomLift by remember { mutableStateOf(prefs.bottomLift) }
+    val themeStyle = remember { prefs.themeStyle }
     var editingLayout by remember { mutableStateOf(false) }
     var editingLanguages by remember { mutableStateOf(false) }
-    var editingAppearance by remember { mutableStateOf(false) }
     val frog = frogColors
 
-    FrogSection("Frog Keyboard", footer = "You can also switch layout, languages, theme, and height right from the keyboard toolbar.") {
+    FrogSection("Frog Keyboard", footer = "You can also switch layout, languages and theme right from the keyboard toolbar.") {
         row {
             FrogRow(
                 "Frog Keyboard",
@@ -204,43 +199,8 @@ fun KeyboardSection(state: KeyboardState, onNext: () -> Unit) {
             }
         }
         row {
-            FrogRow(
-                "Theme & size",
-                caption = "${themeStyle.label} · ${heightPreset.label} · ${bottomLift.label} spacing",
-            ) {
-                FrogButton(if (editingAppearance) "Done" else "Customize", { editingAppearance = !editingAppearance }, size = FrogButtonSize.Compact)
-            }
-        }
-        if (editingAppearance) {
-            row {
-                FrogRow("Theme", caption = themeStyle.label) {
-                    val styles = KeyboardThemeStyle.entries
-                    FrogButton("Next", {
-                        val next = styles[(styles.indexOf(themeStyle) + 1) % styles.size]
-                        themeStyle = next
-                        prefs.themeStyle = next
-                    }, size = FrogButtonSize.Compact)
-                }
-            }
-            row {
-                FrogRow("Keyboard height", caption = heightPreset.label) {
-                    val heights = KeyboardHeight.entries
-                    FrogButton("Next", {
-                        val next = heights[(heights.indexOf(heightPreset) + 1) % heights.size]
-                        heightPreset = next
-                        prefs.heightPreset = next
-                    }, size = FrogButtonSize.Compact)
-                }
-            }
-            row {
-                FrogRow("Bottom spacing", caption = bottomLift.label) {
-                    val lifts = KeyboardLift.entries
-                    FrogButton("Next", {
-                        val next = lifts[(lifts.indexOf(bottomLift) + 1) % lifts.size]
-                        bottomLift = next
-                        prefs.bottomLift = next
-                    }, size = FrogButtonSize.Compact)
-                }
+            FrogRow("Theme", caption = themeStyle.label) {
+                FrogButton("Change", onOpenTheme, size = FrogButtonSize.Compact)
             }
         }
         row {
@@ -263,7 +223,6 @@ fun KeyboardSection(state: KeyboardState, onNext: () -> Unit) {
             )
         }
         if (glideTyping) row { FrogSwitchRow("Show glide trail", glideTrail, { glideTrail = !glideTrail; prefs.glideTrail = glideTrail }) }
-        row { FrogSwitchRow("Number row", numberRow, { numberRow = !numberRow; prefs.numberRow = numberRow }) }
         row {
             FrogRow(
                 "Emoji skin tone",
@@ -277,6 +236,46 @@ fun KeyboardSection(state: KeyboardState, onNext: () -> Unit) {
         }
         row { FrogSwitchRow("Vibrate on keypress", vibrate, { vibrate = !vibrate; prefs.vibrate = vibrate }) }
         row { FrogSwitchRow("Sound on keypress", sound, { sound = !sound; prefs.sound = sound }) }
+    }
+}
+
+/**
+ * Settings' Layout group: the keyboard's height, the number row and the space below the keys. The
+ * keyboard reads the same [KeyboardPrefs] keys on its next start; resizing in place stays the
+ * keyboard's Resize tool, as on Gboard.
+ */
+@Composable
+fun KeyboardLayoutSection() {
+    val context = LocalContext.current
+    val prefs = remember { KeyboardPrefs(context) }
+    var heightPreset by remember { mutableStateOf(prefs.heightPreset) }
+    var numberRow by remember { mutableStateOf(prefs.numberRow) }
+    var bottomLift by remember { mutableStateOf(prefs.bottomLift) }
+
+    FrogSection("Layout") {
+        row {
+            Column(Modifier.padding(bottom = 8.dp)) {
+                FrogRow("Keyboard height", caption = "How tall the key rows are")
+                FrogSegments(
+                    values = KeyboardHeight.entries,
+                    selected = heightPreset,
+                    title = { it.label },
+                    onSelect = { heightPreset = it; prefs.heightPreset = it },
+                )
+            }
+        }
+        row { FrogSwitchRow("Number row", numberRow, { numberRow = !numberRow; prefs.numberRow = numberRow }) }
+        row {
+            Column(Modifier.padding(bottom = 8.dp)) {
+                FrogRow("Bottom spacing", caption = "Room between the keys and the navigation bar")
+                FrogSegments(
+                    values = KeyboardLift.entries,
+                    selected = bottomLift,
+                    title = { it.label },
+                    onSelect = { bottomLift = it; prefs.bottomLift = it },
+                )
+            }
+        }
     }
 }
 

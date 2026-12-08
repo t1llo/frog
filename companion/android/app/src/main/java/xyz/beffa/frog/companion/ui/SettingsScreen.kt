@@ -35,6 +35,7 @@ fun SettingsScreen(
     status: CompanionStatus,
     onBack: () -> Unit,
     onAddMac: () -> Unit = {},
+    onOpenTheme: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -52,6 +53,7 @@ fun SettingsScreen(
         onUnpair = { mac -> confirmUnpair = mac },
         onOpenBatterySettings = { openBatterySettings(context) },
         onAddTile = { requestAddSendTile(context) },
+        onOpenTheme = onOpenTheme,
     )
 
     confirmUnpair?.let { target ->
@@ -86,6 +88,7 @@ fun SettingsContent(
     showAddTile: Boolean = canRequestTile,
     keyboard: KeyboardState = KeyboardState(enabled = false, selected = false),
     onKeyboardNext: (KeyboardState) -> Unit = {},
+    onOpenTheme: () -> Unit = {},
 ) {
     val frog = frogColors
     val macs = status.macs.ifEmpty {
@@ -144,7 +147,8 @@ fun SettingsContent(
                     }
                 }
             }
-            item { KeyboardSection(keyboard) { onKeyboardNext(keyboard) } }
+            item { KeyboardSection(keyboard, onOpenTheme = onOpenTheme) { onKeyboardNext(keyboard) } }
+            item { KeyboardLayoutSection() }
             item {
                 FrogSection("Background") {
                     row {
