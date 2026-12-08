@@ -420,7 +420,8 @@ object Layouts {
         val dash = Key.char("-", label = "–")
         val rows = if (phone) {
             listOf(
-                listOf(Key.char("1"), Key.char("2", sub = "ABC"), Key.char("3", sub = "DEF"), dash),
+                // "1" has no letters but stands in the digit column like the others (an empty caption).
+                listOf(Key.char("1", sub = ""), Key.char("2", sub = "ABC"), Key.char("3", sub = "DEF"), dash),
                 listOf(Key.char("4", sub = "GHI"), Key.char("5", sub = "JKL"), Key.char("6", sub = "MNO"), Key(KeyType.SPACE)),
                 listOf(Key.char("7", sub = "PQRS"), Key.char("8", sub = "TUV"), Key.char("9", sub = "WXYZ"), Key(KeyType.DELETE)),
                 listOf(Key(KeyType.TO_MORE_SYMBOLS, "*#", label = "* #"), Key.char("0", more = "+", sub = "+"), Key.char("."), Key(KeyType.ENTER)),

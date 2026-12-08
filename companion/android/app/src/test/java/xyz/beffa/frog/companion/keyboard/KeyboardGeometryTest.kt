@@ -198,4 +198,39 @@ class KeyboardGeometryTest {
         assertEquals("phone_symbols", Layouts.moreSymbols(FieldKind.PHONE).name)
         assertEquals("numbers", Layouts.letters(FieldKind.PHONE, numberRow = false).name)
     }
+
+    /**
+     * Phone pad label anchors against Gboard's ink centres at 1080 px: digits 22.5 px left of the face
+     * centre ("1" too, "0" 26 px), letter groups and the "+" about 63 px right of it.
+     */
+    @Test
+    fun phonePadLabelsSitWhereGboardsDo() {
+        val pad = Layouts.numbers(phone = true)
+        val grid = KeyboardGeometry.layout(pad, 1080, ref)
+        val unit = ref.glyph(1f / 3f)
+        assertEquals(1f, unit, 1e-4f)
+        // Gboard, measured: (row, col) to (digit ink centre x, caption ink centre x or null).
+        val gboard = mapOf(
+            (0 to 0) to (117f to null),
+            (0 to 1) to (384f to 469.8f),
+            (0 to 2) to (651f to 736.8f),
+            (1 to 0) to (117f to 202.8f),
+            (2 to 2) to (651f to 736.8f),
+            (3 to 1) to (380.5f to 469.5f),
+        )
+        for ((at, expected) in gboard) {
+            val (r, c) = at
+            val key = pad.rows[r][c]
+            val cx = grid.rows[r][c].face.centerX
+            val digitX = KeyLabels.padDigitX(cx, key.text, unit)
+            assertTrue("digit ${key.text}: expected ${expected.first} ±2, was $digitX", abs(expected.first - digitX) <= 2f)
+            val caption = expected.second
+            if (caption == null) {
+                assertEquals("\"1\" has no letters", "", key.sub)
+            } else {
+                val captionX = KeyLabels.padCaptionX(cx, unit)
+                assertTrue("caption ${key.sub}: expected $caption ±2, was $captionX", abs(caption - captionX) <= 2f)
+            }
+        }
+    }
 }
