@@ -138,19 +138,26 @@ class WordPredictor(
 
         val valid = validity(typed, key)
         val candidates = HashMap<String, Candidate>()
-        if (key.length <= MAX_TYPED && key.none { it.isWhitespace() }) {
-            prepareTyped(key)
+        // A lone accented letter ("ë" from a long-press) is completed through its plain letter, never corrected.
+        val folded = key.length == 1 && ErrorModel.baseOf(key[0]) != key[0]
+        val searchKey = if (folded) ErrorModel.baseOf(key[0]).toString() else key
+        if (searchKey.length <= MAX_TYPED && searchKey.none { it.isWhitespace() }) {
+            prepareTyped(searchKey)
             for (lx in lexicons.indices) {
                 collector.clear()
                 searchLexicon(lx)
                 collector.drain { word, channel, autoChannel -> offer(candidates, lx, word, channel, autoChannel) }
                 offerFollowers(candidates, lx)
             }
-            offerHistory(candidates, key)
+            offerHistory(candidates, searchKey)
+        }
+        // A rare capitalised entry ("Hel" for "hel") is offered only to someone typing a capital.
+        if (typed[0].isLowerCase()) {
+            for (c in candidates.values) if (c.rareCapital) c.hidden = true
         }
 
         val ranked = candidates.values.filter { !it.hidden }.sortedByDescending { it.score }
-        val auto = if (allowAutoCorrect) autoCorrection(typed, key, valid, ranked) else null
+        val auto = if (allowAutoCorrect && !folded) autoCorrection(typed, key, valid, ranked) else null
         val shown = ArrayList<Pair<String, Float>>(ranked.size + 1)
         for (c in ranked) {
             // A word typed right is mostly being completed: other words it might be a slip for come later.
@@ -160,7 +167,7 @@ class WordPredictor(
         shown.sortByDescending { it.second }
         // Like Gboard, a valid lower-case word also offers its capitalised form ("pizza" -> "Pizza"), unless
         // it is a word the strip never offers.
-        if (valid.asTyped && typed.length > 1 && typed[0].isLowerCase() && candidates[key]?.hidden != true) {
+        if (valid.asTyped && typed.length > 1 && typed[0].isLowerCase() && candidates[key]?.hidden != true && !isRare(key)) {
             val typedScore = candidates[key]?.score ?: 0f
             shown.add(typed.replaceFirstChar { it.titlecase(locale) } to typedScore - CAPITAL_VARIANT)
             shown.sortByDescending { it.second }
@@ -171,8 +178,9 @@ class WordPredictor(
             if (suggestions.size >= MAX_SUGGESTIONS) break
             if (word != typed && word !in suggestions) suggestions.add(word)
         }
-        val emojiWord = auto ?: typed.takeIf { valid.asTyped }
-        return Result(typed, suggestions, auto, valid.asTyped, emojiWord?.let { emojiFor(it) }.orEmpty())
+        // Like Gboard, emoji only for a word typed right ("pizza"), never for a correction still pending ("helo").
+        val emoji = if (valid.asTyped && auto == null) emojiFor(typed) else emptyList()
+        return Result(typed, suggestions, auto, valid.asTyped, emoji)
     }
 
     /**
@@ -195,6 +203,8 @@ class WordPredictor(
                     validIn[lx] = true
                     break
                 }
+                // "hel" is not fixed to "Hel": only a common name gets its capital without one typed.
+                if (typed[0].isLowerCase() && isRareCapital(lex, w, display)) continue
                 val cost = lex.cost(w) - ln(languageShare[lx])
                 if (cost < caseFixCost) {
                     caseFixCost = cost
@@ -232,6 +242,9 @@ class WordPredictor(
         for (lx in lexicons.indices) {
             val target = lexicons[lx].whitelisted(key) ?: continue
             if (valid.asTyped) {
+                // A word is forced only into the contraction it spells without the apostrophe ("ill" ->
+                // "I'll"), never into one with more letters ("hel" -> "he'll"; it mostly starts "hello").
+                if (UserHistory.keyOf(target).replace("'", "") != key) break
                 if (history.count(typed) >= UserHistory.EXPLICIT || followsContext(lx, key)) break
                 if (lexicons.indices.any { it != lx && valid.validIn[it] && languageShare[it] >= languageShare[lx] }) break
             }
@@ -245,6 +258,9 @@ class WordPredictor(
         var best: Candidate? = null
         for (c in ranked) {
             if (c.autoChannel > limit || c.blocked) continue
+            // "hel" is more likely the start of "hello" than "he'll": a short word gets an apostrophe only
+            // from the whitelist ("im" -> "I'm") or when the apostrophe is all it lacks ("ive" -> "I've").
+            if (typed.length <= SHORT_NO_APOSTROPHE && '\'' in c.key && '\'' !in key && c.key.replace("'", "") != key) continue
             val s = c.lm - c.autoChannel
             if (s >= floor && (best == null || s > best.lm - best.autoChannel)) best = c
         }
@@ -465,10 +481,27 @@ class WordPredictor(
             c.score = score
             c.hidden = hidden
             c.blocked = hidden
+            c.rareCapital = isRareCapital(lex, w, display)
         } else if (autoChannel < existing.autoChannel) {
             existing.autoChannel = autoChannel
         }
     }
+
+    /** True when every dictionary that knows [key] finds it rarer than [RARE_CAPITAL_COST] ("hel"). */
+    private fun isRare(key: String): Boolean {
+        var rare = false
+        for (lex in lexicons) {
+            val first = lex.find(key)
+            if (first < 0) continue
+            for (w in first until lex.sameKeyEnd(first)) if (lex.cost(w) <= RARE_CAPITAL_COST) return false
+            rare = true
+        }
+        return rare
+    }
+
+    /** A rare entry written with a capital ("Kim"): offered or used as a case fix only when a capital is typed. */
+    private fun isRareCapital(lex: Lexicon, w: Int, display: String): Boolean =
+        !lex.isLowerCase(w) && display[0].isUpperCase() && lex.cost(w) > RARE_CAPITAL_COST
 
     /** P(word | context) for word [w] of lexicon [lx], mixed with the person's own use of it. */
     private fun languageModel(lx: Int, w: Int, key: String): Float {
@@ -682,6 +715,8 @@ class WordPredictor(
         var score = 0f
         var hidden = false
         var blocked = false
+        /** A capitalised dictionary entry rare enough to be a name only a capital asks for ("Hel"). */
+        var rareCapital = false
     }
 
     /** Keeps the [capacity] best (word, channel) pairs of one lexicon walk without allocating. */
@@ -765,6 +800,18 @@ class WordPredictor(
 
         /** How far other words rank down when the typed word is valid and they don't continue it. */
         private const val VALID_TYPED_CORRECTION = 2.5f
+
+        /**
+         * Words this short get an apostrophe only from the whitelist or when it is all they lack ("ive"):
+         * "hel" never becomes "he'll".
+         */
+        private const val SHORT_NO_APOSTROPHE = 3
+        /**
+         * Unigram cost (-ln P) above which an entry is rare: a capitalised one ("Kim" 13.3, "Fifi", "Huck")
+         * stays out of a lower-case word's strip, and a rare word typed ("hel" 14.5) is not offered
+         * capitalised. Names up to "Jan", "Ann", "Ali" (12.7-12.9) still are.
+         */
+        private const val RARE_CAPITAL_COST = 13f
 
         private const val USER_WEIGHT = 0.3f
         private const val USER_SMOOTHING = 200f
