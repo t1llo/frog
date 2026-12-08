@@ -47,15 +47,58 @@ class GlideSessionTest {
         assertEquals("ÜBER", GlideRules.applyShift("über", ShiftState.LOCKED, Locale.GERMAN))
     }
 
-    @Test fun stripPutsTheBestGuessInTheMiddle() {
-        assertEquals(listOf("hell", "hello", "help"), GlideRules.stripSlots(listOf("hello", "hell", "help", "held")))
-        assertEquals(listOf("", "hi", ""), GlideRules.stripSlots(listOf("hi")))
-        assertEquals(emptyList<String>(), GlideRules.stripSlots(emptyList()))
+    @Test fun whileGlidingTheStripShowsOneGuessInTheMiddle() {
+        val live = GlideRules.liveSlots("hello")
+        assertEquals(listOf("", "hello", ""), live.words)
+        assertEquals(-1, live.autoIndex)
+        assertTrue(live.emoji.isEmpty())
+    }
+
+    @Test fun afterTheLiftTheWordSitsBetweenItsAlternatives() {
+        val slots = GlideRules.afterGlideSlots("hello", listOf("hello", "hell", "help", "held"), emptyList())
+        assertEquals(listOf("hell", "hello", "help"), slots.words)
+        assertEquals(-1, slots.autoIndex)
+        assertTrue(slots.emoji.isEmpty())
+        // The word picked from the strip may sit anywhere in the list; it is never offered twice.
+        assertEquals(listOf("hello", "hell", "held"), GlideRules.afterGlideSlots("hell", listOf("hello", "hell", "held"), emptyList()).words)
+        assertEquals(listOf("", "hi", ""), GlideRules.afterGlideSlots("hi", listOf("hi"), emptyList()).words)
+    }
+
+    @Test fun afterTheLiftEmojiTakeTheRightAndTheWordMakesRoom() {
+        // Gboard after glided "world": "would | works | 🌎 🌍".
+        val slots = GlideRules.afterGlideSlots("world", listOf("world", "would", "works", "words"), listOf("🌎", "🌍", "🌏"))
+        assertEquals(listOf("would", "works", ""), slots.words)
+        assertEquals(listOf("🌎", "🌍"), slots.emoji)
+        assertEquals(-1, slots.autoIndex)
+        // With only the word itself the alternatives stay empty and the emoji still show.
+        val alone = GlideRules.afterGlideSlots("pizza", listOf("pizza"), listOf("🍕"))
+        assertEquals(listOf("", "", ""), alone.words)
+        assertEquals(listOf("🍕"), alone.emoji)
+    }
+
+    @Test fun acronymsAndCaseTwinsAreNotOfferedForAWordInSmallLetters() {
+        val slots = GlideRules.afterGlideSlots("hello", listOf("hello", "HELO", "Hello", "hell", "HTTP", "help"), emptyList())
+        assertEquals(listOf("hell", "hello", "help"), slots.words)
+        // With caps lock everything is in capitals and stays.
+        assertEquals(listOf("HELL", "HELLO", "HELP"), GlideRules.afterGlideSlots("HELLO", listOf("HELLO", "HELL", "HELP"), emptyList()).words)
+        // A name stays: it is not an acronym.
+        assertEquals(listOf("Paris", "parts", "pairs"), GlideRules.afterGlideSlots("parts", listOf("parts", "Paris", "pairs"), emptyList()).words)
+    }
+
+    @Test fun likelierNextWordsGetALargerBonus() {
+        val context = GlideRules.contextOf(listOf("you", "the", "it"))!!
+        assertEquals(GlideRules.CONTEXT_BONUS, context.bonus("you"), 1e-6f)
+        assertEquals(GlideRules.CONTEXT_BONUS * GlideRules.CONTEXT_DECAY, context.bonus("The"), 1e-6f)
+        assertTrue(context.bonus("you") > context.bonus("the"))
+        assertTrue(context.bonus("the") > context.bonus("it"))
+        assertTrue(context.bonus("it") > 0f)
+        assertEquals(0f, context.bonus("hello"), 0f)
+        assertNull(GlideRules.contextOf(emptyList()))
     }
 
     @Test fun glideThenLetterGetsTheSpaceAndEndsTheSession() {
         val s = GlideSession()
-        s.glided("hello", listOf("hello", "hell"), composing = true)
+        s.glided("hello", listOf("hello", "hell"))
         assertTrue(s.active)
         assertTrue(s.beforeTyping("w"))
         assertFalse(s.active)
@@ -65,7 +108,7 @@ class GlideSessionTest {
 
     @Test fun glideThenPunctuationSwallowsTheSpace() {
         val s = GlideSession()
-        s.glided("hello", emptyList(), composing = true)
+        s.glided("hello", emptyList())
         assertFalse(s.beforeTyping("-"))
         assertFalse(s.active)
     }
@@ -73,18 +116,17 @@ class GlideSessionTest {
     @Test fun theSpaceStaysPendingThroughPunctuationUsuallyFollowedByOne() {
         // "hello" glided, "," tapped, "w" tapped: "hello, w" as on Gboard and LatinIME.
         val s = GlideSession()
-        s.glided("hello", listOf("hello", "hell"), composing = true)
+        s.glided("hello", listOf("hello", "hell"))
         assertFalse(s.beforeTyping(","))
         assertTrue(s.active)
         assertNull(s.word)
-        assertFalse(s.composing)
         assertTrue(s.alternatives.isEmpty())
         assertEquals("hello,", s.tail)
         assertTrue(s.beforeTyping("w"))
         assertFalse(s.active)
 
         // Several in a row ("?!") keep it too; the tail follows the text.
-        s.glided("what", emptyList(), composing = true)
+        s.glided("what", emptyList())
         assertFalse(s.beforeTyping("?"))
         assertFalse(s.beforeTyping("!"))
         assertEquals("what?!", s.tail)
@@ -93,12 +135,12 @@ class GlideSessionTest {
 
     @Test fun spaceOrBackspaceAfterThePunctuationDropsThePendingSpace() {
         val s = GlideSession()
-        s.glided("hello", emptyList(), composing = true)
+        s.glided("hello", emptyList())
         s.beforeTyping(".")
         assertFalse(s.beforeTyping(""))
         assertFalse(s.active)
 
-        s.glided("hello", emptyList(), composing = true)
+        s.glided("hello", emptyList())
         s.beforeTyping(".")
         // Backspace takes the "." as a character, not the word, and ends the session.
         assertFalse(s.deletesWholeWord(repeat = 0))
@@ -107,7 +149,7 @@ class GlideSessionTest {
 
     @Test fun pickingAfterPunctuationDoesNotReviveTheWord() {
         val s = GlideSession()
-        s.glided("hello", listOf("hello", "help"), composing = true)
+        s.glided("hello", listOf("hello", "help"))
         s.beforeTyping(",")
         s.replaced("help")
         assertNull(s.word)
@@ -116,14 +158,14 @@ class GlideSessionTest {
 
     @Test fun spaceOrEnterJustEndsTheSession() {
         val s = GlideSession()
-        s.glided("hello", emptyList(), composing = true)
+        s.glided("hello", emptyList())
         assertFalse(s.beforeTyping(""))
         assertFalse(s.active)
     }
 
     @Test fun firstBackspaceTakesTheWholeWordThenCharacters() {
         val s = GlideSession()
-        s.glided("hello", emptyList(), composing = true)
+        s.glided("hello", emptyList())
         assertTrue(s.deletesWholeWord(repeat = 0))
         assertFalse(s.active)
         assertFalse(s.deletesWholeWord(repeat = 0))
@@ -131,29 +173,109 @@ class GlideSessionTest {
 
     @Test fun holdingBackspaceRightAfterAGlideDeletesNormally() {
         val s = GlideSession()
-        s.glided("hello", emptyList(), composing = true)
+        s.glided("hello", emptyList())
         assertFalse(s.deletesWholeWord(repeat = 3))
         assertFalse(s.active)
     }
 
     @Test fun pickingAnAlternativeKeepsItGlided() {
         val s = GlideSession()
-        s.glided("hello", listOf("hello", "help"), composing = true)
+        s.glided("hello", listOf("hello", "help"))
         s.replaced("help")
         assertEquals("help", s.word)
-        assertTrue(s.composing)
         assertEquals(listOf("hello", "help"), s.alternatives)
         assertTrue(s.beforeTyping("t"))
     }
 
     @Test fun clearForgetsEverything() {
         val s = GlideSession()
-        s.glided("hello", listOf("hello"), composing = false)
+        s.glided("hello", listOf("hello"))
         s.clear()
         assertNull(s.word)
-        assertFalse(s.composing)
         assertTrue(s.alternatives.isEmpty())
         s.replaced("x")
         assertNull(s.word)
+    }
+
+    /** A text field as the service sees it: the text, the cursor at its end, and no composing span ever. */
+    private class FakeEditor(var text: String) : GlideEditor {
+        override fun textBeforeCursor(n: Int): CharSequence = text.takeLast(n)
+        override fun commit(text: String) {
+            this.text += text
+        }
+        override fun deleteBeforeCursor(n: Int) {
+            text = text.dropLast(n)
+        }
+    }
+
+    @Test fun theGlidedWordIsTypedAsFinishedText() {
+        // GlideEditor has no composing call at all: the word goes in as plain text, no underline.
+        val e = FakeEditor("Say ")
+        val s = GlideSession()
+        s.commit(e, "hello", listOf("hello", "hell", "help"))
+        assertEquals("Say hello", e.text)
+        assertEquals("hello", s.word)
+        assertEquals(listOf("hello", "hell", "help"), s.alternatives)
+        assertTrue(s.active)
+    }
+
+    @Test fun aStripPickReplacesTheGlidedWord() {
+        val e = FakeEditor("Say ")
+        val s = GlideSession()
+        s.commit(e, "hello", listOf("hello", "hell", "help"))
+        assertTrue(s.pick(e, "help"))
+        assertEquals("Say help", e.text)
+        assertEquals("help", s.word)
+        // And again: the pick replaced the word, so the next pick replaces that.
+        assertTrue(s.pick(e, "hell"))
+        assertEquals("Say hell", e.text)
+        // The pending space still comes before the next letter.
+        assertTrue(s.beforeTyping("t"))
+    }
+
+    @Test fun aPickAfterTheTextChangedLeavesItAlone() {
+        val e = FakeEditor("")
+        val s = GlideSession()
+        s.commit(e, "hello", listOf("hello", "help"))
+        e.text = "hello world"
+        assertFalse(s.pick(e, "help"))
+        assertEquals("hello world", e.text)
+        assertFalse(s.active)
+    }
+
+    @Test fun oneBackspaceDeletesTheWholeGlidedWord() {
+        val e = FakeEditor("I said ")
+        val s = GlideSession()
+        s.commit(e, "hello", listOf("hello"))
+        assertTrue(s.deleteWord(e, repeat = 0))
+        assertEquals("I said ", e.text)
+        assertFalse(s.active)
+        // The next backspace is an ordinary one.
+        assertFalse(s.deleteWord(e, repeat = 0))
+        assertEquals("I said ", e.text)
+    }
+
+    @Test fun backspaceTakesAPickedWordWholeToo() {
+        val e = FakeEditor("")
+        val s = GlideSession()
+        s.commit(e, "hello", listOf("hello", "help"))
+        s.pick(e, "help")
+        assertTrue(s.deleteWord(e, repeat = 0))
+        assertEquals("", e.text)
+    }
+
+    @Test fun backspaceLeavesTextThatIsNoLongerTheGlidedWord() {
+        val e = FakeEditor("")
+        val s = GlideSession()
+        s.commit(e, "hello", listOf("hello"))
+        e.text = "hello!"
+        assertFalse(s.deleteWord(e, repeat = 0))
+        assertEquals("hello!", e.text)
+        assertFalse(s.active)
+
+        // Held backspace deletes characters as usual.
+        s.commit(e, "world", listOf("world"))
+        assertFalse(s.deleteWord(e, repeat = 2))
+        assertEquals("hello!world", e.text)
     }
 }
