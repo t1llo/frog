@@ -202,4 +202,14 @@ class EmojiPanelLayoutTest {
         assertEquals(100f, huge.top, eps)
         assertEquals(700f, huge.bottom, eps)
     }
+
+    @Test fun heldCellIsTheWholeGridCell() {
+        // skin_tone__gboard: the long-pressed cell's state layer spans x 15-130 and y 1352-1486, the
+        // whole 116.7 x 135 px cell (rows at y 1380 and 1440 run from x 15 to 130), its top on the
+        // popup's bottom edge. The rounded corners make it look narrower near its top and bottom.
+        val cellW = (1080f - 2 * 15f) / 9f
+        assertEquals(116f, EmojiPanelLayout.popupCellWidth(cellW), eps)
+        assertEquals(130f - 15f + 1f, cellW, eps)
+        assertEquals(1486f - 1352f + 1f, EmojiPanelLayout.ROW_HEIGHT_DP * 3f, eps)
+    }
 }

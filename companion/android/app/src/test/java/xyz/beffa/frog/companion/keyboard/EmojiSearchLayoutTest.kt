@@ -71,6 +71,67 @@ class EmojiSearchLayoutTest {
         assertEquals(8 * 137f, EmojiSearchLayout.contentWidth(16, d), eps)
     }
 
+    @Test fun resultColumnsAre137PxApartAsMeasured() {
+        // Ink centres on both captures: 92.5, 229, 366.5, 503, 640.5, 776, 914.5 (137.0 apart, not 137.5).
+        val cardLeft = EmojiSearchLayout.cardLeft(d)
+        val measured = floatArrayOf(92.5f, 229f, 366.5f, 503f, 640.5f, 776f, 914.5f)
+        for (col in measured.indices) {
+            assertEquals("column $col", measured[col], cardLeft + EmojiSearchLayout.resultCenterX(col * 2, d), 1.5f)
+        }
+        // The eighth column is cut by the card's right edge (x 1055), hinting at the scroll.
+        val eighth = cardLeft + EmojiSearchLayout.resultCenterX(14, d)
+        assertEquals(1051.5f, eighth, eps)
+        assertTrue(eighth < EmojiSearchLayout.cardRight(1080f, d))
+    }
+
+    @Test fun theFullSearchFitsAboveAPortraitKeyboard() {
+        // Portrait: 603 px of room from y 912 to the keyboard at 1515.
+        assertEquals(EmojiSearchLayout.Fit.FULL, EmojiSearchLayout.fit(603, d))
+        assertEquals(EmojiSearchLayout.Fit.FULL, EmojiSearchLayout.fit(Int.MAX_VALUE, d))
+        assertEquals(603f, EmojiSearchLayout.heightDp(EmojiSearchLayout.Fit.FULL) * d, eps)
+        assertEquals(1074f, top + EmojiSearchLayout.cardTop(d, EmojiSearchLayout.Fit.FULL), eps)
+    }
+
+    @Test fun aShortWindowDropsTheHeaderThenARow() {
+        val card = EmojiSearchLayout.Fit.CARD
+        val row = EmojiSearchLayout.Fit.ROW
+        // One pixel short of the full search: the card alone, 12 + 429 + 12 px.
+        assertEquals(card, EmojiSearchLayout.fit(602, d))
+        assertEquals(453f, EmojiSearchLayout.heightDp(card) * d, eps)
+        assertEquals(card, EmojiSearchLayout.fit(453, d))
+        assertEquals(12f, EmojiSearchLayout.cardTop(d, card), eps)
+        assertEquals(441f, EmojiSearchLayout.cardBottom(d, card), eps)
+        assertEquals(12f + 318f, EmojiSearchLayout.dividerTop(d, card), eps)
+        // Less room still (a landscape phone): one row of results.
+        assertEquals(row, EmojiSearchLayout.fit(452, d))
+        assertEquals(294f, EmojiSearchLayout.heightDp(row) * d, eps)
+        assertEquals(12f + 159f, EmojiSearchLayout.dividerTop(d, row), eps)
+        assertEquals(12f + 159f + 3f + 54f, EmojiSearchLayout.fieldCenterY(d, row), eps)
+        assertEquals(282f, EmojiSearchLayout.cardBottom(d, row), eps)
+        // Nothing fits: the smallest, which the frame then keeps off the keyboard as best it can.
+        assertEquals(row, EmojiSearchLayout.fit(100, d))
+        assertEquals(row, EmojiSearchLayout.fit(0, d))
+        // Every fit ends 4 dp above the keyboard.
+        for (f in EmojiSearchLayout.Fit.entries) {
+            assertEquals(
+                EmojiSearchLayout.heightDp(f) * d - EmojiSearchLayout.BOTTOM_GAP_DP * d,
+                EmojiSearchLayout.cardBottom(d, f),
+                eps,
+            )
+        }
+    }
+
+    @Test fun oneRowOfResultsFillsColumnsOneByOne() {
+        assertEquals(3, EmojiSearchLayout.resultColumn(3, rows = 1))
+        assertEquals(0, EmojiSearchLayout.resultRow(3, rows = 1))
+        assertEquals(16, EmojiSearchLayout.columns(16, rows = 1))
+        assertEquals(16 * 137f, EmojiSearchLayout.contentWidth(16, d, rows = 1), eps)
+        assertEquals(79.5f, EmojiSearchLayout.resultCenterY(5, d, rows = 1), eps)
+        assertEquals(2, EmojiSearchLayout.resultAt(2 * 137f + 10f, 100f, 16, d, rows = 1))
+        // Below the single row is the divider, not a result.
+        assertEquals(-1, EmojiSearchLayout.resultAt(10f, 160f, 16, d, rows = 1))
+    }
+
     @Test fun resultHitsFollowTheColumns() {
         assertEquals(0, EmojiSearchLayout.resultAt(60f, 50f, 16, d))
         assertEquals(1, EmojiSearchLayout.resultAt(60f, 200f, 16, d))

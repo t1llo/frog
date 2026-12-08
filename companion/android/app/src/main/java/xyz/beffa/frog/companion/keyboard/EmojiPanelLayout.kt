@@ -236,7 +236,11 @@ object EmojiSearchLayout {
     const val CARD_RADIUS_DP = 16f
     const val RESULT_ROWS = 2
     const val RESULT_ROW_DP = 53f
-    /** Result columns: 137 px apart from the card's left edge (7.5 of them show, hinting at the scroll). */
+    /**
+     * Result columns: 137 px apart from the card's left edge (7.5 of them show, hinting at the scroll).
+     * Measured on both captures: ink centres at x 92.5, 229, 366.5, 503, 640.5, 776 and 914.5, so
+     * (914.5 - 92.5) / 6 = 137.0, not 137.5.
+     */
     const val RESULT_PITCH_DP = 137f / 3f
     const val RESULTS_DP = RESULT_ROWS * RESULT_ROW_DP
     const val DIVIDER_DP = 1f
@@ -253,34 +257,63 @@ object EmojiSearchLayout {
     const val CLEAR_CX_FROM_RIGHT_DP = 19f
     const val CLEAR_RADIUS_DP = 23f / 3f
 
+    /** Room between the card and the keyboard's top. */
+    const val BOTTOM_GAP_DP = HEIGHT_DP - HEADER_DP - CARD_HEIGHT_DP
+    /** Without the header, the card's top below the search area's top. */
+    const val COMPACT_TOP_DP = 4f
+
+    /**
+     * How much of the search fits above the keyboard: all of it, the card alone (the back arrow then
+     * takes the magnifier's place in the field), or the card with one row of results. A landscape
+     * phone or a floating keyboard high on the screen has less room than the 201 dp of [FULL].
+     */
+    enum class Fit(val header: Boolean, val rows: Int) {
+        FULL(true, RESULT_ROWS),
+        CARD(false, RESULT_ROWS),
+        ROW(false, 1),
+    }
+
+    fun heightDp(fit: Fit): Float =
+        if (fit.header) HEIGHT_DP else COMPACT_TOP_DP + cardHeightDp(fit.rows) + BOTTOM_GAP_DP
+
+    /** The fullest search that fits in [roomPx] above the keyboard; [Fit.ROW] when nothing does. */
+    fun fit(roomPx: Int, density: Float): Fit =
+        Fit.entries.firstOrNull { Math.round(heightDp(it) * density) <= roomPx } ?: Fit.ROW
+
+    fun resultsDp(rows: Int) = rows * RESULT_ROW_DP
+    fun cardHeightDp(rows: Int) = resultsDp(rows) + DIVIDER_DP + FIELD_DP
+
     fun cardLeft(density: Float) = CARD_MARGIN_DP * density
     fun cardRight(width: Float, density: Float) = width - CARD_MARGIN_DP * density
-    fun cardTop(density: Float) = CARD_TOP_DP * density
-    fun cardBottom(density: Float) = (CARD_TOP_DP + CARD_HEIGHT_DP) * density
-    fun dividerTop(density: Float) = (CARD_TOP_DP + RESULTS_DP) * density
-    fun fieldCenterY(density: Float) = (CARD_TOP_DP + RESULTS_DP + DIVIDER_DP + FIELD_DP / 2f) * density
+    fun cardTop(density: Float, fit: Fit = Fit.FULL) = (if (fit.header) CARD_TOP_DP else COMPACT_TOP_DP) * density
+    fun cardBottom(density: Float, fit: Fit = Fit.FULL) = cardTop(density, fit) + cardHeightDp(fit.rows) * density
+    fun dividerTop(density: Float, fit: Fit = Fit.FULL) = cardTop(density, fit) + resultsDp(fit.rows) * density
+    fun fieldCenterY(density: Float, fit: Fit = Fit.FULL) =
+        cardTop(density, fit) + (resultsDp(fit.rows) + DIVIDER_DP + FIELD_DP / 2f) * density
 
-    /** Results fill columns top to bottom, like a sideways grid: result [index] is in this column... */
-    fun resultColumn(index: Int) = index / RESULT_ROWS
+    /** Results fill columns top to bottom, like a sideways grid of [rows]: result [index] is in this column... */
+    fun resultColumn(index: Int, rows: Int = RESULT_ROWS) = index / rows
 
     /** ...and this row. */
-    fun resultRow(index: Int) = index % RESULT_ROWS
+    fun resultRow(index: Int, rows: Int = RESULT_ROWS) = index % rows
 
-    fun columns(count: Int) = (count + RESULT_ROWS - 1) / RESULT_ROWS
+    fun columns(count: Int, rows: Int = RESULT_ROWS) = (count + rows - 1) / rows
 
     /** Centre of result [index] in the results strip (x from the card's left edge, y from the card's top). */
-    fun resultCenterX(index: Int, density: Float) = (resultColumn(index) + 0.5f) * RESULT_PITCH_DP * density
-    fun resultCenterY(index: Int, density: Float) = (resultRow(index) + 0.5f) * RESULT_ROW_DP * density
+    fun resultCenterX(index: Int, density: Float, rows: Int = RESULT_ROWS) =
+        (resultColumn(index, rows) + 0.5f) * RESULT_PITCH_DP * density
+    fun resultCenterY(index: Int, density: Float, rows: Int = RESULT_ROWS) =
+        (resultRow(index, rows) + 0.5f) * RESULT_ROW_DP * density
 
     /** Width of the scrolling strip for [count] results. */
-    fun contentWidth(count: Int, density: Float) = columns(count) * RESULT_PITCH_DP * density
+    fun contentWidth(count: Int, density: Float, rows: Int = RESULT_ROWS) = columns(count, rows) * RESULT_PITCH_DP * density
 
     /** The result under ([x], [y]) in the strip's coordinates, or -1. */
-    fun resultAt(x: Float, y: Float, count: Int, density: Float): Int {
-        if (x < 0f || y < 0f || y >= RESULTS_DP * density) return -1
+    fun resultAt(x: Float, y: Float, count: Int, density: Float, rows: Int = RESULT_ROWS): Int {
+        if (x < 0f || y < 0f || y >= resultsDp(rows) * density) return -1
         val col = (x / (RESULT_PITCH_DP * density)).toInt()
-        val row = (y / (RESULT_ROW_DP * density)).toInt().coerceAtMost(RESULT_ROWS - 1)
-        val i = col * RESULT_ROWS + row
+        val row = (y / (RESULT_ROW_DP * density)).toInt().coerceAtMost(rows - 1)
+        val i = col * rows + row
         return if (i < count) i else -1
     }
 }
