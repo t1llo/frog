@@ -169,13 +169,27 @@ object SkinTone {
 /** Rows of the long-press popup, Gboard style. */
 object VariantLayout {
     /**
-     * Six per row (default plus five tones, and one row per gender). Two-person emoji (26 choices)
-     * get the default alone on top and a 5 x 5 grid below: row = first person's tone, column = second.
+     * One block per form: each toneless variant (the plain emoji, then each gender form such as
+     * 🙋‍♀️) starts a block holding it and its tones. A block of six (default plus five tones) is one
+     * row; a two-person block (26: the default and a 5 x 5 tone grid) puts the default alone on top
+     * and the grid below, row = first person's tone, column = second. Wrestlers and bunny ears stack
+     * one such block per gender in a single cell. Forms whose tones the font could not draw (no block
+     * has tones) share rows of six.
      */
-    fun rows(variants: List<String>): List<List<String>> = when {
-        variants.isEmpty() -> emptyList()
-        variants.size == 26 -> listOf(variants.subList(0, 1)) + variants.subList(1, 26).chunked(5)
-        else -> variants.chunked(6)
+    fun rows(variants: List<String>): List<List<String>> {
+        if (variants.isEmpty()) return emptyList()
+        val blocks = ArrayList<List<String>>()
+        var start = 0
+        for (i in 1..variants.size) {
+            if (i == variants.size || SkinTone.tonesOf(variants[i]).isEmpty()) {
+                blocks.add(variants.subList(start, i))
+                start = i
+            }
+        }
+        if (blocks.all { it.size == 1 }) return variants.chunked(6)
+        return blocks.flatMap { b ->
+            if (b.size == 26) listOf(b.subList(0, 1)) + b.subList(1, 26).chunked(5) else b.chunked(6)
+        }
     }
 }
 

@@ -134,12 +134,13 @@ def two_person_grids(tests):
             if o not in ambiguous and len(g) == 25 and any(a != b for a, b in g)}
 
 
-def apply_two_person_grids(cats, grids, order):
+def apply_two_person_grids(cats, grids):
     """Gives every two-person emoji its full 5 x 5 tone grid. Some emoji2 commits list a newer
     two-person emoji (the Emoji 17 wrestlers and bunny ears) without its tones and fold its gender
-    forms into the neutral cell (🤼,🤼,🤼‍♀️,🤼‍♂️); without this the mixed-tone pairs would land in the
-    grid as cells of their own. A folded gender form becomes its own cell again, right after the
-    cell it was in, in emoji-test order. Grids emoji2 already lists in full keep emoji2's order."""
+    forms into the neutral cell (🤼,🤼,🤼‍♀️,🤼‍♂️). That cell stays one cell, as in the picker: each
+    form in its variant list is followed by that form's grid, so the popup offers 🤼 and its grid,
+    then 🤼‍♀️ and hers, then 🤼‍♂️ and his, in emoji2's order. Grids emoji2 already lists in full keep
+    emoji2's order."""
     where = {}
     for ci, (_, cells) in enumerate(cats):
         for idx, (cell, variants) in enumerate(cells):
@@ -151,28 +152,23 @@ def apply_two_person_grids(cats, grids, order):
         if host is None:
             continue
         cell, variants = cats[host[0]][1][host[1]]
-        if cell == owner and set(want) <= set([cell] + variants):
+        if set(want) <= set([cell] + variants):
             continue
         # Leave it alone if emoji2 already put any of its tones in some other cell.
         if any(where.get(e, host) != host for e in want):
             continue
-        todo[owner] = (host, want)
-    if not todo:
-        return
-    for ci, (cid, cells) in enumerate(cats):
-        out = []
-        for idx, (cell, variants) in enumerate(cells):
-            split = sorted((o for o, (h, _) in todo.items() if h == (ci, idx) and o != cell), key=order.get)
-            members = {e for o in split for e in todo[o][1]}
-            if cell in todo:
-                variants = todo[cell][1]
-            else:
-                variants = [v for v in variants if v not in members]
-                if len(variants) <= 1:
-                    variants = []
-            out.append([cell, variants])
-            out.extend([o, todo[o][1]] for o in split)
-        cats[ci] = (cid, out)
+        todo[owner] = want
+    for _, cells in cats:
+        for c in cells:
+            forms = c[1] or [c[0]]
+            if not any(f in todo for f in forms):
+                continue
+            out = []
+            for f in forms:
+                for e in todo.get(f, [f]):
+                    if e not in out:
+                        out.append(e)
+            c[1] = out
 
 
 def main():
@@ -216,7 +212,7 @@ def main():
                 placed.setdefault(e, (ci, len(cells) - 1))
         cats.append((cid, cells))
 
-    apply_two_person_grids(cats, two_person_grids(tests), {e: i for i, (e, _, _) in enumerate(tests)})
+    apply_two_person_grids(cats, two_person_grids(tests))
     placed = {}
     for ci, (_, cells) in enumerate(cats):
         for idx, (cell, variants) in enumerate(cells):
