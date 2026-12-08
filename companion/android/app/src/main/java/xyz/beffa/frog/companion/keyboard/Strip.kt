@@ -586,7 +586,10 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
                     val toggle = if (macSendCopies) ChipGlyphs.Kind.TOGGLE_ON else ChipGlyphs.Kind.TOGGLE_OFF
                     ChipGlyphs.draw(canvas, toggle, tx, cy, theme.dp(24f), theme.ink, iconPaint)
                 }
-                drawIcon(canvas, Area.GEAR, ToolbarIcons.Kind.GEAR, rightAnchorX, cy, theme.ink)
+                // Settings on a key-coloured circle, like the clipboard header's pencil.
+                paint.color = if (pressedArea == Area.GEAR) theme.pressedKey else theme.key
+                canvas.drawCircle(rightAnchorX, cy, buttonR, paint)
+                ToolbarIcons.draw(canvas, ToolbarIcons.Kind.GEAR, rightAnchorX, cy, iconBox, theme.ink, iconPaint)
             }
             ActivePanel.LANGUAGE ->
                 drawIcon(canvas, Area.GEAR, ToolbarIcons.Kind.GEAR, rightAnchorX, cy, theme.ink)
