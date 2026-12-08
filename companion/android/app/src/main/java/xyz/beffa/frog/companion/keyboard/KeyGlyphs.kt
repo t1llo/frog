@@ -23,6 +23,9 @@ object KeyGlyphs {
         /** The number pad's comma: a larger slanted wedge, low on its key (relative to the key centre). */
         PAD_COMMA,
 
+        /** The symbols page's underscore: a bar low on its key (relative to the key centre). */
+        UNDERSCORE,
+
         /** The second symbols page's ✓: a thin check like Gboard's, not the heavy fallback-font mark. */
         CHECK,
 
@@ -82,6 +85,9 @@ object KeyGlyphs {
         lineTo(-7.39f, 43.12f)
         close()
     }
+
+    /** Gboard's underscore: 32.75 x 4.7 px of ink, its centre 37 px below and 1.1 px left of the key centre. */
+    private val underscore = RectF(-17.5f, 34.65f, 15.25f, 39.35f)
 
     /** Fitted to Gboard's ✓ coverage (64 x 51 px ink, 1.5 dp stroke). */
     private val check = Path().apply {
@@ -247,7 +253,7 @@ object KeyGlyphs {
     /**
      * Draws [glyph] centred on ([cx], [cy]); [unit] is view pixels per reference pixel. [heavier]
      * (reference pixels) outlines the shapes that stand in for font glyphs (the commas, check, pi,
-     * delta) that much wider, see [KeyLabels.textGlyphWeight].
+     * delta, underscore) that much wider, see [KeyLabels.textGlyphWeight].
      */
     fun draw(canvas: Canvas, glyph: Glyph, cx: Float, cy: Float, unit: Float, color: Int, paint: Paint, heavier: Float = 0f) {
         canvas.save()
@@ -315,6 +321,17 @@ object KeyGlyphs {
             }
             Glyph.PAD_COMMA -> {
                 drawFilled(canvas, padComma, paint, heavier)
+            }
+            Glyph.UNDERSCORE -> {
+                // A text glyph on Gboard: outlined a little wider on dark, as the others ([heavier]).
+                paint.style = Paint.Style.FILL
+                canvas.drawRect(underscore, paint)
+                if (heavier > 0f) {
+                    paint.style = Paint.Style.STROKE
+                    paint.strokeWidth = heavier
+                    paint.strokeJoin = Paint.Join.MITER
+                    canvas.drawRect(underscore, paint)
+                }
             }
             Glyph.PERIOD -> {
                 paint.style = Paint.Style.FILL

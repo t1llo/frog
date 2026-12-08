@@ -185,6 +185,7 @@ object KeyLabels {
     fun textGlyphWeight(glyph: KeyGlyphs.Glyph, dark: Boolean): Float = when (glyph) {
         KeyGlyphs.Glyph.COMMA -> if (dark) 0.4f else 0.15f
         KeyGlyphs.Glyph.PAD_COMMA -> if (dark) 0.35f else 0f
+        KeyGlyphs.Glyph.UNDERSCORE -> if (dark) 0.2f else 0f
         KeyGlyphs.Glyph.CHECK -> if (dark) 0.5f else 0.2f
         KeyGlyphs.Glyph.PI -> if (dark) 0.3f else 0f
         KeyGlyphs.Glyph.DELTA -> if (dark) 0.2f else 0f
@@ -230,10 +231,15 @@ object KeyLabels {
     /**
      * Gboard's ink box for a page-switch label, or null when this label is not one Gboard draws (a
      * "123" or another script's letters keep the plain modifier size). [bottomRow]: the key sits on the
-     * bottom row (?123 is drawn tighter and higher there than in the third row of symbols page 2).
+     * bottom row (?123 is drawn tighter and higher there than in the third row of symbols page 2);
+     * [dark]: dark surfaces, where Gboard's bottom-row ?123 is drawn larger.
      */
-    fun modifierBox(type: KeyType, label: String, bottomRow: Boolean): LabelBox? = when {
-        type == KeyType.TO_SYMBOLS && label == "?123" -> if (bottomRow) SYMBOLS_KEY else SYMBOLS_KEY_ROW3
+    fun modifierBox(type: KeyType, label: String, bottomRow: Boolean, dark: Boolean = false): LabelBox? = when {
+        type == KeyType.TO_SYMBOLS && label == "?123" -> when {
+            !bottomRow -> SYMBOLS_KEY_ROW3
+            dark -> SYMBOLS_KEY_DARK
+            else -> SYMBOLS_KEY
+        }
         type == KeyType.TO_LETTERS && label == "ABC" -> LETTERS_KEY
         type == KeyType.TO_MORE_SYMBOLS && label == "=\\<" -> MORE_SYMBOLS_KEY
         else -> null
@@ -245,14 +251,23 @@ object KeyLabels {
      * measured on Robolectric's native renderer, which matched the r02 device captures pixel for pixel.
      */
 
-    /** ?123 on the bottom row: Gboard's is 87 x 34 px of ink, 2 px above the key centre (drawn 86-88). */
-    val SYMBOLS_KEY = LabelBox(88f, 34f, dx = -1f, dy = -2f)
+    /**
+     * ?123 on the bottom row: Gboard's is 86 x 33 px of ink (#151B2C on the #C0C6DC key), its centre
+     * 0.5 px right of and 1.5 px below the key centre's pixel; drawn 86 x 33, 2.5% more ink.
+     */
+    val SYMBOLS_KEY = LabelBox(86f, 33f, dx = 0.25f, dy = -0.5f)
+
+    /**
+     * ?123 on the bottom row on dark surfaces: on the same #C0C6DC key Gboard draws it 90 x 34 px
+     * (9% more ink than on light), one pixel higher; drawn 90 x 34 with the same ink.
+     */
+    val SYMBOLS_KEY_DARK = LabelBox(90.5f, 34f, dx = 0.25f, dy = -1f)
 
     /** ?123 in the third row of symbols page 2: Gboard's is 96 px wide and heavier (ink 1.18x the bottom row's). */
     val SYMBOLS_KEY_ROW3 = LabelBox(97f, 34f, stroke = 0.85f, dx = -0.5f, dy = -0.5f)
 
-    /** ABC on the bottom row: Gboard's is 89-90 x 34 px (drawn 89), a little heavier than the face. */
-    val LETTERS_KEY = LabelBox(91.5f, 34f, stroke = 0.2f, dx = -2f, dy = -2f)
+    /** ABC on the bottom row: Gboard's is 88 x 34 px on the #C0C6DC key (drawn 88 x 34), a little heavier than the face. */
+    val LETTERS_KEY = LabelBox(89f, 34.5f, stroke = 0.3f, dx = -1f, dy = -1.25f)
 
     /** =\< is drawn larger than the other page keys: 73 x 37 px, centred on the key. */
     val MORE_SYMBOLS_KEY = LabelBox(73f, 37f)

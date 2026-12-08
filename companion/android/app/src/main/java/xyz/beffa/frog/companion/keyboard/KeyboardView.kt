@@ -276,7 +276,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
                 when {
                     pad && slot.key.type == KeyType.TO_MORE_SYMBOLS -> fitLabel(label, regular, KeyLabels.PAD_SYMBOLS_KEY, unit)
                     pad -> null
-                    else -> KeyLabels.modifierBox(slot.key.type, label, bottomRow = r == slots.lastIndex)?.let { fitLabel(label, medium, it, unit) }
+                    else -> KeyLabels.modifierBox(slot.key.type, label, bottomRow = r == slots.lastIndex, dark = theme.dark)?.let { fitLabel(label, medium, it, unit) }
                 }
             }
         }
@@ -558,6 +558,11 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         }
         if (isBottomPunctuation(slot)) {
             drawBottomSymbol(canvas, label, cx, cy, unit)
+            return
+        }
+        if (label == "_" && !layout.padStyle) {
+            // The key font's underscore is heavier and 4 px higher than Gboard's.
+            KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.UNDERSCORE, cx, cy, unit, labelPaint.color, iconPaint, KeyLabels.textGlyphWeight(KeyGlyphs.Glyph.UNDERSCORE, theme.dark))
             return
         }
         if (layout.padStyle && label == ",") {
