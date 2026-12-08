@@ -47,8 +47,9 @@ object OverlayStyle {
     const val CHOICE_GLYPH_DY_DP = -0.5f
 
     /**
-     * After a choice is typed the panel stays this long, so the suggestion strip updates while it is
-     * still on screen, as on Gboard (its "e" panel went 44 ms after the frame that showed the lift).
+     * After a text choice is typed the panel stays this long, so the suggestion strip updates while it
+     * is still on screen, as on Gboard (its "e" panel went 44 ms after the frame that showed the lift).
+     * A shortcut choice (emoji, one-handed, settings) closes it at once.
      * The key under it is back at full strength at once. Nothing types or hit-tests meanwhile.
      */
     const val CLOSE_LINGER_MS = 40L
@@ -61,26 +62,96 @@ object OverlayStyle {
         closedAt != NOT_CLOSING && now >= closedAt && now - closedAt < CLOSE_LINGER_MS
 
     /**
-     * The colours of a panel cell [i] while [selected] is the selection, as roles of [KeyboardTheme]:
-     * the selection circle is the Enter key's fill ([KeyboardTheme.enterKey], Gboard's #B0C6FF in both
-     * themes) and the default cell draws its glyph in the Enter key's ink ([KeyboardTheme.onEnterKey],
-     * #001945), selected or not, while some cell is selected; every other cell, the newly selected one
-     * included, uses the panel ink ([KeyboardTheme.ink]). So after sliding from "3" to "é" the "3"
-     * stays visible in navy on the light panel, and "é" is drawn in the panel ink on the circle.
+     * The glyph colour of panel cell [i] while [selected] is the selection, from [ink] (the panel ink)
+     * and the theme's resolved [inks]. Gboard's roles of [KeyboardTheme]: the selection circle is the
+     * Enter key's fill ([KeyboardTheme.enterKey], #B0C6FF in both themes) and the default cell draws its
+     * glyph in the Enter key's ink ([KeyboardTheme.onEnterKey], #001945), on the circle and still once
+     * the finger moves on; every other cell, the newly selected one included, uses the panel ink
+     * ([KeyboardTheme.ink]). So after sliding from "3" to "é" the "3" stays visible in navy on the light
+     * panel, and "é" is drawn in the panel ink on the circle. With nothing selected all cells use [ink].
      */
-    fun cellInk(i: Int, selected: Int, ink: Int, selectionInk: Int): Int =
-        if (MoreKeysStyle.usesAccentInk(i, selected)) selectionInk else ink
+    fun cellInk(i: Int, selected: Int, ink: Int, inks: ChoiceInks): Int = when {
+        !MoreKeysStyle.usesAccentInk(i, selected) -> if (i == selected) inks.selected else ink
+        i == selected -> inks.onCircle
+        else -> inks.leftBehind
+    }
 
     /**
-     * Preview glyphs of letter keys without long-press choices (no dots row) are centred by their ink,
-     * this far below the bubble centre, so "g" and "h" fill the same band (Gboard: both 62 px tall at
-     * rows 1689..1753 in a bubble centred at 1722.5). Keys with dots keep the shared baseline rule.
+     * Below this WCAG contrast a panel glyph falls back to the other ink ([choiceInks]). 3:1 is WCAG's
+     * floor for large text, which the enlarged panel glyphs are.
+     */
+    const val MIN_CHOICE_CONTRAST = 3f
+
+    /**
+     * A theme's selection inks: [onCircle] for the default cell on the circle, [leftBehind] for it once
+     * another cell is selected (enlarged, without the circle, on the panel) and [selected] for any other
+     * selected cell (on the circle).
+     */
+    class ChoiceInks(val onCircle: Int, val leftBehind: Int, val selected: Int)
+
+    /**
+     * Resolves [ChoiceInks] for a theme whose panel fill is [panel], panel ink [ink], selection circle
+     * [circle] and circle ink [circleInk] (its Enter key's, which every palette keeps legible on it).
+     * With [gboardScheme] (Clean and Dynamic Color: Gboard's own colour roles) Gboard's pairing is kept
+     * exactly, also where Gboard's own dark panel leaves the navy "3" and the light "é" on the circle
+     * faint (r03 rec_accent_cursor dark). Other palettes keep those roles only where they stay
+     * legible, so a white Enter ink never goes white-on-white on a white panel (Default, Paper, Mist,
+     * Cloud, My themes with a dark accent): the default cell left behind takes [circleInk] only when it
+     * reads on [panel], and a selected cell keeps [ink] only when it reads on [circle]; otherwise each
+     * takes whichever of the two inks reads better there.
+     */
+    fun choiceInks(panel: Int, ink: Int, circle: Int, circleInk: Int, gboardScheme: Boolean): ChoiceInks {
+        if (gboardScheme) return ChoiceInks(onCircle = circleInk, leftBehind = circleInk, selected = ink)
+        val leftBehind = if (contrast(circleInk, panel) >= MIN_CHOICE_CONTRAST) circleInk else legibleOn(panel, ink, circleInk)
+        val selected = if (contrast(ink, circle) >= MIN_CHOICE_CONTRAST) ink else legibleOn(circle, circleInk, ink)
+        return ChoiceInks(onCircle = circleInk, leftBehind = leftBehind, selected = selected)
+    }
+
+    /** Of [a] and [b], the one that reads better on [bg] ([a] on a tie). */
+    private fun legibleOn(bg: Int, a: Int, b: Int): Int = if (contrast(a, bg) >= contrast(b, bg)) a else b
+
+    /** WCAG 2 contrast ratio (1..21) of two opaque colours. */
+    fun contrast(a: Int, b: Int): Float {
+        val la = relativeLuminance(a)
+        val lb = relativeLuminance(b)
+        return ((maxOf(la, lb) + 0.05) / (minOf(la, lb) + 0.05)).toFloat()
+    }
+
+    /** WCAG 2 relative luminance of an opaque sRGB colour. */
+    fun relativeLuminance(color: Int): Double {
+        fun lin(c: Int): Double {
+            val s = c / 255.0
+            return if (s <= 0.04045) s / 12.92 else Math.pow((s + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * lin((color shr 16) and 0xFF) + 0.7152 * lin((color shr 8) and 0xFF) + 0.0722 * lin(color and 0xFF)
+    }
+
+    /**
+     * Preview glyphs of lower-case letters with a descender and no long-press choices (no dots row: "g"
+     * and "j" on QWERTY) are centred by their ink, this far below the bubble centre, so "g" fills the
+     * band "h" does (Gboard preview_g, r03: both 62 px tall at rows 1689..1753 in a bubble centred at
+     * 1722.5) instead of dropping 16 px under the shared baseline. Every other letter keeps the shared
+     * baseline ("h" already matches Gboard on it); x-height letters are not ink-centred, as no capture
+     * shows Gboard lifting them.
      */
     const val PREVIEW_INK_DY_DP = -0.5f
+
+    /**
+     * Ink reaching this fraction of the text size below the baseline is a descender (x-height letters
+     * overshoot it by a pixel or two at most).
+     */
+    const val DESCENDER_MIN = 0.1f
 
     /**
      * Baseline below the bubble centre that puts a glyph whose ink spans [inkTop]..[inkBottom] (font
      * bounds relative to its baseline, top negative) with its middle [dy] below the bubble centre.
      */
     fun inkCentredBaseline(inkTop: Float, inkBottom: Float, dy: Float): Float = dy - (inkTop + inkBottom) / 2f
+
+    /**
+     * The baseline of a preview glyph that may be ink-centred: [baseline] (the shared rule), unless its
+     * ink reaches below the baseline by [DESCENDER_MIN] of [textSize], then [inkCentredBaseline].
+     */
+    fun previewBaseline(baseline: Float, inkTop: Float, inkBottom: Float, textSize: Float, dy: Float): Float =
+        if (inkBottom >= DESCENDER_MIN * textSize) inkCentredBaseline(inkTop, inkBottom, dy) else baseline
 }

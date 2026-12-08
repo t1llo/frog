@@ -638,8 +638,8 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
      * Shows the key's preview bubble. Gboard draws the glyph 1.167x the key label on the same
      * baseline rule, 7 reference px lower in the bubble than that rule puts it ("e" of x-height 44
      * from 14.5 px above the bubble centre), with three dots under it when the key has long-press
-     * choices. A lower-case letter without choices (no dots) is centred by its ink instead
-     * ([OverlayStyle.PREVIEW_INK_DY_DP]), so "g" sits as high as "h" does. Numpads show none.
+     * choices. A lower-case letter without choices (no dots) and with a descender is centred by its
+     * ink instead ([OverlayStyle.previewBaseline]), so "g" sits as high as "h" does. Numpads show none.
      */
     private fun showPreviewFor(pointerId: Int, slot: Slot) {
         val o = overlay ?: return
@@ -654,7 +654,8 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             else -> text.letterCap / 2f
         } * PREVIEW_SCALE + PREVIEW_GLYPH_DY * text.glyphUnit
         val dots = slot.key.popup.isNotEmpty()
-        // Measured on lower-case letters only (preview_g, rec_typing); capitals keep the shared rule.
+        // Measured on lower-case letters only (preview_g, rec_typing); capitals keep the shared rule,
+        // and the overlay ink-centres only a glyph with a descender.
         val centreInk = !dots && lower && label.length == 1 && label[0].isLetter()
         val keyId = slot.row * PREVIEW_KEY_ROW_STRIDE + slot.col
         o.showPreview(pointerId, faceInOverlay(slot), label, KeyOverlay.PreviewStyle(size, baseline, dots, centreInk), keyId)
@@ -1088,7 +1089,8 @@ private class KeyText {
 class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(context) {
     /**
      * How a key preview draws its glyph: text size, baseline below the bubble centre and more-keys
-     * dots; with [centreInk] the baseline is replaced by one that centres the glyph's own ink.
+     * dots; with [centreInk] a glyph with a descender gets a baseline that centres its own ink instead
+     * ([OverlayStyle.previewBaseline]).
      */
     class PreviewStyle(val textSize: Float, val baseline: Float, val dots: Boolean, val centreInk: Boolean = false)
 
@@ -1120,6 +1122,17 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
     /** Visible bubbles, oldest first, filled per frame by [PreviewTiming.Pool.drawOrder]. */
     private val previewOrder = IntArray(MAX_PREVIEWS)
     private var choicesPanel: MoreKeysPanel? = null
+    /**
+     * The selection inks for this theme: Gboard's exact roles on its own colour scheme, a legible
+     * fallback where another palette's Enter ink would vanish on its panel ([OverlayStyle.choiceInks]).
+     */
+    private val choiceInks = OverlayStyle.choiceInks(
+        panel = theme.key,
+        ink = theme.ink,
+        circle = theme.enterKey,
+        circleInk = theme.onEnterKey,
+        gboardScheme = theme.style == KeyboardThemeStyle.DYNAMIC || theme.style == KeyboardThemeStyle.CLEAN,
+    )
     /**
      * When the panel's first frame was drawn, for its pop-in ([MoreKeysStyle.popInScale]);
      * [MoreKeysStyle.POP_IN_NOT_DRAWN] until then, so that frame is the pop-in's 0 ms.
@@ -1185,7 +1198,9 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
             text.typeface = theme.keyLabelFace
             text.textSize = style.textSize
             text.getTextBounds(label, 0, label.length, bounds)
-            e.baseline = OverlayStyle.inkCentredBaseline(bounds.top.toFloat(), bounds.bottom.toFloat(), m.glyph(OverlayStyle.PREVIEW_INK_DY_DP))
+            e.baseline = OverlayStyle.previewBaseline(
+                style.baseline, bounds.top.toFloat(), bounds.bottom.toFloat(), style.textSize, m.glyph(OverlayStyle.PREVIEW_INK_DY_DP),
+            )
         }
         // Typing on drops a panel still lingering after its choice was typed.
         if (choicesClosedAt != OverlayStyle.NOT_CLOSING) dropChoices()
@@ -1375,9 +1390,9 @@ class KeyOverlay(context: Context, private val theme: KeyboardTheme) : View(cont
             }
             // Gboard's look: the default cell keeps its selected look (enlarged, in the Enter key's
             // ink) without its circle once the finger moves on; the newly selected cell is enlarged
-            // in the panel ink on the circle ([OverlayStyle.cellInk]).
+            // in the panel ink on the circle ([OverlayStyle.cellInk], legible in every palette).
             val enlarged = MoreKeysStyle.isEnlarged(i, sel)
-            val color = OverlayStyle.cellInk(i, sel, theme.ink, theme.onEnterKey)
+            val color = OverlayStyle.cellInk(i, sel, theme.ink, choiceInks)
             val kind = choiceKinds[i]
             if (kind != null) {
                 val glyph = when (kind) {

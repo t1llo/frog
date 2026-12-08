@@ -128,15 +128,84 @@ class OverlayStyleTest {
     private val ink = 0xFF1B1C1F.toInt()
     private val navy = 0xFF001945.toInt()
 
+    private val gboardInks = OverlayStyle.choiceInks(
+        panel = 0xFFFFFFFF.toInt(), ink = ink, circle = 0xFFB0C6FF.toInt(), circleInk = navy, gboardScheme = true,
+    )
+
     @Test fun selectionUsesTheEnterKeyColoursAndTheDefaultStaysVisible() {
         // Gboard, both themes: a #B0C6FF circle (the Enter key's fill) with the default "3" in #001945.
-        assertEquals(navy, OverlayStyle.cellInk(0, selected = 0, ink = ink, selectionInk = navy))
-        assertEquals(ink, OverlayStyle.cellInk(2, selected = 0, ink = ink, selectionInk = navy))
+        assertEquals(navy, OverlayStyle.cellInk(0, selected = 0, ink = ink, inks = gboardInks))
+        assertEquals(ink, OverlayStyle.cellInk(2, selected = 0, ink = ink, inks = gboardInks))
         // After sliding to "é" (r03 rec_accent_cursor, light): "é" in the panel ink on the circle, the "3"
         // still navy, which shows on the white panel (Frog's white on-accent ink used to vanish there).
-        assertEquals(ink, OverlayStyle.cellInk(2, selected = 2, ink = ink, selectionInk = navy))
-        assertEquals(navy, OverlayStyle.cellInk(0, selected = 2, ink = ink, selectionInk = navy))
-        for (i in 0 until 6) assertEquals(ink, OverlayStyle.cellInk(i, selected = -1, ink = ink, selectionInk = navy))
+        assertEquals(ink, OverlayStyle.cellInk(2, selected = 2, ink = ink, inks = gboardInks))
+        assertEquals(navy, OverlayStyle.cellInk(0, selected = 2, ink = ink, inks = gboardInks))
+        for (i in 0 until 6) assertEquals(ink, OverlayStyle.cellInk(i, selected = -1, ink = ink, inks = gboardInks))
+    }
+
+    @Test fun gboardsSchemeKeepsItsExactRolesInTheDarkToo() {
+        // r03 rec_accent_cursor dark: the "3" left behind stays navy on the dark panel and "é" is drawn in
+        // the light panel ink on the #B0C6FF circle, faint as both are on Gboard.
+        val light = 0xFFE2E2E9.toInt()
+        val dark = OverlayStyle.choiceInks(panel = 0xFF33343A.toInt(), ink = light, circle = 0xFFB0C6FF.toInt(), circleInk = navy, gboardScheme = true)
+        assertEquals(navy, OverlayStyle.cellInk(0, selected = 2, ink = light, inks = dark))
+        assertEquals(light, OverlayStyle.cellInk(2, selected = 2, ink = light, inks = dark))
+        assertEquals(navy, OverlayStyle.cellInk(0, selected = 0, ink = light, inks = dark))
+    }
+
+    @Test fun otherPalettesFallBackWhereTheEnterInkWouldVanish() {
+        // Default light: a white panel, #0B57D0 circle with white ink. The "3" left behind would be
+        // white-on-white, so it takes the panel ink; "é" on the blue circle takes the white Enter ink.
+        val white = 0xFFFFFFFF.toInt()
+        val grey = 0xFF1F1F1F.toInt()
+        val inks = OverlayStyle.choiceInks(panel = white, ink = grey, circle = 0xFF0B57D0.toInt(), circleInk = white, gboardScheme = false)
+        assertEquals(white, OverlayStyle.cellInk(0, selected = 0, ink = grey, inks = inks))
+        assertEquals(grey, OverlayStyle.cellInk(0, selected = 2, ink = grey, inks = inks))
+        assertEquals(white, OverlayStyle.cellInk(2, selected = 2, ink = grey, inks = inks))
+        assertEquals(grey, OverlayStyle.cellInk(1, selected = 2, ink = grey, inks = inks))
+        // Where Gboard's roles read, a palette keeps them.
+        val clean = OverlayStyle.choiceInks(panel = white, ink = ink, circle = 0xFFB0C6FF.toInt(), circleInk = navy, gboardScheme = false)
+        assertEquals(navy, clean.leftBehind)
+        assertEquals(ink, clean.selected)
+    }
+
+    @Test fun everyPaletteKeepsPanelGlyphsLegible() {
+        // Every shipped palette but Gboard's own scheme (Clean, Dynamic Color, which keeps Gboard's faint
+        // dark pairing), light and dark, and the solid recipe My themes use: the default cell on its
+        // circle, the default left behind on the panel and any other selected cell on the circle read at
+        // 3:1 or better, or at least as well as the palette's own labels there (Green's white letters on
+        // its #56A95A keys are 2.9:1).
+        val customs = listOf(
+            MyTheme(0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt(), 0xFF202020.toInt()),
+            MyTheme(0xFFF2F2F2.toInt(), 0xFFFFFFFF.toInt(), 0xFF3050C0.toInt()),
+            MyTheme(0xFFF2F2F2.toInt(), 0xFFFFFFFF.toInt(), 0xFFFFD54F.toInt()),
+            MyTheme(0xFF101010.toInt(), 0xFF202020.toInt(), 0xFFE0E0E0.toInt()),
+            MyTheme(0xFF101010.toInt(), 0xFF202020.toInt(), 0xFF303A60.toInt()),
+        )
+        val fixed = KeyboardThemeStyle.entries.filter { it != KeyboardThemeStyle.DYNAMIC && it != KeyboardThemeStyle.CLEAN && !it.isMine }
+        val palettes = fixed.flatMap { style -> listOf(false, true).map { dark -> "$style dark=$dark" to KeyboardPalettes.fixedPalette(style, dark) } } +
+            customs.map { "custom $it" to KeyboardPalettes.customPalette(it) }
+        for ((name, p) in palettes) {
+            val inks = OverlayStyle.choiceInks(p.key, p.ink, p.enterKey, p.onEnterKey, gboardScheme = false)
+            fun legible(what: String, fg: Int, bg: Int, label: Int) {
+                val c = OverlayStyle.contrast(fg, bg)
+                val floor = minOf(OverlayStyle.MIN_CHOICE_CONTRAST, OverlayStyle.contrast(label, bg))
+                assertTrue("$name: $what at $c:1", c >= floor)
+            }
+            legible("default on the circle", inks.onCircle, p.enterKey, p.onEnterKey)
+            legible("default left behind", inks.leftBehind, p.key, p.ink)
+            legible("selected on the circle", inks.selected, p.enterKey, p.onEnterKey)
+            // And no glyph is ever drawn in its own background's colour.
+            assertTrue("$name: left behind", OverlayStyle.contrast(inks.leftBehind, p.key) >= 2f)
+            assertTrue("$name: selected", OverlayStyle.contrast(inks.selected, p.enterKey) >= 2f)
+        }
+    }
+
+    @Test fun contrastIsWcags() {
+        assertEquals(21f, OverlayStyle.contrast(0xFF000000.toInt(), 0xFFFFFFFF.toInt()), 0.01f)
+        assertEquals(1f, OverlayStyle.contrast(0xFF777777.toInt(), 0xFF777777.toInt()), 0.001f)
+        // #767676 on white is the classic 4.54:1.
+        assertEquals(4.54f, OverlayStyle.contrast(0xFF767676.toInt(), 0xFFFFFFFF.toInt()), 0.01f)
     }
 
     @Test fun panelShadowIsGboardsTwoLayers() {
@@ -188,15 +257,22 @@ class OverlayStyleTest {
         assertTrue(OverlayStyle.CLOSE_LINGER_MS in 30L..50L)
     }
 
-    @Test fun previewLettersWithoutDotsAreCentredByTheirInk() {
+    @Test fun previewLettersWithADescenderAreCentredByTheirInk() {
         // preview_g (r03): Gboard's "g" (62 px of ink: x-height and descender) spans 1691..1753 and its
-        // "h" 1689..1751, in bubbles centred at 1722.5. With ink bounds relative to the baseline:
+        // "h" 1689..1751, in bubbles centred at 1722.5. With ink bounds relative to the baseline, at a
+        // 92 px preview text size:
+        val size = 92f
         val dy = ref.glyph(OverlayStyle.PREVIEW_INK_DY_DP)
-        val g = OverlayStyle.inkCentredBaseline(inkTop = -44f, inkBottom = 18f, dy = dy)
+        val shared = 29f
+        val g = OverlayStyle.previewBaseline(shared, inkTop = -44f, inkBottom = 18f, textSize = size, dy = dy)
         near(1691f, 1722.5f + g - 44f, 2f, "g top")
         near(1753f, 1722.5f + g + 18f, 2f, "g bottom")
-        val h = OverlayStyle.inkCentredBaseline(inkTop = -62f, inkBottom = 0f, dy = dy)
-        near(1689f, 1722.5f + h - 62f, 2f, "h top")
-        near(1751f, 1722.5f + h, 2f, "h bottom")
+        assertEquals(OverlayStyle.inkCentredBaseline(-44f, 18f, dy), g, 0f)
+        // Letters without a descender keep the shared baseline: "h" (which matches Gboard on it) and the
+        // x-height letters (m, x, z, v; no capture shows Gboard lifting them), whose round or flat
+        // bottoms overshoot the baseline by a pixel or two at most.
+        assertEquals(shared, OverlayStyle.previewBaseline(shared, inkTop = -62f, inkBottom = 0f, textSize = size, dy = dy), 0f)
+        assertEquals(shared, OverlayStyle.previewBaseline(shared, inkTop = -44f, inkBottom = 1f, textSize = size, dy = dy), 0f)
+        assertEquals(shared, OverlayStyle.previewBaseline(shared, inkTop = -44f, inkBottom = 2f, textSize = size, dy = dy), 0f)
     }
 }
