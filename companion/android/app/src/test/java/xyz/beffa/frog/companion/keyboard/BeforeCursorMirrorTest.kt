@@ -2,11 +2,18 @@ package xyz.beffa.frog.companion.keyboard
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import xyz.beffa.frog.companion.keyboard.SelectionReport.BELATED
+import xyz.beffa.frog.companion.keyboard.SelectionReport.CURRENT
+import xyz.beffa.frog.companion.keyboard.SelectionReport.FOREIGN
 
 class BeforeCursorMirrorTest {
+    /** A report of a collapsed cursor with no composing region. */
+    private fun BeforeCursorMirror.reported(cursor: Int) = onSelection(cursor, cursor, -1, -1)
+
     @Test fun knowsTheTextOnlyWhereItWasRead() {
         val m = BeforeCursorMirror()
         m.remember("hi 👍🏽", requested = 64, cursor = 7)
@@ -21,16 +28,27 @@ class BeforeCursorMirrorTest {
         val before = m.at(7, 7)!!
         val n = Graphemes.lastLength(before)
         assertEquals(4, n)
-        m.deleted(before, n, cursor = 7, complete = true)
+        m.deleted(n)
         assertEquals("hi ", m.at(3, 3).toString())
+        assertEquals(3, m.expectedStart)
+    }
+
+    @Test fun aDeleteAfterAFreshReadKeepsWhatIsLeft() {
+        val m = BeforeCursorMirror()
+        m.restart(12, 12)
+        m.deleted("see you then", 4, requested = 64)
+        assertEquals("see you ", m.at(8, 8).toString())
+        // A read of all the chars asked for may have stopped short of the field start: too short to trust.
+        m.restart(500, 500)
+        m.deleted("x".repeat(64), 40, requested = 64)
+        assertNull(m.at(460, 460))
     }
 
     @Test fun aShortTailOfALongerFieldIsNotTrusted() {
         val m = BeforeCursorMirror()
         val read = "x".repeat(64)
         m.remember(read, requested = 64, cursor = 500)
-        val before = m.at(500, 500)!!
-        m.deleted(before, 40, cursor = 500, complete = false)
+        m.deleted(40)
         assertNull("24 chars of a longer field could cut an emoji sequence", m.at(460, 460))
     }
 
@@ -41,25 +59,44 @@ class BeforeCursorMirrorTest {
         for (n in 1..3) m.composing(n)
         assertEquals("I said hi to them. How are ", m.known().toString())
         assertNull("the cursor is after the composing word", m.at(27, 27))
+        assertEquals(30, m.expectedStart)
         // Space commits "you ": known at once, for the next word's context.
         m.committed("you ")
         assertEquals("I said hi to them. How are you ", m.known().toString())
         // The editor reports each edit late, in order: all are the keyboard's own.
-        for (cursor in listOf(28, 29, 30, 31)) assertTrue(m.onSelection(cursor, cursor))
+        assertEquals(BELATED, m.onSelection(28, 28, 27, 28))
+        assertEquals(BELATED, m.onSelection(29, 29, 27, 29))
+        assertEquals(BELATED, m.onSelection(30, 30, 27, 30))
+        assertEquals(CURRENT, m.reported(31))
         assertEquals("I said hi to them. How are you ", m.at(31, 31).toString())
     }
 
-    @Test fun anyOtherSelectionDropsIt() {
+    @Test fun anyOtherSelectionDropsTheTextButKeepsFollowingTheCursor() {
         val m = BeforeCursorMirror()
         m.remember("I said hi to them. How are ", requested = 64, cursor = 27)
         m.committed("you ")
-        assertFalse("a tap elsewhere", m.onSelection(5, 5))
+        assertEquals("a tap elsewhere", FOREIGN, m.reported(5))
         assertNull(m.known())
-        // Knowing nothing, it follows nothing.
+        // The text is unknown now, the cursor is not: the keyboard's next edits are still its own.
         m.committed("x")
         m.composing(2)
         assertNull(m.known())
-        assertFalse(m.onSelection(34, 34))
+        assertEquals(8, m.expectedStart)
+        assertEquals(FOREIGN, m.reported(34))
+        assertEquals(BELATED, run { m.committed("a"); m.composing(1); m.reported(35) })
+    }
+
+    @Test fun anEditItDoesNotFollowLosesTheCursorUntilTheNextReport() {
+        val m = BeforeCursorMirror()
+        m.restart(10, 10)
+        m.clear()
+        assertFalse(m.tracking)
+        m.composing(1)
+        assertEquals("whatever the editor reports next", FOREIGN, m.onSelection(42, 42, 41, 42))
+        assertTrue(m.tracking)
+        // The report's composing region is the word being composed: the next letter follows it.
+        m.composing(2)
+        assertEquals(CURRENT, m.onSelection(43, 43, 41, 43))
     }
 
     @Test fun punctuationAfterAPickedWordFindsItsSpace() {
@@ -72,8 +109,8 @@ class BeforeCursorMirrorTest {
         // "," takes the place of the space: "see, ".
         m.committed(", ", deletedBefore = 1)
         assertTrue(m.known()!!.endsWith(" see, "))
-        assertTrue(m.onSelection(45, 45))
-        assertTrue(m.onSelection(46, 46))
+        assertEquals(BELATED, m.reported(45))
+        assertEquals(CURRENT, m.reported(46))
         assertEquals("x".repeat(40) + " see, ", m.at(46, 46).toString())
     }
 
@@ -84,7 +121,7 @@ class BeforeCursorMirrorTest {
         val known = m.known()!!
         assertTrue(known.length <= 256)
         assertTrue(known.endsWith("word word "))
-        assertTrue(m.onSelection(500, 500))
+        assertEquals(CURRENT, m.reported(500))
     }
 
     @Test fun aNullReadClears() {
@@ -92,6 +129,7 @@ class BeforeCursorMirrorTest {
         m.remember("abc", 64, 3)
         m.remember(null, 64, 3)
         assertNull(m.at(3, 3))
+        assertTrue("a failed read says nothing about the cursor", m.tracking)
     }
 
     /**
@@ -105,11 +143,12 @@ class BeforeCursorMirrorTest {
         for (n in 1..3) m.composing(n)
         m.committed("the ")
         m.replaced("the ", "teh ")
-        assertTrue(m.onSelection(11, 11))
+        // The swap left the cursor where the commit put it: one report stands for both.
+        assertEquals(CURRENT, m.reported(11))
         val before = m.at(11, 11)!!
         assertEquals("I said teh ", before.toString())
-        m.deleted(before, 1, cursor = 11, complete = true)
-        assertTrue(m.onSelection(10, 10))
+        m.deleted(1)
+        assertEquals(CURRENT, m.reported(10))
         val word = TextRules.wordBefore(m.at(10, 10)!!)
         assertEquals("teh", word)
         m.recomposed(word.length)
@@ -123,7 +162,8 @@ class BeforeCursorMirrorTest {
         m.committed(". ", deletedBefore = 1)
         m.replaced(". ", "  ")
         assertEquals("ok  ", m.at(4, 4).toString())
-        assertTrue(m.onSelection(4, 4))
+        assertEquals(BELATED, m.reported(3))
+        assertEquals(CURRENT, m.reported(4))
     }
 
     @Test fun aReplacementOfTextItDoesNotHoldDropsIt() {
@@ -131,7 +171,10 @@ class BeforeCursorMirrorTest {
         m.remember("I said the ", requested = 64, cursor = 11)
         m.replaced("then ", "than ")
         assertNull(m.known())
+        // Same length: the cursor is still followed.
+        assertEquals(CURRENT, m.reported(11))
         // Nor while a word is being composed after it.
+        m.restart(7, 7)
         m.remember("I said ", requested = 64, cursor = 7)
         m.composing(2)
         m.replaced(" ", "")
@@ -142,12 +185,12 @@ class BeforeCursorMirrorTest {
         val m = BeforeCursorMirror()
         m.remember("so ", requested = 64, cursor = 3)
         for (n in 1..4) m.composing(n)
-        assertTrue(m.onSelection(7, 7))
+        assertEquals(CURRENT, m.onSelection(7, 7, 3, 7))
         // Delete taps shorten the word; their reports stay the keyboard's own.
         m.composing(3)
-        assertTrue(m.onSelection(6, 6))
+        assertEquals(CURRENT, m.onSelection(6, 6, 3, 6))
         m.composing(0)
-        assertTrue(m.onSelection(3, 3))
+        assertEquals(CURRENT, m.reported(3))
         assertEquals("so ", m.at(3, 3).toString())
     }
 
@@ -157,7 +200,7 @@ class BeforeCursorMirrorTest {
         // A glide after "see": the space, then the glided word composing, then finished before the next word.
         m.committed(" ")
         m.composing(3)
-        assertTrue(m.onSelection(7, 7))
+        assertNotEquals(FOREIGN, m.onSelection(7, 7, 4, 7))
         m.committed("you")
         m.committed(" ")
         assertEquals("see you ", m.at(8, 8).toString())
@@ -165,5 +208,67 @@ class BeforeCursorMirrorTest {
         m.committed("there")
         m.replaced("there", "")
         assertEquals("see you ", m.at(8, 8).toString())
+    }
+
+    /** Its word's context read once fills the mirror: the keys after it need no read of their own. */
+    @Test fun theWordsContextReadFillsIt() {
+        val m = BeforeCursorMirror()
+        m.restart(14, 14)
+        for (n in 1..3) m.composing(n)
+        m.readBeforeComposing("hello how are yo", "you", 64)
+        assertNull("a read that does not end in the word is not kept", m.known())
+        m.readBeforeComposing("hello how are you", "you", 64)
+        assertEquals("hello how are ", m.known().toString())
+        m.committed("you ")
+        assertEquals("hello how are you ", m.at(18, 18).toString())
+    }
+
+    /** A word finished without the mirror being told (a panel opening): it no longer counts it as composing. */
+    @Test fun aWordFinishedBehindItsBackIsNotCountedTwice() {
+        val m = BeforeCursorMirror()
+        m.remember("so ", requested = 64, cursor = 3)
+        for (n in 1..3) m.composing(n)
+        assertEquals(CURRENT, m.onSelection(6, 6, 3, 6))
+        // The keyboard finished "hey" itself and now starts a new word right after it.
+        m.notComposing()
+        assertNull("the finished word is text the mirror does not hold", m.known())
+        m.composing(1)
+        assertEquals("the finish's own report is late, not a move", BELATED, m.reported(6))
+        assertEquals(CURRENT, m.onSelection(7, 7, 6, 7))
+    }
+
+    @Test fun aCutSelectionLeavesTheCursorAtItsStart() {
+        val m = BeforeCursorMirror()
+        m.restart(0, 0)
+        assertEquals(FOREIGN, m.onSelection(4, 9, -1, -1))
+        m.selectionDeleted()
+        assertEquals(4, m.expectedStart)
+        assertEquals(4, m.expectedEnd)
+        assertEquals(CURRENT, m.reported(4))
+    }
+
+    @Test fun aSelectionItSetsIsItsOwn() {
+        val m = BeforeCursorMirror()
+        m.remember("one two three", requested = 64, cursor = 13)
+        m.selected(4, 13)
+        assertNull(m.known())
+        assertEquals(CURRENT, m.onSelection(4, 13, -1, -1))
+        m.selectionDeleted()
+        assertEquals(CURRENT, m.reported(4))
+    }
+
+    /** The queue holds 64 unreported edits; a report of one pushed out of it reads as someone else's. */
+    @Test fun theQueueIsBounded() {
+        val e = ExpectedSelections()
+        e.reset(0, 0)
+        repeat(70) { e.committed(1) }
+        assertEquals(64, e.pending)
+        assertEquals(BELATED, e.onSelection(10, 10, -1, -1))
+        assertEquals(60, e.pending)
+        assertEquals(CURRENT, e.onSelection(70, 70, -1, -1))
+        assertEquals(0, e.pending)
+        repeat(70) { e.committed(1) }
+        assertEquals(FOREIGN, e.onSelection(72, 72, -1, -1))
+        assertEquals("starts over from the report", 72, e.start)
     }
 }

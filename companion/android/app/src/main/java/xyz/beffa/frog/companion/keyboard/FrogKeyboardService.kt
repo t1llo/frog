@@ -151,6 +151,8 @@ class FrogKeyboardService :
     }
     private var correction: Correction? = null
     private var doubleSpaceUndo = false
+    /** Where the double-space period left the cursor ([BeforeCursorMirror.expectedStart]); its undo needs the cursor there. */
+    private var doubleSpaceAt = -1
     /** The words before the word being typed; null until read for the current word. */
     private var composingContext: TypingContext? = null
     /** The word being typed is glued to the text before it ("me@gmail"): no autocorrection. */
@@ -564,7 +566,7 @@ class FrogKeyboardService :
         }
         selStart = info.initialSelStart
         selEnd = info.initialSelEnd
-        beforeCursor.clear()
+        beforeCursor.restart(selStart, selEnd)
         composing.clear()
         lastCommittedWord = null
         correction = null
@@ -645,21 +647,31 @@ class FrogKeyboardService :
 
     override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        // Whether the keyboard followed its own edits up to here, so a report elsewhere is someone else's move.
+        val tracked = beforeCursor.tracking
+        val report = beforeCursor.onSelection(newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        if (report == SelectionReport.BELATED) {
+            // The editor is still catching up with the keyboard's own edits (fast typing: "love " reported
+            // after "p" started the next word). Nothing moved but them: the word being typed, the pick's
+            // space, the predictions and a delete's Undo all stay, and the cursor is where they lead.
+            selStart = beforeCursor.expectedStart
+            selEnd = beforeCursor.expectedEnd
+            if (textEditPanel?.visibility == View.VISIBLE) syncTextEdit()
+            return
+        }
         selStart = newSelStart
         selEnd = newSelEnd
-        val mirrorKnown = beforeCursor.known() != null
-        // True when the cursor is where the keyboard's own edits left it (also for a late report).
-        val ownEdit = beforeCursor.onSelection(newSelStart, newSelEnd)
+        val foreign = report == SelectionReport.FOREIGN
         if (autoSpace && composing.isEmpty()) {
-            // The space after a picked word stays replaceable only while the cursor stays after it: the
-            // pick's own report is the only one expected when the mirror knows nothing.
+            // The space after a picked word stays replaceable only while the cursor stays after it. After
+            // an edit the keyboard did not follow, the pick's own report is the only one expected.
             autoSpaceReports++
-            if (if (mirrorKnown) !ownEdit else autoSpaceReports > 1) autoSpace = false
+            if (if (tracked) foreign else autoSpaceReports > 1) autoSpace = false
         }
         if (tapDeleteCursor >= 0 && newSelEnd <= tapDeleteCursor) tapDeleteCursor = -1
-        val movedAway = composing.isNotEmpty() && (newSelStart != newSelEnd || candidatesEnd != newSelEnd || candidatesStart < 0)
-        if (movedAway) {
+        if (report.endsComposing(composing.isNotEmpty(), newSelStart, newSelEnd, candidatesStart, candidatesEnd)) {
             currentInputConnection?.finishComposingText()
+            beforeCursor.composingFinished()
             composing.clear()
             glideSession.clear()
             lastCommittedWord = null
@@ -667,10 +679,11 @@ class FrogKeyboardService :
             doubleSpaceUndo = false
             autoSpace = false
             refreshStrip()
-        } else if (newSelStart != oldSelStart || newSelEnd != oldSelEnd) {
+        } else if (foreign && (newSelStart != oldSelStart || newSelEnd != oldSelEnd)) {
+            // The keyboard's own edits keep a double-space period's undo and already set the next word's
+            // context; only a move elsewhere ends the one and re-reads the other.
             doubleSpaceUndo = false
-            // The keyboard's own commits already set the next word's context; only a move elsewhere re-reads it.
-            if (composing.isEmpty() && lastCommittedWord != null && !ownEdit) recheckNextWordContext(newSelStart, newSelEnd)
+            if (composing.isEmpty() && lastCommittedWord != null) recheckNextWordContext(newSelStart, newSelEnd)
         }
         // The cursor left where the deletes put it (a tap in the app, a selection, the field cleared):
         // their Undo goes. A swipe across Delete selects the words it takes, so it is left alone.
@@ -736,6 +749,7 @@ class FrogKeyboardService :
             ic.setComposingText(composingText(composing), 1)
             beforeCursor.composing(composing.length)
         } else {
+            if (composing.isEmpty()) beforeCursor.notComposing()
             ic.beginBatchEdit()
             // The mirror says whether the pick's space is still there; only when it knows nothing is one char read.
             if (autoSpace && TextRules.attachesToWord(text) &&
@@ -782,12 +796,16 @@ class FrogKeyboardService :
         if (composing.isNotEmpty()) {
             finishWord(autocorrect = true, separator = " ")
         } else {
-            val before = beforeCursor.known() ?: ic.getTextBeforeCursor(CONTEXT_CHARS, 0) ?: ""
+            beforeCursor.notComposing()
+            // Read once when the mirror knows nothing; the mirror keeps the read for the keys after this one.
+            val before = beforeCursor.known() ?: ic.getTextBeforeCursor(CONTEXT_CHARS, 0)
+                ?.also { beforeCursor.remember(it, CONTEXT_CHARS, beforeCursor.expectedStart) } ?: ""
             if (prefs.doubleSpacePeriod && !suggestionsOff && TouchRules.isDoubleSpace(now, lastSpaceAt) && TextRules.doubleSpaceMakesPeriod(before)) {
                 ic.deleteSurroundingText(1, 0)
                 ic.commitText(". ", 1)
                 beforeCursor.committed(". ", deletedBefore = 1)
                 doubleSpaceUndo = true
+                doubleSpaceAt = beforeCursor.expectedStart
                 lastCommittedWord = TypingContext.START
             } else {
                 lastCommittedWord = TextRules.typingContext("$before ")
@@ -855,6 +873,12 @@ class FrogKeyboardService :
         }
         val ic = currentInputConnection ?: return
         strip?.toolbarForced = false
+        // The editor may not have reported the keyboard's latest edits yet (fast typing): delete where they
+        // leave the cursor, not where the last report put it.
+        if (beforeCursor.tracking) {
+            selStart = beforeCursor.expectedStart
+            selEnd = beforeCursor.expectedEnd
+        }
         if (deleteGlidedWord(repeat)) return
         autoSpace = false
         lastCommittedWord = null
@@ -863,7 +887,9 @@ class FrogKeyboardService :
         if (repeat == 0 && doubleSpaceUndo) {
             doubleSpaceUndo = false
             lastSpaceAt = 0L
-            if (ic.getTextBeforeCursor(2, 0)?.toString() == ". ") {
+            // Only with the cursor still right after the ". ": an edit since (a pasted clip) moved it.
+            val still = !beforeCursor.tracking || beforeCursor.expectedStart == doubleSpaceAt
+            if (still && (beforeCursor.at(selStart, selEnd)?.endsWith(". ") ?: (ic.getTextBeforeCursor(2, 0)?.toString() == ". "))) {
                 ic.beginBatchEdit()
                 ic.deleteSurroundingText(2, 0)
                 ic.commitText(TouchRules.DOUBLE_SPACE_REVERT, 1)
@@ -882,8 +908,8 @@ class FrogKeyboardService :
         correction = null
         if (repeat == 0 && undo != null) {
             val expected = undo.corrected + undo.separator
-            val before = ic.getTextBeforeCursor(expected.length, 0)?.toString()
-            if (before == expected) {
+            val mirrored = beforeCursor.at(selStart, selEnd)
+            if (mirrored?.endsWith(expected) ?: (ic.getTextBeforeCursor(expected.length, 0)?.toString() == expected)) {
                 ic.beginBatchEdit()
                 ic.deleteSurroundingText(expected.length, 0)
                 ic.commitText(undo.typed + undo.separator, 1)
@@ -918,12 +944,13 @@ class FrogKeyboardService :
             requestStripRefresh()
             return
         }
+        beforeCursor.notComposing()
         if (selEnd > selStart) {
             if (repeat == 0) tapDeleteCursor = selStart
             // A selection was cut, not deleted by the run: Gboard offers no Undo for it.
             clipChip.endDeleteRun()
             ic.commitText("", 1)
-            beforeCursor.clear()
+            beforeCursor.selectionDeleted()
         } else if (TouchRules.deletesWord(repeat)) {
             val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
             val trimmed = before.trimEnd()
@@ -932,11 +959,12 @@ class FrogKeyboardService :
             if (count > 0) {
                 ic.deleteSurroundingText(count, 0)
                 recordDelete(before.substring(before.length - count), wordGone = true)
+                beforeCursor.deleted(before, count, requested = 64)
             } else {
                 clipChip.endDeleteRun()
                 ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
+                beforeCursor.clear()
             }
-            beforeCursor.clear()
         } else {
             // One whole emoji (👍🏽, 🇨🇭, 👨‍👩‍👧‍👦) or one character, deleted synchronously so the cursor and
             // selection stay in sync (no async KEYCODE_DEL race). The text before the cursor comes from
@@ -956,7 +984,7 @@ class FrogKeyboardService :
                     before.subSequence(before.length - count, before.length),
                     wordGone = DeleteUndo.reachesWordStart(before, count, atFieldStart = selStart - count <= 0),
                 )
-                beforeCursor.deleted(before, count, selStart, complete = mirrored == null && before.length < GRAPHEME_LOOKBACK)
+                if (mirrored != null) beforeCursor.deleted(count) else beforeCursor.deleted(before, count, GRAPHEME_LOOKBACK)
             }
         }
         updateAutoShift()
@@ -1305,6 +1333,7 @@ class FrogKeyboardService :
      */
     private fun startWord() {
         autoSpace = false
+        beforeCursor.notComposing()
         val head = if (lastCommittedWord == null) beforeCursor.known() else null
         composingContext = lastCommittedWord ?: head?.let(TextRules::typingContext)
         composingGlued = head != null && TextRules.inhibitsAutocorrect(head)
@@ -1369,11 +1398,12 @@ class FrogKeyboardService :
     }
 
     /**
-     * The words before [typed], from the mirror or else read once per word, and whether [typed] is glued
-     * to them ("me@gmail").
+     * The words before [typed], from the mirror or else read once per word (the mirror keeps the read), and
+     * whether [typed] is glued to them ("me@gmail").
      */
     private fun readComposingContext(typed: String): TypingContext {
         val head = beforeCursor.known() ?: currentInputConnection?.getTextBeforeCursor(CONTEXT_CHARS, 0)?.let { before ->
+            beforeCursor.readBeforeComposing(before, typed, CONTEXT_CHARS)
             if (before.endsWith(typed)) before.subSequence(0, before.length - typed.length) else before
         }
         val context = if (head == null) {
