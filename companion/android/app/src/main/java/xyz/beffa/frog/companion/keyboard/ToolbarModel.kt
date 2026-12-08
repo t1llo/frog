@@ -7,8 +7,10 @@ package xyz.beffa.frog.companion.keyboard
  *
  * [pinnable] tools can be dragged into the top bar; [inMenu] tools get a tile in the menu grid.
  * [MAC] is neither: the round button at the right end of the bar (and of the menu's top row) is
- * always the Mac button, so a Mac tile would only repeat it. It stays a tool so it can still be
- * dispatched.
+ * always the Mac button, so a Mac tile would only repeat it. [LANGUAGES] is neither too: Gboard's
+ * menu has no Languages tile, switching lives on the globe key and the space bar's long-press, and
+ * the language settings in Frog's Settings. Both stay tools so they can still be dispatched; saved
+ * bars that pinned them drop them on [ToolbarConfig.decode].
  */
 enum class ToolbarTool(val id: String, val label: String, val pinnable: Boolean = true, val inMenu: Boolean = true) {
     ONE_HANDED("one_handed", "One-handed"),
@@ -17,7 +19,7 @@ enum class ToolbarTool(val id: String, val label: String, val pinnable: Boolean 
     RESIZE("resize", "Resize"),
     EMOJI("emoji", "Emoji"),
     UNDO("undo", "Undo"),
-    LANGUAGES("languages", "Languages"),
+    LANGUAGES("languages", "Languages", pinnable = false, inMenu = false),
     MAC("mac", "Mac", pinnable = false, inMenu = false),
     CLIPBOARD("clipboard", "Clipboard"),
     SETTINGS("settings", "Settings"),
@@ -88,9 +90,9 @@ class ToolbarConfig private constructor(val pinned: List<ToolbarTool>) {
         )
 
         /**
-         * Reads a saved bar, dropping unknown, duplicate and non-pinnable ids (an old "mac") and
-         * topping it up. Only the bar is saved and the grid is derived from it, so a tool added
-         * later (Floating) appears in the grid of every saved bar.
+         * Reads a saved bar, dropping unknown, duplicate and non-pinnable ids (an old "mac" or
+         * "languages") and topping it up. Only the bar is saved and the grid is derived from it, so a
+         * tool added later (Floating) appears in the grid of every saved bar.
          */
         fun decode(raw: String?): ToolbarConfig {
             if (raw.isNullOrBlank()) return DEFAULT

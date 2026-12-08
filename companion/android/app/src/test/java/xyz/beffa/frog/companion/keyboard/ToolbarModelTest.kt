@@ -29,13 +29,13 @@ class ToolbarModelTest {
         assertEquals(
             listOf(
                 ToolbarTool.ONE_HANDED, ToolbarTool.TEXT_EDITING, ToolbarTool.FLOATING, ToolbarTool.RESIZE,
-                ToolbarTool.EMOJI, ToolbarTool.UNDO, ToolbarTool.LANGUAGES,
+                ToolbarTool.EMOJI, ToolbarTool.UNDO,
             ),
-            ToolbarTool.entries.filter { it.inMenu }.take(7),
+            ToolbarTool.entries.filter { it.inMenu }.take(6),
         )
         // One-handed and Text editing are pinned by default, so the grid starts with Floating.
         assertEquals(
-            listOf(ToolbarTool.FLOATING, ToolbarTool.RESIZE, ToolbarTool.EMOJI, ToolbarTool.UNDO, ToolbarTool.LANGUAGES),
+            listOf(ToolbarTool.FLOATING, ToolbarTool.RESIZE, ToolbarTool.EMOJI, ToolbarTool.UNDO),
             default.menuTiles,
         )
     }
@@ -50,6 +50,24 @@ class ToolbarModelTest {
         assertTrue(everyBar.isNotEmpty())
         everyBar.forEach { assertFalse(ToolbarTool.MAC in it.menuTiles) }
         assertSame(default, default.drop(ToolbarTool.MAC, ToolbarConfig.SLOTS - 1))
+    }
+
+    @Test fun languagesIsNoLongerATileAndSavedBarsDropIt() {
+        // Gboard's menu has no Languages tile; the globe and the space long-press switch languages.
+        assertFalse(ToolbarTool.LANGUAGES.inMenu)
+        assertFalse(ToolbarTool.LANGUAGES.pinnable)
+        assertFalse(ToolbarTool.LANGUAGES in default.menuTiles)
+        assertSame(default, default.drop(ToolbarTool.LANGUAGES, 0))
+        // A bar saved with Languages pinned loses it and is topped up from the default bar.
+        val saved = ToolbarConfig.decode("languages,emoji,clipboard,settings,theme")
+        assertEquals(
+            listOf(ToolbarTool.EMOJI, ToolbarTool.CLIPBOARD, ToolbarTool.SETTINGS, ToolbarTool.THEME, ToolbarTool.ONE_HANDED),
+            saved.pinned,
+        )
+        assertFalse(ToolbarTool.LANGUAGES in saved.menuTiles)
+        assertEquals("emoji,clipboard,settings,theme,one_handed", saved.encode())
+        // A bar made only of retired entries falls back to the default bar.
+        assertEquals(default, ToolbarConfig.decode("languages,mac"))
     }
 
     @Test fun floatingCanBePinnedAndDropped() {
@@ -101,7 +119,7 @@ class ToolbarModelTest {
     }
 
     @Test fun encodeDecodeRoundTrips() {
-        val custom = default.drop(ToolbarTool.EMOJI, 1).drop(ToolbarTool.LANGUAGES, 3)
+        val custom = default.drop(ToolbarTool.EMOJI, 1).drop(ToolbarTool.UNDO, 3)
         assertEquals(custom, ToolbarConfig.decode(custom.encode()))
     }
 

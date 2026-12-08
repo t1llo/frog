@@ -21,6 +21,14 @@ class ToolbarPrefs(context: Context) {
         get() = prefs.getBoolean("toolbar_customized", prefs.contains("toolbar_tools"))
         set(v) = prefs.edit().putBoolean("toolbar_customized", v).apply()
 
+    /**
+     * The features menu has shown its "Drag here to replace" tip once. Gboard shows it on the first
+     * open only (and again during drags); a bar customised before the flag existed counts as seen.
+     */
+    var menuTipShown: Boolean
+        get() = prefs.getBoolean("menu_tip_shown", toolbarCustomized)
+        set(v) = prefs.edit().putBoolean("menu_tip_shown", v).apply()
+
     var oneHanded: OneHandedSide
         get() = OneHandedSide.byId(prefs.getString("one_handed", null))
         set(v) = prefs.edit().putString("one_handed", v.id).apply()

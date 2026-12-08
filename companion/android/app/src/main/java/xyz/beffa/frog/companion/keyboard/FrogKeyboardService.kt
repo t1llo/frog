@@ -1599,8 +1599,9 @@ class FrogKeyboardService :
         toolbarConfig = config
         toolbarPrefs.toolbar = config
         strip?.tools = config.visibleIn(field)
-        // Customised once: the menu stops showing its "Drag here to replace" tip.
+        // Customised: the "Drag here to replace" tip has done its job.
         if (!toolbarPrefs.toolbarCustomized) toolbarPrefs.toolbarCustomized = true
+        if (!toolbarPrefs.menuTipShown) toolbarPrefs.menuTipShown = true
         featuresMenu?.tipEnabled = false
     }
 
@@ -1741,7 +1742,9 @@ class FrogKeyboardService :
         m.config = toolbarConfig
         m.field = field
         m.linkTone = linkTone()
-        m.tipEnabled = !toolbarPrefs.toolbarCustomized
+        // Gboard's "Drag here to replace" tip greets the first open only (drags still show it).
+        m.tipEnabled = !toolbarPrefs.menuTipShown
+        if (m.tipEnabled) toolbarPrefs.menuTipShown = true
         m.reset()
         k.visibility = View.INVISIBLE
         showPanelAnimated(m, animate)

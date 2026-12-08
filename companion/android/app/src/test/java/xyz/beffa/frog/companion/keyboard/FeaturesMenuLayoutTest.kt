@@ -35,11 +35,25 @@ class FeaturesMenuLayoutTest {
         assertEquals(1697.8f, capCentre, 0.5f)
     }
 
-    @Test fun tipShowsUntilTheBarIsCustomisedAndDuringDrags() {
-        assertTrue(FeaturesMenuLayout.showTip(customized = false, dragging = false))
-        assertFalse(FeaturesMenuLayout.showTip(customized = true, dragging = false))
-        assertTrue(FeaturesMenuLayout.showTip(customized = true, dragging = true))
-        assertTrue(FeaturesMenuLayout.showTip(customized = false, dragging = true))
+    @Test fun tipShowsOnTheFirstOpenOnlyAndDuringDrags() {
+        // The first open shows it; the service then remembers it was seen (Gboard's second open,
+        // menu dark, has no tip), whether or not the bar was customised.
+        var seen = false
+        fun open(): Boolean = FeaturesMenuLayout.showTip(seenBefore = seen, dragging = false).also { seen = true }
+        assertTrue(open())
+        assertFalse(open())
+        assertFalse(open())
+        // Every drag brings it back to name the slot under the finger.
+        assertTrue(FeaturesMenuLayout.showTip(seenBefore = true, dragging = true))
+        assertTrue(FeaturesMenuLayout.showTip(seenBefore = false, dragging = true))
+    }
+
+    @Test fun gridHasNoLanguagesTile() {
+        // Gboard's grid: Floating, Resize, Emoji, Undo after the two pinned tools; no Languages.
+        val tiles = FeaturesMenuLayout.gridTools(ToolbarConfig.DEFAULT)
+        assertFalse(ToolbarTool.LANGUAGES in tiles)
+        assertFalse(ToolbarTool.MAC in tiles)
+        assertEquals(listOf(ToolbarTool.FLOATING, ToolbarTool.RESIZE, ToolbarTool.EMOJI, ToolbarTool.UNDO), tiles.take(4))
     }
 
     @Test fun tipStaysInsideTheMenuAndPointsAtItsSlot() {
