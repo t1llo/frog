@@ -175,8 +175,9 @@ class FrogKeyboardService :
     private var status = CompanionStatus(false, null, Link.OFFLINE)
     private var history: List<HistoryItem> = emptyList()
     /**
-     * The newest clip from either side, offered in the strip until tapped, until typing starts or
-     * until it goes stale. After a tap it turns into Gboard's "Undo" chip for the paste ([undo]).
+     * The newest clip from either side, offered once per copy as Gboard does: until pasted, deleted,
+     * replaced, pushed out by an Undo chip or stale ([ClipChipState]). After a tap it turns into
+     * Gboard's "Undo" chip for the paste.
      */
     private val clipChip = ClipChipState()
     /** Wakes the strip when its chip changes by itself: a clip expires or a delete's Undo shows up. */
@@ -486,7 +487,8 @@ class FrogKeyboardService :
             setInputView(onCreateInputView())
         }
         stripField = StripModeRules.FieldInfo(info.inputType)
-        clipChip.endDeleteRun()
+        // The clip on offer follows into the new field (Gboard); an Undo stays with the old one.
+        clipChip.onNewField()
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
         val variation = info.inputType and InputType.TYPE_MASK_VARIATION
         val flags = info.inputType and InputType.TYPE_MASK_FLAGS
@@ -673,8 +675,8 @@ class FrogKeyboardService :
         val ic = currentInputConnection ?: return
         strip?.toolbarForced = false
         val glideBatch = settleGlide(text)
-        // Dismiss the paste chip once typing begins, just like Gboard.
-        clipChip.clear()
+        // Typing ends a paste's Undo; the clip on offer waits behind the suggestions, as on Gboard.
+        clipChip.onInput()
         correction = null
         doubleSpaceUndo = false
         val isWord = text.length == 1 && TextRules.isWordChar(text[0]) && field != FieldKind.NUMBER && field != FieldKind.PHONE
@@ -1443,13 +1445,14 @@ class FrogKeyboardService :
 
     private fun rebuildStrip() {
         val s = strip ?: return
-        val chipShown = refreshToolbar(s)
+        val undoShown = refreshToolbar(s)
         updatePadStrip()
 
         val typed = composing.toString()
         if (typed.isEmpty()) composingContext = null
         val glided = glideStripSlots()
-        val query = if (glided == null && (typed.isNotEmpty() || !chipShown)) suggestionQuery(typed) else null
+        // Next-word predictions hide a clip on offer (Gboard's nextword scene) but not an Undo chip.
+        val query = if (glided == null && (typed.isNotEmpty() || !undoShown)) suggestionQuery(typed) else null
         stripQuery = query
         if (glided != null) {
             // Glide: the live guess while gliding, then the glided word's alternatives and emoji.
@@ -1464,7 +1467,7 @@ class FrogKeyboardService :
 
     /**
      * The bar's own state: pinned tools for this field, the Mac button's tone, the number row of a
-     * password field and the chip (a recent clip, or Undo). Returns whether a chip is on offer, which
+     * password field and the chip (a recent clip, or Undo). Returns whether an Undo chip is up, which
      * hides next-word predictions.
      */
     private fun refreshToolbar(s: Strip): Boolean {
@@ -1483,7 +1486,7 @@ class FrogKeyboardService :
         s.chip = chip
         s.removeCallbacks(chipTimer)
         clipChip.msUntilChange(now)?.let { s.postDelayed(chipTimer, it) }
-        return chip != null
+        return chip?.kind == Strip.ChipKind.UNDO
     }
 
     /** Green while the paired Mac is connected, amber while Frog is looking for it. */
@@ -1888,8 +1891,6 @@ class FrogKeyboardService :
             composing.clear()
         }
         p.fixedHeight = k.height
-        // The clip is in the panel now; Gboard drops the bar's suggestion once it was opened.
-        clipChip.dropOffer()
         strip?.activePanel = Strip.ActivePanel.CLIPBOARD
         refreshClipPanel(resetManage = true)
         k.visibility = View.INVISIBLE
@@ -2259,7 +2260,7 @@ class FrogKeyboardService :
 
     override fun onGlideStart() {
         strip?.toolbarForced = false
-        clipChip.clear()
+        clipChip.onInput()
         glideLive = emptyList()
         requestGlideContext()
     }

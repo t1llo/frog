@@ -70,8 +70,12 @@ object StripModeRules {
     /** Grid and Mac buttons: hidden in password fields (Gboard shows only the digits or the chip there). */
     fun showsSideButtons(mode: StripMode, password: Boolean): Boolean = mode == StripMode.PANEL_HEADER || !password
 
-    /** Stand-alone pads show only the keys unless a clip or a login is waiting. */
-    fun collapses(mode: StripMode, pad: Boolean): Boolean = pad && mode == StripMode.TOOLBAR
+    /**
+     * Stand-alone pads show only the keys unless a login is waiting: Gboard's number and phone pads
+     * offer no clip, number row or toolbar (rest_number, rest_phone with a clip on offer).
+     */
+    fun collapses(mode: StripMode, pad: Boolean): Boolean =
+        pad && mode != StripMode.AUTOFILL && mode != StripMode.PANEL_HEADER
 
     /** True when the slots hold something to draw: a toolbar shows instead of three empty slots. */
     fun hasWords(words: List<String>, emoji: List<String>): Boolean {
