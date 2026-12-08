@@ -322,13 +322,7 @@ class FrogKeyboardService :
         // Password-manager chips sit on the strip's content row between left grid and right clipboard pill.
         val stripBox = FrameLayout(this).apply {
             addView(stripView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            addView(
-                autofillRow,
-                FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (theme.stripRowCenter * 2f).toInt()).apply {
-                    marginStart = theme.dp(46f).toInt()
-                    marginEnd = theme.dp(46f).toInt()
-                },
-            )
+            addView(autofillRow, AutofillRow.layoutParams(theme))
         }
         stripBoxRef = stripBox
         val column = LinearLayout(this).apply {
