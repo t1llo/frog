@@ -173,11 +173,13 @@ object ToolbarIcons {
                 fill.moveTo(21.8f, 12f); fill.lineTo(17.8f, 8.4f); fill.lineTo(17.8f, 15.6f); fill.close()
             }
             Kind.RESIZE -> {
-                corners(stroke)
-                fill.addCircle(12f, 4f, 1.1f, Path.Direction.CW)
-                fill.addCircle(12f, 20f, 1.1f, Path.Direction.CW)
-                fill.addCircle(4f, 12f, 1.1f, Path.Direction.CW)
-                fill.addCircle(20f, 12f, 1.1f, Path.Direction.CW)
+                // A wide rounded frame with L marks in two opposite corners: the keyboard's edges
+                // moving. 60 x 50 px on the menu's 20 dp tile at 3x, like Gboard's Resize tile.
+                rr(1f, 3f, 23f, 21f, 1.4f)
+                fill.addRect(4.6f, 6.6f, 10f, 8.6f, Path.Direction.CW)
+                fill.addRect(4.6f, 8.6f, 6.6f, 12f, Path.Direction.CW)
+                fill.addRect(14f, 15.4f, 19.4f, 17.4f, Path.Direction.CW)
+                fill.addRect(17.4f, 12f, 19.4f, 15.4f, Path.Direction.CW)
             }
             Kind.SELECT_ALL -> {
                 corners(stroke)
