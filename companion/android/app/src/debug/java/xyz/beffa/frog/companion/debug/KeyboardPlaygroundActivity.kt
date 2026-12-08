@@ -31,6 +31,8 @@ import xyz.beffa.frog.companion.keyboard.KeyboardDemo
  *     adb shell am start -n com.tillo.frogcompanion/xyz.beffa.frog.companion.debug.KeyboardPlaygroundActivity \
  *         --es field text --es copy 'Meeting at 5pm|Call Anna back'
  *
+ * A prefilled field (`--es text '...'`, cursor at the end), e.g. to record a long held delete.
+ *
  * Password-manager chips without a password manager ([DemoAutofillService]):
  *
  *     adb shell settings put secure autofill_service com.tillo.frogcompanion/xyz.beffa.frog.companion.debug.DemoAutofillService
@@ -71,6 +73,8 @@ class KeyboardPlaygroundActivity : Activity() {
                 minLines = 3
             }
         }
+        // `--es text '...'`: starts the field with this text and the cursor at its end (no key events).
+        intent.getStringExtra("text")?.let { edit.setText(it); edit.setSelection(it.length) }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             fitsSystemWindows = true
