@@ -307,7 +307,7 @@ class LabelMetricsTest {
      */
     @Test
     fun symbolsAndPadDigitsShiftToGboardsInk() {
-        assertEquals(-1f, KeyLabels.symbolsGlyphDx("6"), 0f)
+        assertEquals(-1f, KeyLabels.symbolsGlyphDx("8"), 0f)
         assertEquals(1f, KeyLabels.symbolsGlyphDx("#"), 0f)
         assertEquals(0f, KeyLabels.symbolsGlyphDx("1"), 0f)
         assertEquals(-1f, KeyLabels.padGlyphDx("3"), 0f)
@@ -331,7 +331,7 @@ class LabelMetricsTest {
     @Test
     fun glyphShiftsApplyOnlyOnTheirOwnPage() {
         assertEquals(1.5f, KeyLabels.glyphShiftDx("k", "letters", pad = false, fittedFace = true), 0f)
-        assertEquals(-1f, KeyLabels.glyphShiftDx("6", "symbols", pad = false, fittedFace = true), 0f)
+        assertEquals(-1f, KeyLabels.glyphShiftDx("8", "symbols", pad = false, fittedFace = true), 0f)
         assertEquals(1f, KeyLabels.glyphShiftDx("®", "more", pad = false, fittedFace = true), 0f)
         assertEquals(-1f, KeyLabels.glyphShiftDx("3", "numbers", pad = true, fittedFace = true), 0f)
         for (d in "1234567890".map { it.toString() }) {

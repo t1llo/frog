@@ -286,20 +286,21 @@ object KeyLabels {
 
     /**
      * [letterGlyphDx] for the symbols pages: whole-pixel moves onto Gboard's ink (r04 symbols and
-     * symbols2 captures). Not for the letters page's number row, which was never measured.
+     * symbols2 captures). Not for the letters page's number row, which was never measured. 2, 6, 7
+     * and 9 are [VectorDigits], placed by their fit.
      */
     fun symbolsGlyphDx(label: String): Float = when (label) {
-        "5", "6", "7", "8", "*", "/", "÷", "\\" -> -1f
+        "5", "8", "*", "/", "÷", "\\" -> -1f
         "#", "'", "!", "•", "§", "]", "®" -> 1f
         else -> 0f
     }
 
     /**
      * [letterGlyphDx] for the number and phone pads, whose digits sit about a pixel right of Gboard's (the
-     * pads' own ink centres; "5" lands within half a pixel, "9" is off by its shape, not its place).
+     * pads' own ink centres; "5" lands within half a pixel). 2, 6, 7 and 9 are [VectorDigits], placed by their fit.
      */
     fun padGlyphDx(label: String): Float = when (label) {
-        "1", "2", "3", "4", "6", "7", "8", "0" -> -1f
+        "1", "3", "4", "8", "0" -> -1f
         else -> 0f
     }
 
@@ -370,6 +371,13 @@ object KeyLabels {
         KeyGlyphs.Glyph.SEMICOLON -> if (dark) 0.3f else 0f
         KeyGlyphs.Glyph.PI -> if (dark) 0.3f else 0f
         KeyGlyphs.Glyph.DELTA -> if (dark) 0.2f else 0f
+        KeyGlyphs.Glyph.DIGIT_2 -> if (dark) 0.4f else 0f
+        KeyGlyphs.Glyph.DIGIT_6, KeyGlyphs.Glyph.DIGIT_7, KeyGlyphs.Glyph.DIGIT_9 -> if (dark) 0.35f else 0f
+        // The pads' at their 1.3x: 0.3, 0.2, 0.35 and 0.3 px fitted at 50 px caps.
+        KeyGlyphs.Glyph.PAD_DIGIT_2 -> if (dark) 0.39f else 0f
+        KeyGlyphs.Glyph.PAD_DIGIT_6 -> if (dark) 0.26f else 0f
+        KeyGlyphs.Glyph.PAD_DIGIT_7 -> if (dark) 0.455f else 0f
+        KeyGlyphs.Glyph.PAD_DIGIT_9 -> if (dark) 0.39f else 0f
         else -> 0f
     }
 

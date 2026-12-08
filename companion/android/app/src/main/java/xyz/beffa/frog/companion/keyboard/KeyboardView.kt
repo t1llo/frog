@@ -550,6 +550,12 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
      * the key, everything else (capitals, digits, symbols, punctuation) centres the cap height, so
      * commas, periods and underscores land where the font puts them rather than in the middle.
      */
+    /** A [VectorDigits] digit centred at ([x], [cy]), scaled with the label's cap height like the text it replaces. */
+    private fun drawVectorDigit(canvas: Canvas, digit: KeyGlyphs.Glyph, x: Float, cy: Float) {
+        val unit = text.letterCap / if (layout.padStyle) VectorDigits.PAD_CAP else VectorDigits.SYMBOLS_CAP
+        KeyGlyphs.draw(canvas, digit, x, cy, unit, labelPaint.color, iconPaint, KeyLabels.textGlyphWeight(digit, theme.dark))
+    }
+
     private fun drawCharKey(canvas: Canvas, slot: Slot, special: Boolean, cx: Float, cy: Float, alpha: Int) {
         val key = slot.key
         val shifted = shift != ShiftState.OFF
@@ -619,12 +625,22 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             labelPaint.textSize = text.letterSize * text.copyrightScale
             canvas.drawText(label, cx, cy + KeyLabels.copyrightBaseline(text.letterCap, text.letterSize, text.copyrightRise), labelPaint)
         } else if (sub == null) {
-            val dy = if (lower || layout.padStyle) 0f else KeyLabels.glyphShiftDy(label, layout.name, theme.keyLabelsFitted) * unit * scale
-            canvas.drawText(label, cx + inkDx, baseline + dy, labelPaint)
+            val digit = VectorDigits.glyphFor(label, layout.name, layout.padStyle, theme.keyLabelsFitted)
+            if (digit != null) {
+                drawVectorDigit(canvas, digit, cx, cy)
+            } else {
+                val dy = if (lower || layout.padStyle) 0f else KeyLabels.glyphShiftDy(label, layout.name, theme.keyLabelsFitted) * unit * scale
+                canvas.drawText(label, cx + inkDx, baseline + dy, labelPaint)
+            }
         } else {
             // Phone pad: digit left of centre ("1" too), its letters right of it in the hint colour (the
             // larger + in the digit's colour).
-            canvas.drawText(label, KeyLabels.padDigitX(cx, label, unit) + inkDx, baseline, labelPaint)
+            val digit = VectorDigits.glyphFor(label, layout.name, layout.padStyle, theme.keyLabelsFitted)
+            if (digit != null) {
+                drawVectorDigit(canvas, digit, KeyLabels.padDigitX(cx, label, unit), cy)
+            } else {
+                canvas.drawText(label, KeyLabels.padDigitX(cx, label, unit) + inkDx, baseline, labelPaint)
+            }
             if (sub == "+") {
                 labelPaint.textSize = text.plusSize
                 canvas.drawText(sub, KeyLabels.padCaptionX(cx, unit), cy + text.plusBaselineDy, labelPaint)
