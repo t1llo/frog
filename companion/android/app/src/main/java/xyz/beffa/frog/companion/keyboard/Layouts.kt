@@ -53,6 +53,30 @@ data class KeyboardLayout(
     val units: Float = rows.indices.maxOf { i -> rows[i].sumOf { it.width.toDouble() }.toFloat() + 2 * indent[i] }
 }
 
+/** What a long-press choice that runs an action instead of typing does (Gboard's comma-key panel). */
+enum class ShortcutKind { EMOJI, ONE_HANDED, SETTINGS }
+
+/**
+ * Long-press choices are strings ([Key.more]); an action choice is a private-use marker followed by
+ * its [ShortcutKind] name, so it can never be typed and passes through the touch machine unchanged
+ * (its upper case is itself, so Shift leaves it alone too).
+ */
+object Choice {
+    private const val SHORTCUT_MARK = ''
+
+    fun shortcut(kind: ShortcutKind): String = SHORTCUT_MARK + kind.name
+
+    /** The action [choice] stands for, or null when it is text to type. Allocates nothing. */
+    fun shortcutOf(choice: String): ShortcutKind? {
+        if (choice.length < 2 || choice[0] != SHORTCUT_MARK) return null
+        for (kind in ShortcutKind.entries) {
+            val name = kind.name
+            if (choice.length == name.length + 1 && choice.regionMatches(1, name, 0, name.length)) return kind
+        }
+        return null
+    }
+}
+
 /** How the editor wants its text, from EditorInfo, reduced to what changes the keyboard. */
 enum class FieldKind { TEXT, EMAIL, URL, NUMBER, PHONE, PASSWORD }
 
@@ -254,6 +278,13 @@ object Layouts {
         "y" to "ÿ ý",
         "ä" to "à á â æ", "ö" to "ò ó ô œ ø", "ü" to "ù ú û", "ñ" to "n ń",
     )
+
+    /** The comma key's long-press panel: Gboard's shortcuts, with emoji only where the emoji key is hidden. */
+    private fun commaShortcuts(withEmoji: Boolean): String = buildList {
+        if (withEmoji) add(Choice.shortcut(ShortcutKind.EMOJI))
+        add(Choice.shortcut(ShortcutKind.ONE_HANDED))
+        add(Choice.shortcut(ShortcutKind.SETTINGS))
+    }.joinToString(" ")
     private val digits = "1234567890"
 
     private fun letterRow(letters: String, withDigits: Boolean, languages: List<SuggestionLanguage>) = letters.mapIndexed { i, c ->
@@ -275,30 +306,33 @@ object Layouts {
         showLanguageKey: Boolean = false,
         numpadToggle: Boolean = false,
     ): List<Key> {
+        // Letters: Gboard's globe takes the emoji key's place once two or more languages are on, and
+        // the comma's long-press then offers emoji. Symbol pages keep their 12/34 key beside the globe.
+        val globeForEmoji = showLanguageKey && !numpadToggle
+        val emojiKey = !numpadToggle && !globeForEmoji && field != FieldKind.PASSWORD
         val left = when (field) {
             FieldKind.EMAIL -> Key.char("@", more = ",")
             FieldKind.URL -> Key.char("/", more = ", :")
-            else -> Key.char(",", more = "@ /")
+            else -> Key.char(",", more = commaShortcuts(withEmoji = !emojiKey && field != FieldKind.PASSWORD))
         }
         val period = when (field) {
             FieldKind.EMAIL, FieldKind.URL -> Key.char(".", more = ".com .org .net - _")
             // Gboard's 2 x 8 punctuation panel; MoreKeysPanel puts "," above the finger and the rest around it.
             else -> Key.char(".", more = ", ? ! # ) ( / ; ' @ : - \" + % &")
         }
-        // Passwords get no emoji key (except symbols layout which shows the 12/34 numpad key).
-        val hasCenterAction = numpadToggle || field != FieldKind.PASSWORD
-        val fixed = toOther.width + left.width +
-            (if (showLanguageKey) 1f else 0f) +
-            (if (hasCenterAction) 1f else 0f) +
-            period.width + 1.5f
+        val centre: List<Key> = when {
+            numpadToggle -> listOfNotNull(Key(KeyType.LANGUAGE).takeIf { showLanguageKey }, Key(KeyType.TO_NUMBERS, "1234"))
+            globeForEmoji -> listOf(Key(KeyType.LANGUAGE))
+            emojiKey -> listOf(Key(KeyType.EMOJI))
+            // Passwords get no emoji key.
+            else -> emptyList()
+        }
+        val fixed = toOther.width + left.width + centre.sumOf { it.width.toDouble() }.toFloat() + period.width + 1.5f
         val spaceWidth = totalUnits - fixed
         return buildList {
             add(toOther)
             add(left)
-            if (showLanguageKey) add(Key(KeyType.LANGUAGE))
-            if (hasCenterAction) {
-                add(if (numpadToggle) Key(KeyType.TO_NUMBERS, "1234") else Key(KeyType.EMOJI))
-            }
+            addAll(centre)
             add(Key(KeyType.SPACE, width = spaceWidth))
             add(period)
             add(Key(KeyType.ENTER, width = 1.5f))

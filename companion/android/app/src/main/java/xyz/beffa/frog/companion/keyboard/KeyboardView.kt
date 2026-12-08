@@ -56,6 +56,8 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         /** The space bar became a cursor trackpad, and stopped being one. */
         fun onCursorDragStart() {}
         fun onCursorDragEnd() {}
+        /** An action cell of a long-press panel was chosen (the comma key's emoji, one-handed and settings). */
+        fun onShortcut(kind: ShortcutKind) {}
     }
 
     /** Draws lingering key previews and 2-row accent popups above the keys and strip. */
@@ -526,6 +528,10 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             listener.onKeyReleaseFeedback()
         }
         override fun commitChoice(text: String) {
+            Choice.shortcutOf(text)?.let {
+                listener.onShortcut(it)
+                return
+            }
             listener.onText(display(text))
             listener.onKeyReleaseFeedback()
         }
