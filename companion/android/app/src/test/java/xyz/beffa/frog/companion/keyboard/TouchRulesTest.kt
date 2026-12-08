@@ -51,6 +51,18 @@ class TouchRulesTest {
         assertEquals("  ", TouchRules.DOUBLE_SPACE_REVERT)
     }
 
+    @Test fun longPressTimingsAreGboards() {
+        assertEquals(300L, cfg.longPressMs)
+        // Space opens the language card only with 2+ languages (the service turns it on), after 500 ms.
+        assertFalse(cfg.spaceLongPressEnabled)
+        assertEquals(500L, cfg.spaceLongPressMs)
+        // A drag starts before the trackpad does: slop 8 dp, trackpad 12 dp.
+        val dense = TouchConfig(density = 3f)
+        assertEquals(24f, dense.touchSlop, 0.001f)
+        assertEquals(36f, dense.trackpadStart, 0.001f)
+        assertTrue(dense.touchSlop < dense.trackpadStart)
+    }
+
     @Test fun previewPopsLingersAndShrinksAway() {
         // Shown at 0: 98% then full size after 17 ms.
         assertEquals(0.98f, PreviewTiming.scale(0, shownAt = 0, releasedAt = 0), 0.001f)
