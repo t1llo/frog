@@ -293,4 +293,28 @@ class LabelMetricsTest {
         // Never more than Gboard's largest measured offset.
         for (c in ('a'..'z') + ('A'..'Z')) assert(kotlin.math.abs(KeyLabels.glyphDx(c.toString())) <= 2.5f)
     }
+
+    /**
+     * Symbols-page and pad glyphs move whole pixels onto Gboard's ink (r04 symbols, symbols2,
+     * rest_number and rest_phone, both themes): "#" 0.84 -> 0.90 unaligned IoU, "®" 0.59 -> 0.79,
+     * pad "3" 0.76 -> 0.89. Labels draw at whole pixels, so anything smaller would be lost.
+     */
+    @Test
+    fun symbolsAndPadDigitsShiftToGboardsInk() {
+        assertEquals(-1f, KeyLabels.glyphDx("6"), 0f)
+        assertEquals(1f, KeyLabels.glyphDx("#"), 0f)
+        assertEquals(0f, KeyLabels.glyphDx("1"), 0f)
+        assertEquals(-1f, KeyLabels.padGlyphDx("3"), 0f)
+        assertEquals(0f, KeyLabels.padGlyphDx("9"), 0f)
+        // Pads don't take the letters' and symbols' table, nor the symbols' theirs.
+        assertEquals(0f, KeyLabels.padGlyphDx("k"), 0f)
+        assertEquals(1f, KeyLabels.glyphDy("("), 0f)
+        assertEquals(2f, KeyLabels.glyphDy("®"), 0f)
+        assertEquals(-1f, KeyLabels.glyphDy("\""), 0f)
+        assertEquals(KeyLabels.CENT_DY, KeyLabels.glyphDy("¢"), 0f)
+        for (s in listOf("a", "A", "1", "?", "")) assertEquals(s, 0f, KeyLabels.glyphDy(s), 0f)
+        for (s in "1234567890@#\$_&-+()/*\"':;!?~`|•√π÷×§∆£¢€¥^°={}\\%©®™✓[]".map { it.toString() }) {
+            assert(kotlin.math.abs(KeyLabels.glyphDx(s)) <= 1f && kotlin.math.abs(KeyLabels.glyphDy(s)) <= 2f) { s }
+        }
+    }
 }

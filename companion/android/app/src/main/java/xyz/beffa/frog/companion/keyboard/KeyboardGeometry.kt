@@ -281,6 +281,30 @@ object KeyLabels {
         "H", "N" -> 0.75f
         "P", "U" -> -0.75f
         "T" -> -0.5f
+        // Symbols pages: whole-pixel moves onto Gboard's ink (r04 symbols and symbols2 captures).
+        "5", "6", "7", "8", "*", "/", "÷", "\\" -> -1f
+        "#", "'", "!", "•", "§", "]", "®" -> 1f
+        else -> 0f
+    }
+
+    /**
+     * [glyphDx] for the number and phone pads, whose digits sit about a pixel right of Gboard's (the
+     * pads' own ink centres; "5" lands within half a pixel, "9" is off by its shape, not its place).
+     */
+    fun padGlyphDx(label: String): Float = when (label) {
+        "1", "2", "3", "4", "6", "7", "8", "0" -> -1f
+        else -> 0f
+    }
+
+    /**
+     * How far lower (reference px) a symbols-page glyph is drawn than the cap-centred baseline puts
+     * it: whole-pixel moves onto Gboard's ink, measured like [glyphDx] (the key font's ¢ sits low).
+     */
+    fun glyphDy(label: String): Float = when (label) {
+        "@", "(", ")", "~", "°", "§", "™" -> 1f
+        "®" -> 2f
+        "\"" -> -1f
+        "¢" -> CENT_DY
         else -> 0f
     }
 

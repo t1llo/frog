@@ -374,8 +374,9 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             slot.lowercaseLetter = base.length == 1 && base[0].isLowerCase()
             slot.upperLetter = base.length == 1 && slot.upper.length == 1 && slot.upper[0].isUpperCase()
             if (key.type == KeyType.CHAR) {
-                labelInkDx[slot.row][slot.col] = inkCentreDx(slot.label) * inkScale + KeyLabels.glyphDx(slot.label) * text.glyphUnit
-                upperInkDx[slot.row][slot.col] = inkCentreDx(slot.upper) * inkScale + KeyLabels.glyphDx(slot.upper) * text.glyphUnit
+                val dx = if (layout.padStyle) KeyLabels::padGlyphDx else KeyLabels::glyphDx
+                labelInkDx[slot.row][slot.col] = inkCentreDx(slot.label) * inkScale + dx(slot.label) * text.glyphUnit
+                upperInkDx[slot.row][slot.col] = inkCentreDx(slot.upper) * inkScale + dx(slot.upper) * text.glyphUnit
             }
             slot.hintDx = key.hint?.let { hint ->
                 // Right-align the glyph's ink, not its advance, 6.5 reference px inside the face (less
@@ -616,7 +617,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
             labelPaint.textSize = text.letterSize * text.copyrightScale
             canvas.drawText(label, cx, cy + text.letterCap / 2f + text.copyrightRise * text.letterSize, labelPaint)
         } else if (sub == null) {
-            val dy = if (label == "¢") KeyLabels.CENT_DY * unit else 0f
+            val dy = if (lower || layout.padStyle) 0f else KeyLabels.glyphDy(label) * unit * scale
             canvas.drawText(label, cx + inkDx, baseline + dy, labelPaint)
         } else {
             // Phone pad: digit left of centre ("1" too), its letters right of it in the hint colour (the
