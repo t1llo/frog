@@ -103,7 +103,11 @@ object ClipPanelModel {
     fun cardHeightDp(lines: Int, firstBaselineDp: Float): Float =
         firstBaselineDp + (lines.coerceAtLeast(1) - 1) * LINE_PITCH_DP + CARD_BOTTOM_DP
 
-    enum class TipIcon { TOGGLE, CLIP, PIN, EDIT, MAC }
+    /** The most clips the panel lists (the Mac page's "FROM YOUR MAC" too). */
+    const val MAX_CLIPS = 40
+
+    /** [PAIR] is the Mac page's, for pairing a Mac. */
+    enum class TipIcon { TOGGLE, CLIP, PIN, EDIT, MAC, PAIR }
     data class Tip(val icon: TipIcon, val text: String)
 
     /**
@@ -152,6 +156,7 @@ object ClipPanelModel {
  * the tips; otherwise the pinned and recent clips as a staggered 2-column grid, the tips below them. Tap pastes and keeps
  * the panel open, touch and hold offers Pin / Delete (plus Frog's "Send to Mac"), and the pencil
  * selects several clips for the header's pin and delete. Clips from the Mac carry the green Mac glyph.
+ * [showMac] turns the same panel into Frog's Mac page ([MacPageModel]), so it reads as the clipboard.
  */
 @SuppressLint("ViewConstructor")
 class ClipPanel(
@@ -170,11 +175,15 @@ class ClipPanel(
         fun onSendClipToMac(entry: ClipEntry) {}
         /** Edit mode's selection changed; the header shows the count. */
         fun onClipSelectionChanged(count: Int) {}
+        /** The Mac page ([showMac]): its send tile, pair pill or a Mac clip was tapped. */
+        fun onMacTap(tap: MacPageModel.Tap) {}
     }
 
     private var entries: List<ClipEntry> = emptyList()
     private var enabled = true
     private var paired = false
+    /** Set while this panel is the Mac page ([showMac]) rather than the clipboard. */
+    private var mac: MacPageModel.Page? = null
 
     var editing = false
         private set
@@ -209,6 +218,9 @@ class ClipPanel(
         textSize = theme.sp(ClipPanelModel.TEXT_SP)
         color = theme.ink
     }
+    /** A disabled tile's text (the Mac page's send tile with nothing to send): Material's 38 % ink. */
+    private val disabledInk = ColorUtils.setAlphaComponent(theme.ink, 0x61)
+    private val disabledTilePaint = TextPaint(tilePaint).apply { color = disabledInk }
     /** "RECENT", "TIPS": 12 sp caps, spaced out, in Material's outline tone (#757780 / #8F9099). */
     private val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = theme.keyFace
@@ -264,6 +276,7 @@ class ClipPanel(
         enabled: Boolean = true,
         paired: Boolean = false,
     ) {
+        this.mac = null
         this.entries = items.take(MAX_ITEMS)
         this.enabled = enabled
         this.paired = paired
@@ -288,7 +301,30 @@ class ClipPanel(
 
     fun selectedEntries(): List<ClipEntry> = entries.filter { it.id in selected }
 
+    /**
+     * Shows Frog's Mac page ([MacPageModel]) in this panel's own language: its labels, the send tile and
+     * the Mac's clips as clipboard tiles in the two-column grid, and tips. Taps go to
+     * [Listener.onMacTap]; there is no edit mode or touch-and-hold menu here. [resetScroll] on a fresh open.
+     */
+    fun showMac(page: MacPageModel.Page, resetScroll: Boolean = false) {
+        // A refresh that changes nothing (a link or history emission) keeps the tiles as they are.
+        if (!resetScroll && page == mac) return
+        mac = page
+        entries = page.macClips.take(MAX_ITEMS)
+        enabled = true
+        paired = page.paired
+        editing = false
+        selected.clear()
+        if (resetScroll) scroll.scrollTo(0, 0)
+        hideMenu()
+        render()
+    }
+
     private fun render() {
+        mac?.let {
+            renderMac(it)
+            return
+        }
         content.removeAllViews()
         val pinned = if (enabled) entries.filter { it.pinned } else emptyList()
         val recent = if (enabled) entries.filter { !it.pinned } else emptyList()
@@ -312,6 +348,81 @@ class ClipPanel(
         }
     }
 
+    /** The Mac page, top to bottom, as [MacPageModel.layout] lays it out. */
+    private fun renderMac(page: MacPageModel.Page) {
+        content.removeAllViews()
+        for (block in MacPageModel.layout(page)) {
+            when (block) {
+                is MacPageModel.Block.Label -> content.addView(LabelView(block.text, theme.dp(block.topGapDp)))
+                MacPageModel.Block.PairPill -> content.addView(pairPill())
+                is MacPageModel.Block.Grid -> content.addView(grid(block.tiles.map(::macTile), labelled = true))
+            }
+        }
+    }
+
+    private fun macTile(tile: MacPageModel.Tile): TileView = when (tile) {
+        is MacPageModel.Tile.Send -> sendTile(tile)
+        is MacPageModel.Tile.Clip -> clipTile(tile.entry)
+        is MacPageModel.Tile.TipCard -> tipTile(tile.tip)
+    }
+
+    /**
+     * "SEND TO MAC": a clip tile holding what is on the clipboard now (two lines at most) with the
+     * send glyph where a clip's badges go; a tap sends it. With nothing to send it is drawn disabled.
+     */
+    private fun sendTile(tile: MacPageModel.Tile.Send): TileView {
+        val tap = tile.tap
+        val clip = tile.text.takeIf { tap != null }
+        return TileView(
+            tile.text,
+            null,
+            null,
+            maxLines = MacPageModel.SEND_MAX_LINES,
+            paint = if (tap != null) tilePaint else disabledTilePaint,
+            sendBadge = true,
+        ).apply {
+            background = tileBackground(selected = false, ripple = tap != null)
+            isEnabled = tap != null
+            contentDescription = if (clip != null) "Send to Mac: ${clip.take(80)}" else MacPageModel.NO_CLIP_TEXT
+            if (tap != null) {
+                isClickable = true
+                setOnClickListener {
+                    tick(this)
+                    listener.onMacTap(tap)
+                }
+            }
+        }
+    }
+
+    /**
+     * The Mac page's "Pair a Mac": Gboard's tonal pill (the "Turn on clipboard" one: 34 dp, 14 sp medium,
+     * 24 dp each side) in the panels' secondary container colour, on the tiles' left edge.
+     */
+    private fun pairPill(): View = TextView(context).apply {
+        text = MacPageModel.PAIR_LABEL
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, theme.sp(14f))
+        typeface = theme.keyMediumFace
+        setTextColor(ColorUtils.blendARGB(theme.accent, theme.ink, 0.35f))
+        includeFontPadding = false
+        gravity = Gravity.CENTER
+        val ph = theme.dp(24f).roundToInt()
+        setPadding(ph, 0, ph, 0)
+        val pill = GradientDrawable().apply {
+            cornerRadius = theme.dp(PILL_HEIGHT_DP / 2f)
+            setColor(theme.panelTonal)
+        }
+        background = RippleDrawable(ColorStateList.valueOf(theme.pressedPanelTonal), pill, null)
+        isClickable = true
+        setOnClickListener {
+            tick(this)
+            listener.onMacTap(MacPageModel.Tap.Pair)
+        }
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, theme.dp(PILL_HEIGHT_DP).roundToInt()).apply {
+            leftMargin = gridMargin.roundToInt()
+            topMargin = theme.dp(ClipPanelModel.LABEL_FIRST_BASELINE_DP).roundToInt()
+        }
+    }
+
     // region pieces
 
     private fun grid(tiles: List<TileView>, labelled: Boolean): View = StaggeredGrid().apply {
@@ -326,29 +437,38 @@ class ClipPanel(
         background = tileBackground(selected = false, ripple = false)
     }
 
-    private fun clipTile(entry: ClipEntry): TileView = TileView(entry.text.orEmpty().trim().take(PREVIEW_CHARS), null, entry).apply {
-        isSelectedClip = entry.id in selected
-        background = tileBackground(isSelectedClip, ripple = true)
-        isClickable = true
-        isLongClickable = true
-        contentDescription = if (entry.isImage) entry.imageName ?: "Image" else entry.text?.take(80)
-        setOnClickListener {
-            tick(this)
-            if (editing) {
-                if (!selected.remove(entry.id)) selected.add(entry.id)
-                isSelectedClip = entry.id in selected
-                background = tileBackground(isSelectedClip, ripple = true)
-                listener.onClipSelectionChanged(selected.size)
-            } else {
-                listener.onPickClip(entry)
+    private fun clipTile(entry: ClipEntry): TileView {
+        // On the Mac page every clip is the Mac's: no Mac badge (its label says so), no edit mode and
+        // no touch-and-hold menu; a tap pastes, exactly like a clipboard tile's.
+        val macPage = mac != null
+        return TileView(entry.text.orEmpty().trim().take(PREVIEW_CHARS), null, entry, macBadge = !macPage).apply {
+            isSelectedClip = entry.id in selected
+            background = tileBackground(isSelectedClip, ripple = true)
+            isClickable = true
+            contentDescription = if (entry.isImage) entry.imageName ?: "Image" else entry.text?.take(80)
+            setOnClickListener {
+                tick(this)
+                if (macPage) {
+                    listener.onMacTap(MacPageModel.clipTap(entry))
+                } else if (editing) {
+                    if (!selected.remove(entry.id)) selected.add(entry.id)
+                    isSelectedClip = entry.id in selected
+                    background = tileBackground(isSelectedClip, ripple = true)
+                    listener.onClipSelectionChanged(selected.size)
+                } else {
+                    listener.onPickClip(entry)
+                }
             }
+            if (!macPage) {
+                isLongClickable = true
+                setOnLongClickListener {
+                    if (theme.vibrateEnabled) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    if (!editing) showMenu(entry, this)
+                    true
+                }
+            }
+            if (entry.isImage) loadThumb(entry.imageUri, this)
         }
-        setOnLongClickListener {
-            if (theme.vibrateEnabled) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            if (!editing) showMenu(entry, this)
-            true
-        }
-        if (entry.isImage) loadThumb(entry.imageUri, this)
     }
 
     private fun tileBackground(selected: Boolean, ripple: Boolean): android.graphics.drawable.Drawable {
@@ -458,11 +578,22 @@ class ClipPanel(
     /** A section's small label ("TIPS"), its baseline [baselineFromTop] px under the view's top. */
     @SuppressLint("ViewConstructor")
     private inner class LabelView(private val text: String, private val baselineFromTop: Float) : View(context) {
-        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) =
-            setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), baselineFromTop.roundToInt())
+        /** [text], cut with an ellipsis when it is wider than the panel (a long Mac name). */
+        private var shown = text
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val w = MeasureSpec.getSize(widthMeasureSpec)
+            val avail = w - 2 * theme.dp(ClipPanelModel.LABEL_X_DP)
+            shown = if (avail > 0f && labelPaint.measureText(text) > avail) {
+                TextUtils.ellipsize(text, labelPaint, avail, TextUtils.TruncateAt.END).toString()
+            } else {
+                text
+            }
+            setMeasuredDimension(w, baselineFromTop.roundToInt())
+        }
 
         override fun onDraw(canvas: Canvas) {
-            canvas.drawText(text, theme.dp(ClipPanelModel.LABEL_X_DP), baselineFromTop, labelPaint)
+            canvas.drawText(shown, theme.dp(ClipPanelModel.LABEL_X_DP), baselineFromTop, labelPaint)
         }
     }
 
@@ -520,6 +651,12 @@ class ClipPanel(
         private val text: String,
         private val tipIcon: ClipPanelModel.TipIcon?,
         private val entry: ClipEntry?,
+        private val maxLines: Int = if (tipIcon != null) TIP_MAX_LINES else CLIP_MAX_LINES,
+        private val paint: TextPaint = tilePaint,
+        /** A clip from the Mac carries the green Mac glyph (not on the Mac page, where all are). */
+        private val macBadge: Boolean = true,
+        /** The Mac page's send tile: the send glyph where a clip's badges go. */
+        private val sendBadge: Boolean = false,
     ) : View(context) {
         var isSelectedClip = false
             set(value) { if (field != value) { field = value; invalidate() } }
@@ -533,7 +670,7 @@ class ClipPanel(
         private val bounds = RectF()
 
         private val isImage get() = entry?.isImage == true
-        private val badges get() = entry != null && (entry.pinned || entry.fromMac)
+        private val badges get() = sendBadge || entry != null && (entry.pinned || (macBadge && entry.fromMac))
 
         fun setBitmap(bmp: Bitmap) {
             bitmap = bmp
@@ -568,13 +705,13 @@ class ClipPanel(
             val padEnd = theme.dp(if (badges || editing) 34f else 12f)
             val avail = (w - padStart - padEnd).toInt().coerceAtLeast(1)
             if (layout == null || layoutWidth != avail) {
-                val fm = tilePaint.fontMetricsInt
+                val fm = paint.fontMetricsInt
                 val extra = tileLinePitch - (fm.descent - fm.ascent)
-                layout = StaticLayout.Builder.obtain(text, 0, text.length, tilePaint, avail)
+                layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, avail)
                     .setAlignment(Layout.Alignment.ALIGN_NORMAL)
                     .setIncludePad(false)
                     .setLineSpacing(extra, 1f)
-                    .setMaxLines(if (tipIcon != null) TIP_MAX_LINES else CLIP_MAX_LINES)
+                    .setMaxLines(maxLines)
                     .setEllipsize(TextUtils.TruncateAt.END)
                     .build()
                 layoutWidth = avail
@@ -603,9 +740,14 @@ class ClipPanel(
                     canvas.restore()
                 }
             }
-            val e = entry ?: return
             val cy = theme.dp(6f + 11f)
             var cx = width - theme.dp(6f + 11f)
+            if (sendBadge) {
+                val ink = if (isEnabled) theme.muted else disabledInk
+                ToolbarIcons.draw(canvas, ToolbarIcons.Kind.SEND_TO_MAC, cx, cy, theme.dp(16f), ink, fill)
+                return
+            }
+            val e = entry ?: return
             if (editing) {
                 drawSelectDot(canvas, cx, cy, isSelectedClip)
                 return
@@ -614,7 +756,7 @@ class ClipPanel(
                 drawBadge(canvas, cx, cy) { x -> ToolbarIcons.draw(canvas, ToolbarIcons.Kind.PIN_FILLED, x, cy, theme.dp(14f), theme.muted, fill) }
                 cx -= theme.dp(22f)
             }
-            if (e.fromMac) {
+            if (e.fromMac && macBadge) {
                 drawBadge(canvas, cx, cy) { x -> ChipGlyphs.draw(canvas, ChipGlyphs.Kind.MAC, x, cy, theme.dp(14f), theme.good, fill) }
             }
         }
@@ -637,10 +779,12 @@ class ClipPanel(
             val box = theme.dp(14f)
             when (icon) {
                 ClipPanelModel.TipIcon.TOGGLE -> ChipGlyphs.draw(canvas, ChipGlyphs.Kind.TOGGLE_ON, cx, cy, box, tint, fill)
-                ClipPanelModel.TipIcon.CLIP -> ChipGlyphs.draw(canvas, ChipGlyphs.Kind.CLIP, cx, cy, box, tint, fill)
+                // Gboard's second tip has a plain board, without the lines of the bar's clipboard.
+                ClipPanelModel.TipIcon.CLIP -> ToolbarIcons.draw(canvas, ToolbarIcons.Kind.CLIP_PLAIN, cx, cy, box, tint, fill)
                 ClipPanelModel.TipIcon.PIN -> ToolbarIcons.draw(canvas, ToolbarIcons.Kind.PIN, cx, cy, box, tint, fill)
                 ClipPanelModel.TipIcon.EDIT -> ToolbarIcons.draw(canvas, ToolbarIcons.Kind.PENCIL, cx, cy, box, tint, fill)
                 ClipPanelModel.TipIcon.MAC -> ChipGlyphs.draw(canvas, ChipGlyphs.Kind.MAC, cx, cy, box, tint, fill)
+                ClipPanelModel.TipIcon.PAIR -> ToolbarIcons.draw(canvas, ToolbarIcons.Kind.MAC_ADD, cx, cy, box, tint, fill)
             }
         }
 
@@ -833,8 +977,10 @@ class ClipPanel(
     // endregion
 
     private companion object {
-        const val MAX_ITEMS = 40
+        const val MAX_ITEMS = ClipPanelModel.MAX_CLIPS
         const val PREVIEW_CHARS = 400
+        /** Gboard's tonal pill ("Turn on clipboard"): 34 dp tall. */
+        const val PILL_HEIGHT_DP = 34f
         const val CLIP_MAX_LINES = 4
         const val TIP_MAX_LINES = 8
         const val IMAGE_TILE_DP = 96f

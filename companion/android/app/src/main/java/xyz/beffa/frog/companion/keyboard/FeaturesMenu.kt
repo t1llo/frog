@@ -60,6 +60,10 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
     var linkTone: Strip.Tone = Strip.Tone.OFF
         set(value) { if (field != value) { field = value; invalidate() } }
 
+    /** The floating keyboard is on: its tile shows the crossed-out glyph, as Gboard's does. */
+    var floatingOn = false
+        set(value) { if (field != value) { field = value; invalidate() } }
+
     /** Whether the "Drag here to replace" tip shows when the menu opens (its first open only). */
     var tipEnabled = true
         set(value) { if (field != value) { field = value; invalidateTip() } }
@@ -220,6 +224,7 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
         // 23.5 px at 480 dpi). The hint is medium weight, placed by its cap height, as measured.
         hintPaint.typeface = theme.keyMediumFace
         hintPaint.textSize = theme.sp(FeaturesMenuLayout.HINT_SP)
+        hintPaint.letterSpacing = FeaturesMenuLayout.HINT_LETTER_SPACING
         hintPaint.getTextBounds(CAP_PROBE, 0, CAP_PROBE.length, capBounds)
         hintBaseline = stripH + theme.dp(FeaturesMenuLayout.HINT_CAP_CENTER_DP) + capBounds.height() / 2f
         val top = stripH + theme.dp(30f)
@@ -283,7 +288,7 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
                 paint.style = Paint.Style.FILL
             }
             val faded = dragging == tool || !tool.availableIn(field)
-            ToolbarIcons.draw(canvas, ToolbarIcons.forTool(tool), r.centerX(), r.centerY(), theme.dp(22.4f), tint(faded), iconPaint)
+            ToolbarIcons.draw(canvas, ToolbarIcons.forTool(tool, floatingOn), r.centerX(), r.centerY(), theme.dp(22.4f), tint(faded), iconPaint)
         }
 
         // Gboard's glow around the slot the tip points at: half-strength tip colour, from 2 dp
@@ -326,7 +331,7 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
             val rad = theme.dp(10f)
             canvas.drawRoundRect(r, rad, rad, paint)
             val faded = dragging == tool || !tool.availableIn(field)
-            ToolbarIcons.draw(canvas, ToolbarIcons.forTool(tool), r.centerX(), r.centerY(), theme.dp(20f), tint(faded), iconPaint)
+            ToolbarIcons.draw(canvas, ToolbarIcons.forTool(tool, floatingOn), r.centerX(), r.centerY(), theme.dp(20f), tint(faded), iconPaint)
             labelPaint.color = tint(faded)
             canvas.drawText(tileLabels[i], r.centerX() - tileLabelWidths[i] / 2f, r.bottom + theme.dp(14.7f), labelPaint)
         }
@@ -358,7 +363,7 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
             canvas.drawRoundRect(tmp, theme.dp(9f), theme.dp(9f), paint)
             paint.color = theme.key
             canvas.drawRoundRect(ghost, theme.dp(9f), theme.dp(9f), paint)
-            ToolbarIcons.draw(canvas, ToolbarIcons.forTool(dragging), dragX, dragY, theme.dp(22.4f), theme.ink, iconPaint)
+            ToolbarIcons.draw(canvas, ToolbarIcons.forTool(dragging, floatingOn), dragX, dragY, theme.dp(22.4f), theme.ink, iconPaint)
         }
     }
 
@@ -586,6 +591,15 @@ object FeaturesMenuLayout {
 
     /** "Hold and drag to customize": Gboard's 'H' is 25.7 px tall, Frog's was 29 px at 13.5 sp. */
     const val HINT_SP = 12f
+
+    /**
+     * The hint's tracking: at 12 sp the bundled medium face set it 476 px wide (x 303-778) with the
+     * same ink as Gboard's 460 px (x 311-770), so its 25 gaps between letters close by 0.64 px each.
+     */
+    const val HINT_LETTER_SPACING = -0.0178f
+
+    /** Ink width change of a [chars] long line at [textSizePx] when its letter spacing moves by [deltaEm]. */
+    fun trackingDelta(chars: Int, textSizePx: Float, deltaEm: Float): Float = (chars - 1) * deltaEm * textSizePx
 
     /** The hint's cap centre: y = 1697.8 on Gboard, 8.93 dp below the 52 dp bar row. */
     const val HINT_CAP_CENTER_DP = 8.93f

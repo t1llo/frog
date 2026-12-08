@@ -156,6 +156,12 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         set(value) { if (field != value) { field = value; invalidate() } }
     var macSendCopies = false
         set(value) { if (field != value) { field = value; invalidate() } }
+    /** Mac page header title: the paired Mac's name, or "Mac" ([MacPageModel.title]). */
+    var macTitle = "Mac"
+        set(value) { if (field != value) { field = value; invalidate() } }
+    /** The keyboard floats: a pinned Floating tool shows its crossed-out glyph, as the menu's tile does. */
+    var floatingOn = false
+        set(value) { if (field != value) { field = value; invalidate() } }
 
     val panelOpen: Boolean get() = activePanel != ActivePanel.NONE
 
@@ -214,6 +220,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         typeface = theme.keyMediumFace
         textSize = theme.sp(TITLE_TEXT_SP)
         letterSpacing = TITLE_LETTER_SPACING
+        wordSpacing = textSize * TITLE_WORD_SPACING_EM
     }
     private val rect = RectF()
     private var pressedArea: Area? = null
@@ -569,7 +576,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
             ActivePanel.MENU -> ""
             ActivePanel.TEXT_EDIT -> "Text editing"
             ActivePanel.RESIZE -> "Resize"
-            ActivePanel.MAC -> "Mac"
+            ActivePanel.MAC -> macTitle
             ActivePanel.NONE -> ""
         }
         titlePaint.color = theme.ink
@@ -693,7 +700,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
                 paint.color = theme.pressedKey
                 canvas.drawCircle(x, cy, toolR, paint)
             }
-            ToolbarIcons.draw(canvas, ToolbarIcons.forTool(tools[i]), x, cy, iconBox, theme.ink, iconPaint)
+            ToolbarIcons.draw(canvas, ToolbarIcons.forTool(tools[i], floatingOn), x, cy, iconBox, theme.ink, iconPaint)
         }
     }
 
@@ -892,6 +899,12 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
          */
         const val TITLE_TEXT_SP = 61f / 3f
         const val TITLE_LETTER_SPACING = -0.03f
+        /**
+         * Extra room after a title's spaces: Gboard's "Text editing" spans x 157-480 at 3x, the bundled
+         * face's 156-471. "Clipboard" and "editing" (189 px) measure alike; the space was 4 px short and
+         * "Text" 4 px tighter, so 8 px more space puts "editing" on Gboard's x 292-480 within 1 px.
+         */
+        const val TITLE_WORD_SPACING_EM = 8f / 61f
         const val TITLE_BASELINE_DP = 20f / 3f
         /** How far a long word is condensed before its middle is cut. */
         const val MIN_SCALE_X = 0.7f

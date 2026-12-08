@@ -35,6 +35,18 @@ class FeaturesMenuLayoutTest {
         assertEquals(1697.8f, capCentre, 0.5f)
     }
 
+    @Test fun hintTrackingClosesTheCaptionToGboardsWidth() {
+        // At 12 sp (36 px) with no tracking the bundled face set "Hold and drag to customize" from
+        // x 303 to 778 (476 px of ink), Gboard from 311 to 770 (460 px), with the same ink mass.
+        val text = "Hold and drag to customize"
+        val size = FeaturesMenuLayout.HINT_SP * density
+        val width = 476f + FeaturesMenuLayout.trackingDelta(text.length, size, FeaturesMenuLayout.HINT_LETTER_SPACING)
+        assertEquals(460f, width, 1f)
+        // Centred on the menu, both edges move in by half of that, onto Gboard's within 1 px.
+        val left = 303f + (476f - width) / 2f
+        assertEquals(311f, left, 1f)
+    }
+
     @Test fun tipShowsOnTheFirstOpenOnlyAndDuringDrags() {
         // The first open shows it; the service then remembers it was seen (Gboard's second open,
         // menu dark, has no tip), whether or not the bar was customised.

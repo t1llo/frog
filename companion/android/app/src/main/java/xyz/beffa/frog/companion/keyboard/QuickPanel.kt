@@ -3,16 +3,9 @@ package xyz.beffa.frog.companion.keyboard
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
-import android.text.Layout
-import android.text.StaticLayout
-import android.text.TextPaint
-import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -22,16 +15,196 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import androidx.core.graphics.ColorUtils
-import kotlin.math.roundToInt
+
+/**
+ * Frog's Mac page, behind the bar's Mac button, kept free of Android so it is unit-tested. It speaks
+ * the clipboard panel's language ([ClipPanel] draws it): the header has the back circle, the Mac's
+ * name, the "send copies" switch and settings; below, a status label ("MY MAC · CONNECTED"), "SEND TO
+ * MAC" with one tile holding what is on the clipboard now (a tap sends it), "FROM YOUR MAC" with the
+ * clips the Mac sent as clipboard tiles (a tap pastes, as on the clipboard) and the tips last. Without
+ * a paired Mac it shows a tonal "Pair a Mac" pill and one tip.
+ */
+object MacPageModel {
+    enum class Section { PAIR, STATUS, SEND, FROM_MAC, TIPS }
+
+    data class Page(
+        val paired: Boolean,
+        /** The paired Mac's name, when it gave one. */
+        val name: String?,
+        val connected: Boolean,
+        /** The header switch: copies made on the phone go to the Mac by themselves. */
+        val sendCopies: Boolean,
+        /** What "Send to Mac" would send now (the clipboard's text, masked when sensitive), or null. */
+        val clip: String?,
+        /** Clips received from the Mac, newest first ([macClips]). */
+        val macClips: List<ClipEntry>,
+    )
+
+    /** What a tap on the page does. */
+    sealed interface Tap {
+        /** The "SEND TO MAC" tile: send the clipboard now. */
+        data object Send : Tap
+        /** The "Pair a Mac" pill: open Frog, where pairing happens. */
+        data object Pair : Tap
+        /** A "FROM YOUR MAC" tile: paste it, as a clipboard tile does. */
+        data class Paste(val entry: ClipEntry) : Tap
+    }
+
+    const val SEND_LABEL = "SEND TO MAC"
+    const val FROM_MAC_LABEL = "FROM YOUR MAC"
+    const val TIPS_LABEL = "TIPS"
+    const val PAIR_LABEL = "Pair a Mac"
+    /** The send tile without a clip, drawn disabled. */
+    const val NO_CLIP_TEXT = "Copy something to send it to your Mac"
+    /** The send tile for a clip the app marked sensitive (a password): never shown in clear. */
+    const val MASKED = "••••••••"
+    /** The send tile's text: two lines, then an ellipsis. */
+    const val SEND_MAX_LINES = 2
+    /** Characters of the clipboard read for the send tile's two lines. */
+    const val PREVIEW_CHARS = 200
+
+    fun sections(page: Page): List<Section> =
+        if (!page.paired) {
+            listOf(Section.PAIR, Section.TIPS)
+        } else {
+            buildList {
+                add(Section.STATUS)
+                add(Section.SEND)
+                if (page.macClips.isNotEmpty()) add(Section.FROM_MAC)
+                add(Section.TIPS)
+            }
+        }
+
+    /** The small label over [section] ("RECENT" style), or null for the pair pill. */
+    fun label(section: Section, page: Page): String? = when (section) {
+        Section.PAIR -> null
+        Section.STATUS -> status(page.name, page.connected)
+        Section.SEND -> SEND_LABEL
+        Section.FROM_MAC -> FROM_MAC_LABEL
+        Section.TIPS -> TIPS_LABEL
+    }
+
+    /** "MY MAC · CONNECTED" or "· NOT CONNECTED", in the labels' capitals. */
+    fun status(name: String?, connected: Boolean): String =
+        "${displayName(name)} · ${if (connected) "connected" else "not connected"}".uppercase()
+
+    /** The header's title: the paired Mac's name, or "Mac". */
+    fun title(page: Page): String = if (page.paired) name(page.name) ?: "Mac" else "Mac"
+
+    private fun displayName(name: String?): String = name(name) ?: "Your Mac"
+
+    private fun name(name: String?): String? = name?.trim()?.takeIf { it.isNotEmpty() }
+
+    /** The clips the Mac sent, newest first, at most the clipboard's [ClipPanelModel.MAX_CLIPS]. */
+    fun macClips(entries: List<ClipEntry>, max: Int = ClipPanelModel.MAX_CLIPS): List<ClipEntry> =
+        entries.filter { it.fromMac }.sortedByDescending { it.timeMillis }.take(max)
+
+    /** Frog's own tips, with the clipboard tips' icons: the switch's state, then where Mac clips come from. */
+    fun tips(page: Page): List<ClipPanelModel.Tip> =
+        if (!page.paired) {
+            listOf(ClipPanelModel.Tip(ClipPanelModel.TipIcon.PAIR, "Pair your Mac in the Frog app to share what you copy between your phone and your Mac."))
+        } else {
+            listOf(
+                ClipPanelModel.Tip(
+                    ClipPanelModel.TipIcon.TOGGLE,
+                    if (page.sendCopies) {
+                        "What you copy is sent to your Mac. The switch above turns this off."
+                    } else {
+                        "Turn on the switch above to send what you copy to your Mac."
+                    },
+                ),
+                ClipPanelModel.Tip(ClipPanelModel.TipIcon.MAC, "Copy something on your Mac to see it here. Tap it to paste."),
+            )
+        }
+
+    /** One piece of the page, top to bottom ([layout]); [ClipPanel] turns each into its own view. */
+    sealed interface Block {
+        /** A "RECENT"-style label whose baseline sits [topGapDp] under what is above it. */
+        data class Label(val text: String, val topGapDp: Float) : Block
+        /** The tonal "Pair a Mac" pill; a tap is [Tap.Pair]. */
+        data object PairPill : Block
+        /** Tiles in the clipboard's two-column staggered grid ([ClipPanelModel.place]). */
+        data class Grid(val tiles: List<Tile>) : Block
+    }
+
+    /** A grid tile: the send tile, a clip from the Mac, or a tip card. */
+    sealed interface Tile {
+        /** "SEND TO MAC": [text] in at most [SEND_MAX_LINES] lines; drawn disabled when [tap] is null. */
+        data class Send(val text: String, val tap: Tap?) : Tile
+        /** A clip from the Mac, drawn as a clipboard tile; a tap pastes it ([clipTap]). */
+        data class Clip(val entry: ClipEntry) : Tile {
+            val tap: Tap get() = clipTap(entry)
+        }
+        data class TipCard(val tip: ClipPanelModel.Tip) : Tile
+    }
+
+    /**
+     * The page, top to bottom: each section's label (the first baseline 29 px under the top, a later
+     * one 65 px under what is above, as on the clipboard), then the pill or its grid. The status label
+     * stands alone over the send tile's label.
+     */
+    fun layout(page: Page): List<Block> = buildList {
+        for ((i, section) in sections(page).withIndex()) {
+            val gap = if (i == 0) ClipPanelModel.LABEL_FIRST_BASELINE_DP else ClipPanelModel.LABEL_NEXT_BASELINE_DP
+            label(section, page)?.let { add(Block.Label(it, gap)) }
+            when (section) {
+                Section.PAIR -> add(Block.PairPill)
+                Section.STATUS -> Unit
+                Section.SEND -> add(Block.Grid(listOf(Tile.Send(page.clip ?: NO_CLIP_TEXT, sendTap(page)))))
+                Section.FROM_MAC -> add(Block.Grid(page.macClips.take(ClipPanelModel.MAX_CLIPS).map { Tile.Clip(it) }))
+                Section.TIPS -> add(Block.Grid(tips(page).map { Tile.TipCard(it) }))
+            }
+        }
+    }
+
+    /** The send tile's tap: nothing while there is nothing to send (the tile is disabled then). */
+    fun sendTap(page: Page): Tap? = if (page.clip != null) Tap.Send else null
+
+    fun clipTap(entry: ClipEntry): Tap = Tap.Paste(entry)
+
+    /**
+     * The send tile's preview, read from the clipboard again only when the clip changed: keyed by its
+     * description's timestamp, so a page refresh (a link or history change) never copies a large clip
+     * across the binder on the main thread. A clipboard without a clip has no preview; a clip without a
+     * timestamp (0) is read every time.
+     */
+    class PreviewCache {
+        private var stamp = NONE
+        private var preview: String? = null
+
+        /** [stamp]: the clip description's timestamp, or null for an empty clipboard; [read] reads the clip. */
+        fun get(stamp: Long?, read: () -> String?): String? {
+            if (stamp == null) {
+                this.stamp = NONE
+                preview = null
+                return null
+            }
+            if (stamp > 0L && stamp == this.stamp) return preview
+            preview = read()
+            this.stamp = if (stamp > 0L) stamp else NONE
+            return preview
+        }
+
+        private companion object {
+            const val NONE = Long.MIN_VALUE
+        }
+    }
+
+    /** Runs [tap] on [listener]: the same calls the service makes for the clipboard and the Mac button. */
+    fun dispatch(tap: Tap, listener: QuickPanel.Listener) = when (tap) {
+        Tap.Send -> listener.onSendClipboardToMac()
+        Tap.Pair -> listener.onOpenFrog()
+        is Tap.Paste -> listener.onPickClip(tap.entry)
+    }
+}
 
 /**
  * Inline quick-settings panel that takes the keys' place for fast in-keyboard adjustments:
  * - [Mode.LANGUAGE]: independently pick physical key layout (e.g. QWERTZ + ÄÖÜ) and active word
  *   suggestion languages (e.g. English, or English + Deutsch), plus Switch keyboard.
- * - [Mode.MAC]: Frog's Mac page behind the bar's Mac button, in the clipboard panel's language: the
- *   link in a small "RECENT"-style label, then clipboard-style tiles to send the clipboard now and to
- *   open Frog (or one to pair a Mac). The automatic-send switch sits in the strip's header ([Strip]).
+ * - [Mode.MAC]: Frog's Mac page behind the bar's Mac button ([MacPageModel]), drawn by a [ClipPanel] so
+ *   its labels, tiles, grid and tips are the clipboard's own. The automatic-send switch and settings
+ *   sit in the strip's header ([Strip]), where the clipboard has its switch and pencil.
  * Like Gboard's panels there is no bottom bar; the header's back circle returns to the keys.
  * Themes live on the app's full-screen Theme page and sizes in Settings > Layout, as on Gboard.
  */
@@ -55,16 +228,9 @@ class QuickPanel(
         fun onToggleSendCopies() {}
         /** Mac page: open the Frog app (pairing, history, settings). */
         fun onOpenFrog() {}
+        /** Mac page: a clip from the Mac was tapped; paste it, as a clipboard tile does. */
+        fun onPickClip(entry: ClipEntry) {}
     }
-
-    /** What the Mac page shows. */
-    data class MacState(
-        val paired: Boolean,
-        val name: String?,
-        val status: String,
-        val connected: Boolean,
-        val sendCopies: Boolean,
-    )
 
     var fixedHeight = 0
         set(value) { if (field != value) { field = value; requestLayout() } }
@@ -81,6 +247,19 @@ class QuickPanel(
         overScrollMode = OVER_SCROLL_NEVER
         addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
+
+    /** The Mac page, made on its first open. */
+    private var macPage: ClipPanel? = null
+
+    /** The Mac page's taps, routed to this panel's [listener] ([MacPageModel.dispatch]). */
+    private val macPageListener = object : ClipPanel.Listener {
+        override fun onPickClip(entry: ClipEntry) = MacPageModel.dispatch(MacPageModel.clipTap(entry), listener)
+        override fun onTogglePin(entry: ClipEntry) = Unit
+        override fun onDeleteClip(entry: ClipEntry) = Unit
+        override fun onCloseClipPanel() = listener.onCloseQuickPanel()
+        override fun onMacTap(tap: MacPageModel.Tap) = MacPageModel.dispatch(tap, listener)
+    }
+
     init {
         // Gboard's panels have no bottom bar: the back circle in the header returns to the keys.
         setBackgroundColor(theme.background)
@@ -97,6 +276,8 @@ class QuickPanel(
 
     fun showLanguage(currentLayout: KeyLayout, activeLanguages: List<SuggestionLanguage>) {
         mode = Mode.LANGUAGE
+        macPage?.visibility = GONE
+        scroll.visibility = VISIBLE
         content.removeAllViews()
         val ph = theme.dp(12f).toInt()
         content.setPadding(ph, theme.dp(4f).toInt(), ph, theme.dp(8f).toInt())
@@ -130,179 +311,18 @@ class QuickPanel(
     }
 
     /**
-     * Frog's Mac page, in Gboard's clipboard panel language: a "RECENT"-style label with the Mac and
-     * its link (green while connected), then clipboard tiles: send the clipboard now and open Frog, or
-     * pair a Mac. The "Send copies automatically" switch is in the strip's header, where the clipboard
-     * has its on/off switch.
+     * Frog's Mac page ([MacPageModel]), drawn by a [ClipPanel] in its Mac form so it reads as the
+     * clipboard: same labels, tiles, two-column grid and tips. [resetScroll] on a fresh open.
      */
-    fun showMac(state: MacState) {
+    fun showMac(page: MacPageModel.Page, resetScroll: Boolean = false) {
         mode = Mode.MAC
-        content.removeAllViews()
-        content.setPadding(0, 0, 0, theme.dp(8f).toInt())
-        val label = if (state.paired) "${state.name ?: "Your Mac"} · ${state.status}" else state.status
-        val macLabel = MacLabel(label.uppercase())
-        content.addView(macLabel)
-        val tiles = if (state.paired) {
-            listOf(
-                MacTile("Send clipboard to Mac", ToolbarIcons.Kind.SEND_TO_MAC) { listener.onSendClipboardToMac() },
-                MacTile("Open Frog", ToolbarIcons.Kind.OPEN_APP) { listener.onOpenFrog() },
-            )
-        } else {
-            listOf(MacTile("Pair a Mac", ToolbarIcons.Kind.MAC_ADD) { listener.onOpenFrog() })
+        scroll.visibility = GONE
+        val panel = macPage ?: ClipPanel(context, theme, macPageListener).also {
+            macPage = it
+            addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         }
-        content.addView(
-            TileRow().apply { tiles.forEach(::addView) },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                // Under a label Gboard's cards start 29 px (9.7 dp) below its baseline.
-                topMargin = theme.dp(29f / 3f).roundToInt() - macLabel.descent
-            },
-        )
-    }
-
-    /**
-     * The clipboard panel's section label ("RECENT"): 12 sp, wide letters, its baseline 9 dp down, or
-     * lower when a large font scale makes the capitals taller than that.
-     */
-    @SuppressLint("ViewConstructor")
-    private inner class MacLabel(private val text: String) : View(context) {
-        private val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = theme.keyFace
-            textSize = theme.sp(12f)
-            letterSpacing = 0.1f
-            color = clipSectionLabelColor(context, theme)
-        }
-        private var shown = text
-        private var baseline = theme.dp(LABEL_BASELINE_DP)
-        /** Room under the baseline, in px. */
-        val descent: Int = kotlin.math.ceil(paint.descent()).toInt()
-
-        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val w = MeasureSpec.getSize(widthMeasureSpec)
-            shown = TextUtils.ellipsize(text, paint, (w - 2 * theme.dp(10f)).coerceAtLeast(0f), TextUtils.TruncateAt.END).toString()
-            val ink = Rect()
-            paint.getTextBounds(shown, 0, shown.length, ink)
-            baseline = maxOf(theme.dp(LABEL_BASELINE_DP), (-ink.top + 1).toFloat())
-            // Tall enough for a descender (a "Q" or "," in the Mac's name), which the tiles' margin absorbs.
-            setMeasuredDimension(w, baseline.roundToInt() + descent)
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            canvas.drawText(shown, theme.dp(10f), baseline, paint)
-        }
-    }
-
-    /**
-     * A clipboard-panel tile: Gboard's key-coloured card (8 dp corners, at least 45.3 dp tall) with
-     * Frog's own glyph in a tonal circle and 14 sp text, which wraps to a second line like Gboard's
-     * clip tiles ("Send clipboard to Mac" on a 360 dp phone) and grows the tile when it must.
-     */
-    @SuppressLint("ViewConstructor")
-    private inner class MacTile(
-        private val text: String,
-        private val icon: ToolbarIcons.Kind,
-        private val onTap: () -> Unit,
-    ) : View(context) {
-        private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = theme.keyFace
-            textSize = theme.sp(14f)
-            color = theme.ink
-        }
-        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-        private var label: StaticLayout? = null
-        private var labelWidth = -1
-
-        init {
-            val shape = GradientDrawable().apply {
-                cornerRadius = theme.dp(8f)
-                setColor(theme.key)
-            }
-            background = RippleDrawable(ColorStateList.valueOf(theme.pressedKey), shape, null)
-            isClickable = true
-            contentDescription = text
-            setOnClickListener {
-                if (theme.vibrateEnabled) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                onTap()
-            }
-        }
-
-        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val w = MeasureSpec.getSize(widthMeasureSpec)
-            val avail = (w - theme.dp(TILE_TEXT_DP + 12f)).roundToInt().coerceAtLeast(1)
-            val layout = label?.takeIf { avail == labelWidth } ?: tileLabel(avail).also {
-                label = it
-                labelWidth = avail
-            }
-            val natural = maxOf(theme.dp(TILE_HEIGHT_DP).roundToInt(), layout.height + 2 * theme.dp(8f).roundToInt())
-            // TileRow gives both tiles of a row the taller one's height.
-            val h = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) MeasureSpec.getSize(heightMeasureSpec) else natural
-            setMeasuredDimension(w, h)
-        }
-
-        private fun tileLabel(width: Int): StaticLayout =
-            StaticLayout.Builder.obtain(text, 0, text.length, textPaint, width)
-                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                .setIncludePad(false)
-                .setMaxLines(TILE_MAX_LINES)
-                .setEllipsize(TextUtils.TruncateAt.END)
-                .build()
-
-        override fun onDraw(canvas: Canvas) {
-            val cx = theme.dp(12f + 11f)
-            val cy = height / 2f
-            fill.color = theme.panelTonal
-            canvas.drawCircle(cx, cy, theme.dp(11f), fill)
-            ToolbarIcons.draw(canvas, icon, cx, cy, theme.dp(16f), ColorUtils.blendARGB(theme.accent, theme.ink, 0.35f), fill)
-            val layout = label ?: return
-            canvas.save()
-            canvas.translate(theme.dp(TILE_TEXT_DP), (height - layout.height) / 2f)
-            layout.draw(canvas)
-            canvas.restore()
-        }
-    }
-
-    /** Gboard's two clipboard columns: 6.7 dp side margins and a 9.3 dp gutter; tiles fill them in order. */
-    private inner class TileRow : ViewGroup(context) {
-        private val margin get() = theme.dp(20f / 3f)
-        private val gutter get() = theme.dp(28f / 3f)
-        private val gap get() = theme.dp(8f).roundToInt()
-
-        private fun columnWidth(w: Int) = ((w - 2 * margin - gutter) / 2f).toInt().coerceAtLeast(0)
-
-        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val w = MeasureSpec.getSize(widthMeasureSpec)
-            val childW = MeasureSpec.makeMeasureSpec(columnWidth(w), MeasureSpec.EXACTLY)
-            val childH = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
-            var h = 0
-            var i = 0
-            while (i < childCount) {
-                val a = getChildAt(i)
-                val b = if (i + 1 < childCount) getChildAt(i + 1) else null
-                a.measure(childW, childH)
-                b?.measure(childW, childH)
-                // A row's tiles share the taller one's height (a label that wrapped).
-                val rowH = maxOf(a.measuredHeight, b?.measuredHeight ?: 0)
-                val exact = MeasureSpec.makeMeasureSpec(rowH, MeasureSpec.EXACTLY)
-                if (a.measuredHeight != rowH) a.measure(childW, exact)
-                if (b != null && b.measuredHeight != rowH) b.measure(childW, exact)
-                h += (if (i > 0) gap else 0) + rowH
-                i += 2
-            }
-            setMeasuredDimension(w, h)
-        }
-
-        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-            val w = r - l
-            val colW = columnWidth(w)
-            val leftX = margin.roundToInt()
-            val rightX = (w - margin).roundToInt() - colW
-            var top = 0
-            for (i in 0 until childCount) {
-                val c = getChildAt(i)
-                val x = if (i % 2 == 0) leftX else rightX
-                c.layout(x, top, x + c.measuredWidth, top + c.measuredHeight)
-                if (i % 2 == 1) top += c.measuredHeight + gap
-            }
-        }
+        panel.visibility = VISIBLE
+        panel.showMac(page, resetScroll)
     }
 
     private fun sectionTitle(title: String, caption: String?, topDp: Float = 2f): View = LinearLayout(context).apply {
@@ -399,16 +419,5 @@ class QuickPanel(
                 if (ch > rowH) rowH = ch
             }
         }
-    }
-
-    private companion object {
-        /** The clipboard panel's first label baseline, under the panel top. */
-        const val LABEL_BASELINE_DP = 9f
-        /** A one-line clipboard tile: 136 px at 3x. */
-        const val TILE_HEIGHT_DP = 136f / 3f
-        /** Tile text start: past the 22 dp glyph circle 12 dp in, and 10 dp of air. */
-        const val TILE_TEXT_DP = 44f
-        /** A tile's label wraps once, then ends in an ellipsis. */
-        const val TILE_MAX_LINES = 2
     }
 }
