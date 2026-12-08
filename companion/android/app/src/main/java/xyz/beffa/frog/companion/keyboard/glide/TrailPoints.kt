@@ -186,14 +186,44 @@ class TrailPoints(private val capacity: Int = 512) {
         }
 
         /**
-         * The factor for the ribbon's opacity [sinceLiftMs] after the lift: falling evenly to 0 at
-         * [LIFT_ALPHA_MS] (Gboard's head: 78% of its colour at 200 ms, 56% at 400, 32% at 650; this
-         * gives 79%, 58% and 32%), and 0
-         * from [LIFT_FADE_MS].
+         * The share of its colour the head keeps [sinceLiftMs] after the lift: falling evenly to 0 at
+         * [LIFT_ALPHA_MS] (Gboard's head, its strongest pixels against those at the lift: 81% at 200 ms,
+         * 53% at 400, about 30% at 600; this gives 75%, 50% and 25%), and 0 from [LIFT_FADE_MS]. The rest
+         * of the ribbon loses as much opacity as the head ([liftedAlpha]).
          */
         fun liftAlpha(sinceLiftMs: Long): Float {
             val t = sinceLiftMs.coerceAtLeast(0L).toFloat()
             return if (t >= LIFT_FADE_MS) 0f else (1f - t / LIFT_ALPHA_MS).coerceAtLeast(0f)
+        }
+
+        /**
+         * The opacity of a part of the ribbon that had [alpha] at the lift, [sinceLiftMs] later: every
+         * part loses the same opacity, what the head ([headAlpha]) has lost by then ([liftAlpha]), so the
+         * faint older parts go first (the tail at its floor within 250 ms) while the head lingers,
+         * thinning, as on Gboard (rec_glide: its ink falls to about 40% in the first 100 ms after
+         * 'hello', whose path is mostly old by the lift, but only to 65% after 'world', drawn last along
+         * the row; the same share off every part's opacity can't do both); 0 from [LIFT_FADE_MS].
+         */
+        fun liftedAlpha(alpha: Float, headAlpha: Float, sinceLiftMs: Long): Float {
+            if (sinceLiftMs >= LIFT_FADE_MS) return 0f
+            return max(alpha - headAlpha * (1f - liftAlpha(sinceLiftMs)), 0f)
+        }
+
+        /**
+         * Stroke width of a piece of the trail between points [olderAge] and [newerAge] ms old: the mean
+         * of its ends' [widthAt], each no older than [heldAge] while the finger is down (after the lift
+         * the ages are frozen and [liftWidth] narrows the lot).
+         */
+        fun pieceWidth(olderAge: Long, newerAge: Long, lifetimeMs: Long, headWidth: Float): Float =
+            (widthAt(heldAge(olderAge, lifetimeMs), lifetimeMs, headWidth) + widthAt(heldAge(newerAge, lifetimeMs), lifetimeMs, headWidth)) / 2f
+
+        /**
+         * Opacity (0..1) of a piece of the trail whose newer end is [newerAge] ms old: its [alphaAt], and
+         * [sinceLiftMs] after the lift its [liftedAlpha] (negative [sinceLiftMs]: the finger is down).
+         */
+        fun pieceAlpha(newerAge: Long, lifetimeMs: Long, headAlpha: Float, sinceLiftMs: Long): Float {
+            val a = alphaAt(heldAge(newerAge, lifetimeMs), lifetimeMs, headAlpha)
+            return if (sinceLiftMs < 0L) a else liftedAlpha(a, headAlpha, sinceLiftMs)
         }
 
         /**
@@ -212,11 +242,15 @@ class TrailPoints(private val capacity: Int = 512) {
 
         /**
          * The age at which the ribbon's width, narrowing evenly from the head, would reach nothing; it
-         * stops at [MIN_WIDTH] first, from about 590 ms. Gboard's ribbon (rec_glide, the same points
-         * followed frame by frame): 36 px at the head, 34 at 100 ms, 30 at 200, 26 at 300, 23 at 400,
-         * 19 at 500, 16 at 600.
+         * stops at [MIN_WIDTH] first, from about 520 ms. Gboard's ribbon (rec_glide, the same points
+         * followed frame by frame, round 3): 36 px at the head at half its colour, 34 at 100 ms, 30 at
+         * 200, 26 at 300, 23 at 400, 19 at 500, 16 at 600. Round 5 fitted it to Gboard's ink on the
+         * rec_glide 'world' instead (the pixels trail.py counts, at its peak with the finger at 'd'):
+         * 1050 ms drew 7% more than Gboard's at Gboard's event pace once the head joined the ribbon, 925
+         * ms 3% more in light and 1% less in dark, and Gboard's ribbon measured across (25 px at about
+         * 300 ms, 22 px at 420) agrees with the narrower taper (GlideTrailInkTest).
          */
-        const val WIDTH_TAPER_MS = 1050f
+        const val WIDTH_TAPER_MS = 925f
 
         /**
          * The older part's width, as a share of the head's: 17 px of 39, so a word's older segments stay
@@ -231,20 +265,21 @@ class TrailPoints(private val capacity: Int = 512) {
         const val END_FADE_MS = 150f
 
         /**
-         * How long after the lift the ribbon is drawn at all. Gboard's ink, counted on its recordings as
-         * the pixels whose grey differs from the keyboard's by more than 30, in the same pale colour
-         * Frog draws: light about 39% of it left 200 ms after the lift, 10% at 400 ms, 2% at 650 ms;
-         * dark (where the colour stands out three times as much) 54%, 22% and 5%; none by 850 ms in
-         * either. [liftWidth] and [liftAlpha] on the frozen ribbon give about the same in each theme
-         * (TrailPointsTest).
+         * How long after the lift the ribbon is drawn at all. Gboard's ink on rec_glide (trail.py: the
+         * pixels whose blue minus red rose by more than 25), against the frame before it starts to fade,
+         * every 100 ms after the lift: 'world' 62, 43, 27, 13, 2 and 0% in light, 69, 41, 28, 16, 3, 0%
+         * in dark; 'hello' 39, 23, 18, 13, 5, 0% and 50, 23, 18, 13, 5, 0%. None is left by 600 ms,
+         * though a faint thin line shows until about 700 ms. [liftWidth] and [liftedAlpha] on the frozen
+         * ribbon follow each curve within 0.1 and leave no ink from about 530 ms (GlideTrailInkTest),
+         * the last of the head (an eighth of its colour, 4 px wide) going at 700 ms as Gboard's does.
          */
-        const val LIFT_FADE_MS = 850f
+        const val LIFT_FADE_MS = 700f
 
         /** Time constant of the narrowing after the lift. */
-        const val LIFT_WIDTH_TAU_MS = 320f
+        const val LIFT_WIDTH_TAU_MS = 300f
 
-        /** When the opacity, falling evenly after the lift, would reach 0. */
-        const val LIFT_ALPHA_MS = 950f
+        /** When the head's opacity, falling evenly after the lift, would reach 0. */
+        const val LIFT_ALPHA_MS = 800f
 
         private const val ALPHA_EXPONENT = 1.3
     }
