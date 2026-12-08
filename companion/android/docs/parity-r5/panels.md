@@ -4,7 +4,7 @@ Branch `gboard/r5-panels`, from `gboard/r4-merge`. Measurements come from the r4
 
 ## R5-21: features menu, icons and titles
 
-There was no device this round, so the results below come from the models and the glyph rasteriser, not from new captures.
+There was no device this round, so the results below come from the models and the glyph rasteriser, not from new captures. They still need checking on the lead's next capture pass (see "Still to verify on device" at the end).
 
 | | What changed | Result |
 |---|---|---|
@@ -25,7 +25,7 @@ The Google Sans path, used on phones that have the font, keeps its sizes. The ca
 - **Track.** It starts 88 dp below the top of the scrolling area (y 588) and ends at the bottom of the area.
 - **At open.** The thumb spans y 588 to 1532 and x 1068 to 1079.
 - **At the end of the page.** The thumb's bottom sits on the area's bottom edge.
-- **Timing.** It follows Android's scrollbars. The thumb shows for 1.2 s at open, which is 4 x the 300 ms fade delay. It shows again while the page moves, and fades out over 250 ms once the page has been still for 300 ms. An `Animatable` drives the fade, from `snapshotFlow { value to isScrollInProgress }.collectLatest`.
+- **Timing.** It follows Android's scrollbars. The thumb shows for 1.2 s at open, which is 4 x the 300 ms fade delay. It shows again while the page moves, and fades out over 250 ms once the page has been still for 300 ms. `ThemeScrollbar.Fade` is the timing as a pure state machine (open, scroll reports, alpha at a time, what to wait for), unit-tested in `ThemeCatalogTest`. The screen feeds it frame times from `snapshotFlow { value to isScrollInProgress }.collectLatest` and draws its alpha; it sleeps through the holds and asks for frames only during the 250 ms fade.
 - **Deviation.** The thumb's length is the page's share of the track, capped at Gboard's at-open share of 944/1824. Gboard's page is longer because it has more sections, so an uncapped thumb on Frog's page would be 1168 px, not 944. With the cap, the open screen matches Gboard and the thumb still covers the whole track. A page longer than about 4030 px, such as one with many of My themes, gets a thumb sized by the page alone.
 
 ## R5-22: clipboard tip icon
@@ -49,11 +49,20 @@ The Mac page is now a `ClipPanel` in its Mac form (`showMac`), hosted by `QuickP
 
 **Unpaired.** A tonal "Pair a Mac" pill (34 dp, 14 sp medium, which opens Frog) and one tip with the `MAC_ADD` glyph.
 
-The page refreshes when the link status or the clip history changes, through the existing collector in `onCreate`.
+The page refreshes when the link status or the clip history changes, through the existing collector in `onCreate`, and on every clipboard change while it is open (its own `OnPrimaryClipChangedListener`, which also catches clips `ClipSync` skips), so the send tile always shows what a tap would send. The send preview is cached by the clip description's timestamp (`MacPageModel.PreviewCache`), so refreshes read only the description on the main thread, and a refresh that changes nothing keeps the tiles. `MacPageModel.layout` is the page as labels, the pill and grids of tiles; `ClipPanel.renderMac` only turns it into views, and `MacPageModelTest` checks it.
 
 ## Skipped
 
-- **The crossed-out Floating icon in the toolbar strip.** The menu tile shows it. The strip's pinned tool would need a hook in `onCreateInputView` to pass the floating state, and I don't own that code.
+- **The crossed-out Floating icon in the toolbar strip.** Done in the review fixes: `Strip.floatingOn`, set where the strip is created (every floating change rebuilds the input view), so a pinned Floating tool shows the crossed-out glyph too.
 - **The Mac header gear.** It still calls `listener.onSettings()`, which opens Frog's settings. I didn't change that routing.
 - **R5-24, language switching.** Blocked: `LanguagePopup.kt` is not to be changed.
-- **The send tile while the Mac page is open.** It doesn't update when the phone's clipboard changes. The listener for clipboard changes only refreshes the clipboard panel, and that function isn't mine. The tile updates when the page next opens or the link changes.
+- **The send tile while the Mac page is open.** Done in the review fixes (see R5-23).
+
+## Still to verify on device
+
+The rules for this round leave the device to the lead, so none of these numbers comes from a Frog capture yet. On the next capture pass, measure with `plan5/ink.py` and `runs.py` against the Gboard captures, and adjust the constants if any is out of tolerance:
+
+- theme_panel at about 1 s after open: thumb x 1068-1079, y 588-1531, #96969F / #45474D (2 px, 4 per channel); captions "Dynamic Color", "System Auto", "Default Dark" widths within 2 px (the Flex fallback's real kerning at 11 sp is the likeliest miss);
+- menu with Floating off and on: caption x 309-771; Floating and One-handed bbox and ink (1 px, 5%);
+- panel_textedit: "Text editing" x 157-480; clipboard: tip 2's plain clipboard;
+- extras_mac_page beside clipboard: header circles, label style and tile radius identical.
