@@ -20,7 +20,7 @@ object ToolbarIcons {
         GRID, CLIPBOARD, CLIP_PLAIN, CLIP_LINK, GEAR, PALETTE, ONE_HANDED, TEXT_EDITING, RESIZE, EMOJI,
         UNDO, GLOBE, MAC, BACK, PENCIL, PIN, PIN_FILLED, TRASH, CHECK, CHEVRON_UP, CHEVRON_DOWN,
         CHEVRON_LEFT, CHEVRON_RIGHT, HOME, END, BACKSPACE, EXPAND, COPY, SELECT_ALL, CLOSE, KEYBOARD,
-        FLOATING,
+        FLOATING, PENCIL_FILLED,
     }
 
     fun forTool(tool: ToolbarTool): Kind = when (tool) {
@@ -205,13 +205,36 @@ object ToolbarIcons {
                 line(2.2f, 19.2f, 21.8f, 19.2f)
             }
             Kind.BACK -> {
+                // Gboard's header arrow is 48 px square at 3x in a 67 px box: a 2.2 unit stroke and a
+                // head 15 units tall.
                 line(19.6f, 12f, 4.8f, 12f)
-                line(11f, 5.6f, 4.6f, 12f, 11f, 18.4f)
+                line(12.1f, 4.5f, 4.6f, 12f, 12.1f, 19.5f)
+                units = 2.2f
             }
             Kind.PENCIL -> {
                 line(4f, 20f, 4f, 16.4f, 15.6f, 4.8f, 19.2f, 8.4f, 7.6f, 20f)
                 stroke.close()
                 line(13.2f, 7.2f, 16.8f, 10.8f)
+            }
+            Kind.PENCIL_FILLED -> {
+                // A solid pencil on the diagonal, its point at the lower left and a rounded cap past a
+                // gap at the upper right. Drawn along the x axis around the centre, then turned 45°.
+                val hw = 2.82f
+                val body = Path()
+                body.moveTo(-13.6f, 0f)
+                body.lineTo(-13.6f + hw, -hw)
+                body.lineTo(6f, -hw)
+                body.lineTo(6f, hw)
+                body.lineTo(-13.6f + hw, hw)
+                body.close()
+                r.set(7.7f, -hw, 11.4f, hw)
+                body.addRoundRect(r, 0.9f, 0.9f, Path.Direction.CW)
+                val m = Matrix()
+                m.setRotate(-45f)
+                m.postTranslate(12f, 12f)
+                body.transform(m)
+                fill.set(body)
+                return Glyph(fill, null, units)
             }
             Kind.PIN, Kind.PIN_FILLED -> {
                 val target = if (kind == Kind.PIN_FILLED) fill else stroke

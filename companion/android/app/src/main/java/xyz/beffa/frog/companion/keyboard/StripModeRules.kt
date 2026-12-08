@@ -87,7 +87,7 @@ enum class StripHit { NONE, MENU, MAC, CHIP, DIGIT, TOOLS, SUGGESTIONS }
 /**
  * The strip's measured layout in px, plain Kotlin so it is unit-tested. Numbers are Gboard's on a
  * 1080 px, 360 dp screen (3 px per dp): side anchors 22.8 / 23.2 dp in, the chip 32 dp tall and at
- * most 130 dp wide with its glyph centred 13.8 dp in and its text starting 28 dp in, digits of the
+ * most 129.7 dp wide with its glyph centred 13.8 dp in and its text starting 28 dp in, digits of the
  * password number row over the top-row key centres.
  */
 class StripGeometry(
@@ -116,7 +116,7 @@ class StripGeometry(
     /** Square the chip glyph is drawn in (its board fills about 46 x 51 px of it at 3x). */
     val chipIconBox: Float get() = dp(CHIP_ICON_BOX_DP)
 
-    /** Widest chip this strip allows: Gboard's 130 dp, kept clear of the side buttons. */
+    /** Widest chip this strip allows: Gboard's 129.7 dp, kept clear of the side buttons. */
     private val chipMaxWidth: Float get() = min(dp(CHIP_MAX_DP), width - 2f * (sideHit + dp(4f)))
 
     /** True when text [textWidth] px wide fits the chip without an ellipsis. */
@@ -129,11 +129,15 @@ class StripGeometry(
         return (dp(CHIP_TEXT_DP) + textWidth + dp(CHIP_END_DP)).coerceIn(dp(64f), max)
     }
 
-    fun chipLeft(chipWidth: Float): Float = round((width - chipWidth) / 2f)
+    /** Gboard centres the chip on its left pixel column: 345..733 for its 389 px chip. */
+    fun chipLeft(chipWidth: Float): Float = floor((width - chipWidth) / 2f)
     fun chipIconCenterX(chipLeft: Float): Float = chipLeft + dp(CHIP_ICON_DP)
     fun chipTextX(chipLeft: Float): Float = chipLeft + dp(CHIP_TEXT_DP)
 
-    /** Right edge the label may reach: the ellipsis of a long clip ends 50 px (16.7 dp) before the edge. */
+    /**
+     * Right edge the label may reach. A long clip's label (with its ellipsis) may run to 44 px before
+     * the edge, so "Call Anna back" is cut to Gboard's "Call Anna b…", whose ink ends 50 px before it.
+     */
     fun chipTextLimit(chipRight: Float, fits: Boolean): Float = chipRight - dp(if (fits) CHIP_END_DP else CHIP_ELLIPSIS_END_DP)
 
     // Password number row ------------------------------------------------------------------------------
@@ -179,22 +183,38 @@ class StripGeometry(
 
     companion object {
         const val CHIP_HEIGHT_DP = 32f
-        const val CHIP_MAX_DP = 130f
+        /** Gboard's widest chip: 389 px (x 345..733) at 3 px per dp. */
+        const val CHIP_MAX_DP = 389f / 3f
         const val CHIP_ICON_DP = 41.5f / 3f
         const val CHIP_ICON_BOX_DP = 18f
         /** Text origin: Gboard's first glyph ink sits 86 px in, 2 px of it side bearing. */
         const val CHIP_TEXT_DP = 28f
         /** Room after a label that fits ("Undo": 225 px chip). */
         const val CHIP_END_DP = 12f
-        const val CHIP_ELLIPSIS_END_DP = 50f / 3f
+        const val CHIP_ELLIPSIS_END_DP = 44f / 3f
 
-        /** Gboard's chip text: "Call" 70 px wide where Frog's 15 sp drew 77 px (13.6 sp). */
-        const val CHIP_TEXT_SP = 13.6f
+        /**
+         * Gboard's chip text, regular weight: "Call" 69 x 34 px and "Call Anna b…" 253 px of ink at 3x,
+         * which the key face draws at 14.9 sp with 0.0125 em between letters.
+         */
+        const val CHIP_TEXT_SP = 14.9f
+        const val CHIP_LETTER_SPACING = 0.0125f
 
-        /** Gboard's emoji suggestions are 48 px wide where the word-sized ones were 43 px. */
-        const val EMOJI_SCALE = 48f / 43f
+        /**
+         * Suggestion words, scaled by [KeyboardTheme.widthScale]: "helo" 98 x 43 px and "th" 44 x 42 px in
+         * Gboard's typo_helo and typing_partial at 360 dp.
+         */
+        const val SUGGESTION_TEXT_DP = 21.6f
 
-        fun emojiTextSize(wordTextSize: Float): Float = wordTextSize * EMOJI_SCALE
+        /**
+         * Emoji suggestions keep Gboard's 48 px glyphs: 48/43 of the 18.6 dp word size they were fitted to,
+         * now independent of the larger words.
+         */
+        const val EMOJI_TEXT_DP = 18.6f * 48f / 43f
+
+        fun suggestionTextSize(density: Float, widthScale: Float): Float = SUGGESTION_TEXT_DP * widthScale * density
+
+        fun emojiTextSize(density: Float, widthScale: Float): Float = EMOJI_TEXT_DP * widthScale * density
 
         private val DIGITS = charArrayOf('1', '2', '3', '4', '5', '6', '7', '8', '9', '0')
     }
