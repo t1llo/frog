@@ -35,9 +35,6 @@ class SuggestionEngine(
     interface Predictor {
         fun suggest(typed: String, context: TypingContext, allowAutoCorrect: Boolean = true): WordPredictor.Result
         fun predict(context: TypingContext, limit: Int = 3): List<String>
-        fun emojiFor(word: String): List<String>
-        /** Emoji to offer with the predictions after [context]: by default the last word's. */
-        fun emojiAfter(context: TypingContext): List<String> = context.previous?.let(::emojiFor).orEmpty()
         fun noteCommitted(word: String)
     }
 
@@ -50,13 +47,15 @@ class SuggestionEngine(
         val autoCorrect: Boolean,
     )
 
+    /**
+     * The words for [query]: [result] for a word being typed (with its emoji, see [WordPredictor.Result]),
+     * or next-word [predictions], which never come with emoji, as on Gboard ("hello " -> my | I | how).
+     */
     class Answer(
         val query: Query,
         val result: WordPredictor.Result,
         val predictions: List<String>,
         internal val generation: Int,
-        /** For next-word predictions: emoji for the word just committed ("hello " -> 👋 🤗), best first. */
-        val emoji: List<String> = emptyList(),
     )
 
     // Worker-confined state.
@@ -188,10 +187,7 @@ class SuggestionEngine(
         val p = predictorFor(query.languages, query.keyLayout)
         val answer = when {
             p == null -> Answer(query, WordPredictor.Result.EMPTY, emptyList(), gen)
-            query.typed.isEmpty() -> Answer(
-                query, WordPredictor.Result.EMPTY, p.predict(query.context, PREDICTIONS), gen,
-                emoji = p.emojiAfter(query.context).take(MAX_EMOJI),
-            )
+            query.typed.isEmpty() -> Answer(query, WordPredictor.Result.EMPTY, p.predict(query.context, PREDICTIONS), gen)
             else -> Answer(query, p.suggest(query.typed, query.context, query.autoCorrect), emptyList(), gen)
         }
         last = answer
@@ -247,6 +243,5 @@ class SuggestionEngine(
         private const val NANOS_PER_MS = 1_000_000L
         private const val SAVE_EVERY = 20
         private const val PREDICTIONS = 3
-        private const val MAX_EMOJI = 2
     }
 }

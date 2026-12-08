@@ -1389,12 +1389,13 @@ class FrogKeyboardService :
 
     private fun showAnswer(answer: SuggestionEngine.Answer) {
         val slots = if (answer.query.typed.isEmpty()) {
-            // "hello " -> how, I, 👋: emoji for the word just written take the right slot.
-            TextRules.arrangePredictions(answer.predictions.map(::caseForShift), answer.emoji.filter(::canDrawEmoji))
+            // "hello " -> my, I, how: never an emoji after a committed word, as on Gboard.
+            TextRules.arrangePredictions(answer.predictions.map(::caseForShift))
         } else {
             val result = answer.result
-            // Emoji this phone cannot draw leave the right slot to the next word.
-            TextRules.arrangeStrip(result.typed, result.suggestions, result.autoCorrection, result.emoji.filter(::canDrawEmoji))
+            // A word typed right with nothing to correct gets Gboard's one centre emoji ("pizza | 🍕 | Pizza").
+            val emoji = if (result.typedIsValid && result.autoCorrection == null) stripEmojiFor(result.typed, result.emoji) else null
+            TextRules.arrangeStrip(result.typed, result.suggestions, result.autoCorrection, emoji)
         }
         showSlots(slots)
     }
@@ -1404,11 +1405,18 @@ class FrogKeyboardService :
 
     private fun canDrawEmoji(emoji: String): Boolean = drawableEmoji.getOrPut(emoji) { emojiPaint.hasGlyph(emoji) }
 
+    /**
+     * The one emoji the strip shows for [word], typed or glided, from the dictionary's [lexicon] emoji and
+     * the word's smiley faces ([StripEmoji]); none while the emoji catalog is still loading.
+     */
+    private fun stripEmojiFor(word: String, lexicon: List<String>): String? =
+        StripEmoji.forWord(word, lexicon, EmojiData.searchOrNull(suggestionLanguages), EmojiData.catalogOrNull(), ::canDrawEmoji)
+
     private fun showSlots(slots: TextRules.StripSlots) {
         val s = strip ?: return
         s.suggestions = slots.words
         s.autoIndex = slots.autoIndex
-        s.emojiSuggestions = slots.emoji
+        s.emojiSuggestions = listOfNotNull(slots.emoji)
         // A delete's Undo that now shows in the chip's slot ends the clip offer; one behind words does not.
         if (s.mode == StripMode.UNDO) clipChip.onUndoShown()
     }
@@ -2631,14 +2639,14 @@ class FrogKeyboardService :
     }
 
     /**
-     * Strip slots while gliding (the live guess) or right after (alternatives, then the word's emoji or
-     * the word between them); null otherwise.
+     * Strip slots while gliding (the live guess) or right after (the alternatives either side of the
+     * word's emoji, or of the word itself); null otherwise.
      */
     private fun glideStripSlots(): TextRules.StripSlots? {
         glideLive.firstOrNull()?.let { return GlideRules.liveSlots(it) }
         val word = glideSession.word ?: return null
         if (suggestionsOff || composing.isNotEmpty()) return null
-        val emoji = glideEngine?.emojiFor(word, EmojiData.catalogOrNull()).orEmpty().filter(::canDrawEmoji)
+        val emoji = glideEngine?.let { stripEmojiFor(word, it.emojiFor(word)) }
         return GlideRules.afterGlideSlots(word, glideSession.alternatives, emoji)
     }
 

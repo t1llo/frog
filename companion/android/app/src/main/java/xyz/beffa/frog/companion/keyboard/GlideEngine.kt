@@ -9,7 +9,6 @@ import xyz.beffa.frog.companion.keyboard.glide.CoreWords
 import xyz.beffa.frog.companion.keyboard.glide.GestureDecoder
 import xyz.beffa.frog.companion.keyboard.glide.GlideIndex
 import xyz.beffa.frog.companion.keyboard.glide.GlideLexicon
-import xyz.beffa.frog.companion.keyboard.glide.GlideRules
 import xyz.beffa.frog.companion.keyboard.glide.LearnedLexicon
 
 /**
@@ -88,16 +87,15 @@ class GlideEngine {
     }
 
     /**
-     * Emoji for a glided [word], from the first language that has some (its strict lookup, the emoji the
-     * word names), of those only the ones typing it shows too and that depict something
-     * ([GlideRules.afterGlideEmoji] with the panel's [catalog]), as Gboard after a glide: globes for
-     * "world", nothing for "hello". Main thread.
+     * The dictionary's emoji for a glided [word], from the first language that has some: the ones typing
+     * the word offers, of which [StripEmoji] picks the strip's one, as after typing it ("hello" -> 🤗,
+     * "world" -> 🌍, as Gboard after a glide). Main thread.
      */
-    fun emojiFor(word: String, catalog: EmojiCatalog?): List<String> {
+    fun emojiFor(word: String): List<String> {
         val current = indexes ?: return emptyList()
         for (source in current.sources) {
-            val emoji = source.emojiFor(word, strict = true)
-            if (emoji.isNotEmpty()) return GlideRules.afterGlideEmoji(emoji, source.emojiFor(word), catalog)
+            val emoji = source.emojiFor(word)
+            if (emoji.isNotEmpty()) return emoji
         }
         return emptyList()
     }

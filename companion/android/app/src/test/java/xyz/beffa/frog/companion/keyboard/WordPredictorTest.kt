@@ -287,25 +287,27 @@ class WordPredictorTest {
         assertNull(auto("come", p = it))
     }
 
-    @Test fun suggestsEmojiForTheWord() {
-        assertEquals("🍕", en.suggest("pizza", TypingContext.NONE).emoji.first())
-        assertEquals(listOf("👋", "🤗"), en.suggest("hello", TypingContext.NONE).emoji.take(2))
+    @Test fun offersTheDictionarysEmojiOnlyForAWordTypedRight() {
+        assertEquals(listOf("🍕"), en.suggest("pizza", TypingContext.NONE).emoji)
+        assertEquals(listOf("👋", "🤗"), en.suggest("hello", TypingContext.NONE).emoji)
         // Neither a word nor corrected: none.
         assertTrue(en.suggest("qwzx", TypingContext.NONE).emoji.isEmpty())
-        // Not corrected when autocorrection is off: the typo has none.
+        // A typo has none, corrected or not: Gboard shows "helo | hello | help".
+        assertTrue(en.suggest("helo", TypingContext.NONE).emoji.isEmpty())
         assertTrue(en.suggest("helo", TypingContext.NONE, allowAutoCorrect = false).emoji.isEmpty())
-        // After the word: the next-word strip's emoji.
-        assertEquals(listOf("👋", "🤗"), en.emojiFor("hello").take(2))
-        // Strict, for a glided word: only emoji the word names.
+        // Nor does a valid word Space will change ("I think its" -> "it's").
+        assertTrue(en.suggest("its", TextRules.typingContext("I think ")).emoji.isEmpty())
+        // Strict, the emoji the word itself names.
         assertEquals(listOf("🌎", "🌍"), en.emojiFor("world", strict = true))
         assertTrue(en.emojiFor("hello", strict = true).isEmpty())
     }
 
-    // region Gboard's emoji moments: one test per strip recorded on Gboard (typed -> left / centre / right)
+    // region Gboard 15's emoji moments: one test per strip captured on Gboard (typed -> left / centre / right)
 
     private fun typingStrip(typed: String, context: TypingContext = TypingContext.NONE): TextRules.StripSlots {
         val r = en.suggest(typed, context)
-        return TextRules.arrangeStrip(typed, r.suggestions, r.autoCorrection, r.emoji)
+        val emoji = if (r.typedIsValid && r.autoCorrection == null) ShippedEmoji.pick(typed, r.emoji) else null
+        return TextRules.arrangeStrip(typed, r.suggestions, r.autoCorrection, emoji)
     }
 
     /** Types [text] as the keyboard commits it (Space autocorrects); the context after it and its strip. */
@@ -315,87 +317,60 @@ class WordPredictorTest {
         return context
     }
 
-    private fun predictionStrip(text: String): TextRules.StripSlots {
-        val context = committed(text)
-        return TextRules.arrangePredictions(en.predict(context), en.emojiAfter(context))
+    private fun predictionStrip(text: String): TextRules.StripSlots = TextRules.arrangePredictions(en.predict(committed(text)))
+
+    /** "hello": hello / 🤗 / …, the one emoji in the centre. */
+    @Test fun helloTypedRightShowsTheHuggingFace() {
+        val strip = typingStrip("hello", committed("I said "))
+        assertEquals("\uD83E\uDD17", strip.emoji)
+        assertEquals(listOf("hello", ""), strip.words.take(2))
+        assertTrue(strip.words[2].isNotEmpty())
     }
 
-    /** "helo": helo / **hello** / 👋 🤗, the emoji of the word Space will commit. */
-    @Test fun aTypoShowsTheEmojiOfItsCorrection() {
+    /** "pizza": pizza / 🍕 / Pizza. */
+    @Test fun pizzaShowsItsEmojiThenTheCapitalisedWord() {
+        val strip = typingStrip("pizza", committed("I love "))
+        assertEquals(TextRules.StripSlots(listOf("pizza", "", "Pizza"), -1, "\uD83C\uDF55"), strip)
+    }
+
+    /** "world": world / 🌍 / …, the Europe-Africa globe first, as in Google's picker. */
+    @Test fun worldShowsTheEuropeAfricaGlobe() {
+        val strip = typingStrip("world", committed("hello "))
+        assertEquals("\uD83C\uDF0D", strip.emoji)
+        assertEquals("world", strip.words[0])
+    }
+
+    /** "cat" (the emoji search strip): cat / 😺 / …, the grinning cat before the animals. */
+    @Test fun catShowsTheGrinningCat() {
+        val strip = typingStrip("cat")
+        assertEquals("\uD83D\uDE3A", strip.emoji)
+        assertEquals(listOf("cat", ""), strip.words.take(2))
+    }
+
+    /** "helo": helo / **hello** / help, no emoji for a typo or a pending correction. */
+    @Test fun aTypoShowsItsCorrectionAndNoEmoji() {
         val strip = typingStrip("helo")
-        assertEquals(listOf("helo", "hello", ""), strip.words)
-        assertEquals(1, strip.autoIndex)
-        assertEquals(listOf("👋", "🤗"), strip.emoji)
+        assertEquals(TextRules.StripSlots(listOf("helo", "hello", "help"), 1), strip)
+        // "worl" is completed, not decorated: worl / world / work.
+        val worl = typingStrip("worl")
+        assertNull(worl.emoji)
+        assertEquals("world", worl.words[1])
     }
 
-    /** "th": th / the / thanks, no emoji for a word still being typed. */
+    /** "th": th / the / …, no emoji for a word still being typed. */
     @Test fun aWordBeingTypedHasNoEmoji() {
         val strip = typingStrip("th")
         assertEquals("the", strip.words[1])
-        assertTrue(strip.emoji.isEmpty())
+        assertNull(strip.emoji)
     }
 
-    /** "pizza": pizza / Pizza / 🍕. */
-    @Test fun aWordTypedRightShowsItsEmoji() {
-        val strip = typingStrip("pizza")
-        assertEquals(listOf("pizza", "Pizza", ""), strip.words)
-        assertEquals(listOf("🍕"), strip.emoji)
-    }
-
-    /** "how are ": things / you / the, no emoji. */
-    @Test fun noEmojiAfterHowAre() {
-        val strip = predictionStrip("how are ")
-        assertEquals("you", strip.words[1])
-        assertTrue(strip.emoji.isEmpty())
-    }
-
-    /** "teh ", committed as "the": I / and / is, no emoji. */
-    @Test fun noEmojiAfterTheCorrectedWord() {
-        assertEquals("the", committed("teh ").previous)
-        assertTrue(predictionStrip("teh ").emoji.isEmpty())
-    }
-
-    /** "hello ": my / I / 👋 🤗. */
-    @Test fun helloIsFollowedByItsEmoji() {
-        val strip = predictionStrip("hello ")
-        assertEquals(listOf("👋", "🤗"), strip.emoji)
-        assertEquals("", strip.words[2])
-    }
-
-    /** "hello how " (the recorded typing; Gboard: is / are / was): is and are, no emoji. */
-    @Test fun noEmojiAfterHelloHow() {
-        val strip = predictionStrip("hello how ")
-        assertTrue(strip.words.containsAll(listOf("is", "are")))
-        assertTrue(strip.emoji.isEmpty())
-    }
-
-    /** "hello how are ": your / you / things, no emoji. */
-    @Test fun noEmojiAfterHelloHowAre() {
-        val strip = predictionStrip("hello how are ")
-        assertEquals("you", strip.words[1])
-        assertTrue(strip.emoji.isEmpty())
-    }
-
-    /** "hello how are you ": feeling / doing / 👋 ☺️, the phrase's emoji where "you" has none. */
-    @Test fun howAreYouIsAnsweredWithAWaveAndASmile() {
-        val strip = predictionStrip("hello how are you ")
-        assertEquals(listOf("feeling", "doing", ""), strip.words)
-        assertEquals(listOf("👋", "☺️"), strip.emoji)
-        assertEquals(listOf("👋", "☺️"), predictionStrip("how are you ").emoji)
-        // Not across a sentence end: "How are. You " has only the last word, which has none.
-        val split = TypingContext("you", "are", third = "how", firstOfSentence = 1)
-        assertTrue(en.emojiAfter(split).isEmpty())
-    }
-
-    /** "hello how are you teh ": this / I / doing, no emoji. */
-    @Test fun noEmojiAfterAWordThatHasNone() {
-        assertTrue(predictionStrip("hello how are you teh ").emoji.isEmpty())
-    }
-
-    /** A glided "world": would / works / 🌎 🌍, from the strict list ("hello" glided has none). */
-    @Test fun aGlidedWordShowsTheEmojiItNames() {
-        assertEquals(listOf("🌎", "🌍"), Dictionaries.lexicon("en").glideLexicon().emojiFor("world", strict = true))
-        assertTrue(Dictionaries.lexicon("en").glideLexicon().emojiFor("hello", strict = true).isEmpty())
+    /** After a committed word Gboard never shows an emoji: "hello " -> my / I / how. */
+    @Test fun noEmojiAfterACommittedWord() {
+        for (text in listOf("hello ", "how are you ", "hello how are you ", "how are ", "teh ", "I love pizza ")) {
+            val strip = predictionStrip(text)
+            assertNull(text, strip.emoji)
+            assertTrue(text, strip.words[1].isNotEmpty())
+        }
     }
 
     // endregion
@@ -405,7 +380,7 @@ class WordPredictorTest {
         assertEquals(listOf("work", "world", "word"), en.suggest("wor", TypingContext.NONE).suggestions.take(3))
         for (typed in listOf("wor", "usa", "nasa", "fbi", "uk", "sms")) {
             val r = en.suggest(typed, TypingContext.NONE)
-            val centre = TextRules.arrangeStrip(typed, r.suggestions, r.autoCorrection, r.emoji).words[1]
+            val centre = TextRules.arrangeStrip(typed, r.suggestions, r.autoCorrection).words[1]
             assertTrue("$typed -> auto ${r.autoCorrection}", r.autoCorrection == null || r.autoCorrection.any { it.isLowerCase() })
             assertTrue("$typed -> centre $centre", centre.any { it.isLowerCase() })
         }
