@@ -2,19 +2,23 @@ package xyz.beffa.frog.companion.keyboard
 
 /**
  * Every feature the top bar and the expanded features menu (the ⊞ button) can offer. Frog lists
- * only what it can really do: no sticker, GIF or voice slots that would sit greyed out.
+ * only what it can really do: no sticker, GIF or voice slots that would sit greyed out. The entry
+ * order is the menu grid's order, Gboard's own: One-handed, Text editing, Floating, Resize, ...
  *
- * [pinnable] tools can be dragged into the top bar. [MAC] is a menu tile only, because the round
- * button at the right end of the bar is always the Mac button.
+ * [pinnable] tools can be dragged into the top bar; [inMenu] tools get a tile in the menu grid.
+ * [MAC] is neither: the round button at the right end of the bar (and of the menu's top row) is
+ * always the Mac button, so a Mac tile would only repeat it. It stays a tool so it can still be
+ * dispatched.
  */
-enum class ToolbarTool(val id: String, val label: String, val pinnable: Boolean = true) {
+enum class ToolbarTool(val id: String, val label: String, val pinnable: Boolean = true, val inMenu: Boolean = true) {
     ONE_HANDED("one_handed", "One-handed"),
     TEXT_EDITING("text_editing", "Text editing"),
+    FLOATING("floating", "Floating"),
     RESIZE("resize", "Resize"),
     EMOJI("emoji", "Emoji"),
     UNDO("undo", "Undo"),
     LANGUAGES("languages", "Languages"),
-    MAC("mac", "Mac", pinnable = false),
+    MAC("mac", "Mac", pinnable = false, inMenu = false),
     CLIPBOARD("clipboard", "Clipboard"),
     SETTINGS("settings", "Settings"),
     THEME("theme", "Theme");
@@ -36,8 +40,8 @@ enum class ToolbarTool(val id: String, val label: String, val pinnable: Boolean 
  */
 class ToolbarConfig private constructor(val pinned: List<ToolbarTool>) {
 
-    /** The menu grid: every tool not in the bar, in the menu's fixed order. */
-    val menuTiles: List<ToolbarTool> get() = ToolbarTool.entries.filter { it !in pinned }
+    /** The menu grid: every menu tool not in the bar, in the menu's fixed order. */
+    val menuTiles: List<ToolbarTool> get() = ToolbarTool.entries.filter { it.inMenu && it !in pinned }
 
     /** What the idle bar shows for [field]: pinned tools that work there, in pinned order. */
     fun visibleIn(field: FieldKind): List<ToolbarTool> = pinned.filter { it.availableIn(field) }
@@ -83,7 +87,11 @@ class ToolbarConfig private constructor(val pinned: List<ToolbarTool>) {
             ),
         )
 
-        /** Reads a saved bar, dropping unknown, duplicate and non-pinnable ids and topping it up. */
+        /**
+         * Reads a saved bar, dropping unknown, duplicate and non-pinnable ids (an old "mac") and
+         * topping it up. Only the bar is saved and the grid is derived from it, so a tool added
+         * later (Floating) appears in the grid of every saved bar.
+         */
         fun decode(raw: String?): ToolbarConfig {
             if (raw.isNullOrBlank()) return DEFAULT
             val saved = raw.split(',')
