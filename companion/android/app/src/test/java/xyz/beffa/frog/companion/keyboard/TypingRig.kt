@@ -111,6 +111,7 @@ class TypingRig(val editor: FakeEditor = FakeEditor(), private val mirrorKeepsRe
     var lastCommittedWord: TypingContext? = null
         private set
     private var composingContext: TypingContext? = null
+    private var composingAfterSpace = false
 
     /** Every report delivered so far, as the keyboard classified it. */
     val classified = ArrayList<SelectionReport>()
@@ -119,6 +120,9 @@ class TypingRig(val editor: FakeEditor = FakeEditor(), private val mirrorKeepsRe
         // onStartInputView
         mirror.restart(selStart, selEnd)
     }
+
+    /** suggestionQuery(""): the context the strip predicts the next word in, or null for its toolbar. */
+    val nextWordContext: TypingContext? get() = lastCommittedWord?.takeUnless(TextRules::showsToolbarAt)
 
     fun type(s: String) {
         for (c in s) {
@@ -178,6 +182,10 @@ class TypingRig(val editor: FakeEditor = FakeEditor(), private val mirrorKeepsRe
             composing.setLength(composing.length - Graphemes.lastLength(composing))
             editor.setComposingText(composing)
             mirror.composing(composing.length)
+            if (composing.isEmpty()) {
+                val head = mirror.known()
+                lastCommittedWord = if (head != null) BeforeCursorMirror.nextWordContext(head) else composingContext?.takeIf { composingAfterSpace }
+            }
             return
         }
         mirror.notComposing()
@@ -224,7 +232,7 @@ class TypingRig(val editor: FakeEditor = FakeEditor(), private val mirrorKeepsRe
             // recheckNextWordContext
             if (composing.isEmpty() && lastCommittedWord != null) {
                 val before = mirror.at(newSelStart, newSelEnd) ?: editor.textBeforeCursor(64).also { if (mirrorKeepsReads) mirror.remember(it, 64, newSelStart) }
-                lastCommittedWord = before.takeIf { it.isEmpty() || it.last().isWhitespace() }?.let(TextRules::typingContext)
+                lastCommittedWord = BeforeCursorMirror.nextWordContext(before)
             }
         }
     }
@@ -233,12 +241,14 @@ class TypingRig(val editor: FakeEditor = FakeEditor(), private val mirrorKeepsRe
         mirror.notComposing()
         val head = if (lastCommittedWord == null) mirror.known() else null
         composingContext = lastCommittedWord ?: head?.let(TextRules::typingContext)
+        composingAfterSpace = lastCommittedWord != null || (head != null && BeforeCursorMirror.startsWord(head))
     }
 
     private fun readComposingContext(typed: String) {
         val read = editor.textBeforeCursor(64)
         if (mirrorKeepsReads) mirror.readBeforeComposing(read, typed, 64)
         val head = mirror.known() ?: if (read.endsWith(typed)) read.substring(0, read.length - typed.length) else read
+        composingAfterSpace = BeforeCursorMirror.startsWord(head)
         composingContext = TextRules.typingContext(head)
     }
 

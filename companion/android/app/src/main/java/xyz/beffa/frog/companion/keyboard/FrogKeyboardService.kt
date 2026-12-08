@@ -157,6 +157,8 @@ class FrogKeyboardService :
     private var composingContext: TypingContext? = null
     /** The word being typed is glued to the text before it ("me@gmail"): no autocorrection. */
     private var composingGlued = false
+    /** The word being typed follows a space or the field start: deleted back to nothing, the strip predicts there. */
+    private var composingAfterSpace = false
     /** The word being typed was taken up again after it was committed: no autocorrection (as LatinIME). */
     private var composingResumed = false
     /** Typed words whose autocorrection the person undid in this session. */
@@ -940,7 +942,12 @@ class FrogKeyboardService :
             }
             ic.setComposingText(composingText(composing), 1)
             beforeCursor.composing(composing.length)
-            if (composing.isEmpty()) updateAutoShift()
+            if (composing.isEmpty()) {
+                // Deleted back to nothing: the strip predicts the word after the text before it, as Gboard
+                // does ("are you " -> I, doing, in), or shows its toolbar at a sentence start ("Hi. ").
+                lastCommittedWord = contextBeforeEmptiedWord()
+                updateAutoShift()
+            }
             requestStripRefresh()
             return
         }
@@ -1095,6 +1102,7 @@ class FrogKeyboardService :
             beforeCursor.recomposed(word.length)
             composing.append(word)
             composingContext = null
+            composingAfterSpace = false
             composingResumed = true
             refreshStrip()
         }
@@ -1337,7 +1345,18 @@ class FrogKeyboardService :
         val head = if (lastCommittedWord == null) beforeCursor.known() else null
         composingContext = lastCommittedWord ?: head?.let(TextRules::typingContext)
         composingGlued = head != null && TextRules.inhibitsAutocorrect(head)
+        // A committed word's context always ends in a space; otherwise the text before says.
+        composingAfterSpace = lastCommittedWord != null || (head != null && BeforeCursorMirror.startsWord(head))
         composingResumed = false
+    }
+
+    /**
+     * The next word's context once the word being typed is deleted back to nothing: from the mirror's text
+     * before it, else the word's own context when it followed a space; null mid-token ("me@").
+     */
+    private fun contextBeforeEmptiedWord(): TypingContext? {
+        val head = beforeCursor.known()
+        return if (head != null) BeforeCursorMirror.nextWordContext(head) else composingContext?.takeIf { composingAfterSpace }
     }
 
     /** Selection reports since the keyboard added [autoSpace]'s space (see onUpdateSelection). */
@@ -1390,7 +1409,7 @@ class FrogKeyboardService :
             beforeCursor.at(selStart, selEnd) ?: currentInputConnection?.getTextBeforeCursor(CONTEXT_CHARS, 0)
                 ?.also { beforeCursor.remember(it, CONTEXT_CHARS, selStart) }
         }
-        val context = before?.takeIf { it.isEmpty() || it.last().isWhitespace() }?.let(TextRules::typingContext)
+        val context = before?.let(BeforeCursorMirror::nextWordContext)
         if (context != lastCommittedWord) {
             lastCommittedWord = context
             refreshStrip()
@@ -1408,9 +1427,11 @@ class FrogKeyboardService :
         }
         val context = if (head == null) {
             composingGlued = false
+            composingAfterSpace = false
             TypingContext.NONE
         } else {
             composingGlued = TextRules.inhibitsAutocorrect(head)
+            composingAfterSpace = BeforeCursorMirror.startsWord(head)
             TextRules.typingContext(head)
         }
         composingContext = context

@@ -271,4 +271,12 @@ class BeforeCursorMirrorTest {
         assertEquals(FOREIGN, e.onSelection(72, 72, -1, -1))
         assertEquals("starts over from the report", 72, e.start)
     }
+
+    @Test fun nextWordContextOnlyAfterASpace() {
+        assertEquals("you", BeforeCursorMirror.nextWordContext("hello how are you ")?.previous)
+        assertTrue(BeforeCursorMirror.nextWordContext("Hi. ")!!.sentenceStart)
+        assertTrue(BeforeCursorMirror.nextWordContext("")!!.sentenceStart)
+        assertNull(BeforeCursorMirror.nextWordContext("me@"))
+        assertNull(BeforeCursorMirror.nextWordContext("you"))
+    }
 }

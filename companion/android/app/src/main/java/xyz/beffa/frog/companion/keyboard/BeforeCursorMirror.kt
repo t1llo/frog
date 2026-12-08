@@ -382,11 +382,21 @@ class BeforeCursorMirror {
         complete = false
     }
 
-    private companion object {
+    companion object {
         /** The longest emoji sequences (tag flags, families) are under 32 UTF-16 units. */
-        const val MIN_KNOWN = 32
+        private const val MIN_KNOWN = 32
 
         /** Text kept before the cursor: enough for a few words of context. */
-        const val MAX_TEXT = 256
+        private const val MAX_TEXT = 256
+
+        /**
+         * The context the strip predicts the next word in, with [before] the text before the cursor: only
+         * right after a space or at the field start ("are you " -> after "you", "Hi. " -> a sentence
+         * start). Mid-token ("me@", "(") there is none.
+         */
+        fun nextWordContext(before: CharSequence): TypingContext? = if (startsWord(before)) TextRules.typingContext(before) else null
+
+        /** A word typed after [before] stands on its own: [before] is empty or ends in a space or a new line. */
+        fun startsWord(before: CharSequence): Boolean = before.isEmpty() || before.last().isWhitespace()
     }
 }

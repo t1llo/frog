@@ -268,6 +268,7 @@ An emulator has no paired Mac and no password manager, so the debug build can pr
 | C220 | Auto-space after picking a suggestion | same | P3 | None. | |
 | C221 | Punctuation after a picked suggestion (space swap) | same | P3 | None for picked suggestions. | |
 | C222 | Case of suggestions follows typed case | same | P3 | None (but see the ALL-CAPS no-autocorrect row). | |
+| N11 | Next-word predictions after deleting the typed word back | same | P1 | Fixed: when Delete takes the word being typed back to nothing after a space, the strip predicts the word after the text before it again ('hello how are you helo' and four Deletes: doing, feeling, today after 'you'; Gboard I, doing, in). The context comes from the mirror's text, or else the word's own context. After '. ' the toolbar shows, and mid-token ('me@') nothing. A delete's Undo chip still hides the predictions (the strip-state stream). | r4 |
 
 ## Completeness critic: Gboard behaviours no auditor row covers, plus corrections to existing rows
 
