@@ -3,16 +3,13 @@ package xyz.beffa.frog.companion.keyboard
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Rect
-import android.graphics.Shader
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
-import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
@@ -113,7 +110,17 @@ class KeyboardFrame(
     private val headroom = (KeyboardGeometry.OVERLAY_HEADROOM_DP * theme.density).toInt()
     private val shadowHeight = theme.metrics.topShadow
     private val shadowPaint = Paint()
-    private var shadowFor = Int.MIN_VALUE
+    private val shadowAlphas = TopShadow.alphas(pad = false, scale = shadowHeight / TopShadow.LETTERS_ROWS)
+    private val padShadowAlphas = TopShadow.alphas(pad = true, scale = shadowHeight / TopShadow.LETTERS_ROWS)
+
+    /** True while a stand-alone number or phone pad shows without the strip: Gboard's shorter shadow. */
+    var padShadow = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
     private val loc = IntArray(2)
     private val aboveLoc = IntArray(2)
     private val dockThreshold = theme.dp(FloatingState.DOCK_THRESHOLD_DP).roundToInt()
@@ -332,21 +339,16 @@ class KeyboardFrame(
     }
 
     /**
-     * Gboard's shadow: about 11 px (at 1080 px) above the edge, up to 4% black at the edge in both
-     * themes (#E5E4EB over #EEEDF4 in light, a faint #1D1E23 in dark), fading out with an ease-in.
+     * Gboard's shadow, row by row ([TopShadow]): up to 4% black at the edge in both themes, 11 rows
+     * (at 1080 px) above the strip, 9 above a stand-alone pad ([padShadow]).
      */
     private fun drawTopShadow(canvas: Canvas, edge: Float) {
-        val top = edge - shadowHeight
-        if (shadowFor != edge.toInt()) {
-            shadowFor = edge.toInt()
-            val stops = FloatArray(SHADOW_STOPS) { it / (SHADOW_STOPS - 1f) }
-            val colors = IntArray(SHADOW_STOPS) { i ->
-                val a = SHADOW_EDGE_ALPHA * stops[i].toDouble().pow(1.5).toFloat()
-                (a.toInt().coerceIn(0, 255)) shl 24
-            }
-            shadowPaint.shader = LinearGradient(0f, top, 0f, edge, colors, stops, Shader.TileMode.CLAMP)
+        val alphas = if (padShadow) padShadowAlphas else shadowAlphas
+        val top = edge - alphas.size
+        for (i in alphas.indices) {
+            shadowPaint.color = alphas[i] shl 24
+            canvas.drawRect(0f, top + i, width.toFloat(), top + i + 1, shadowPaint)
         }
-        canvas.drawRect(0f, top, width.toFloat(), edge, shadowPaint)
     }
 
     // region floating card drag
@@ -377,8 +379,6 @@ class KeyboardFrame(
     // endregion
 
     private companion object {
-        const val SHADOW_STOPS = 6
-        const val SHADOW_EDGE_ALPHA = 10f
         /** Black at 110/255: Gboard's search scrim leaves the app at 0.567 of its brightness. */
         const val SCRIM_COLOR = 0x6E000000
     }

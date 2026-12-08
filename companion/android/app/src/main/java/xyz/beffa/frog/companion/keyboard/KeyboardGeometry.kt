@@ -185,6 +185,38 @@ object KeyboardGeometry {
 }
 
 /**
+ * Gboard's elevation shadow above the keyboard's top edge: black at these alphas (0-255), one per
+ * pixel row from the top of the shadow down to the edge, read off the r04 captures at 1080 px
+ * (light #EEEDF4 and dark #1E1F25 both). Above the strip it is 11 rows easing in; above a
+ * stand-alone number or phone pad (no strip) it is 9 rows, one grey level per row in light. Drawn as
+ * whole rows, so no gradient dithering moves a level.
+ */
+object TopShadow {
+    private val LETTERS = intArrayOf(1, 1, 2, 2, 3, 4, 5, 7, 8, 9, 10)
+    private val PAD = intArrayOf(1, 2, 3, 4, 5, 6, 7, 9, 10)
+
+    /** Rows at 1080 px (one reference pixel each). */
+    const val LETTERS_ROWS = 11
+
+    /**
+     * The alpha of every pixel row above the edge, top first, for a [pad] (strip hidden) or not, at
+     * [scale] view pixels per reference pixel: the measured rows, resampled when [scale] is not 1.
+     */
+    fun alphas(pad: Boolean, scale: Float): IntArray {
+        val profile = if (pad) PAD else LETTERS
+        if (kotlin.math.abs(scale - 1f) < 1e-3f) return profile.copyOf()
+        val n = kotlin.math.max(1, Math.round(profile.size * scale))
+        return IntArray(n) { i ->
+            // The row centre's position in reference rows, interpolated between measured rows.
+            val p = ((i + 0.5f) / scale - 0.5f).coerceIn(0f, profile.lastIndex.toFloat())
+            val lo = floor(p).toInt()
+            val hi = kotlin.math.min(lo + 1, profile.lastIndex)
+            Math.round(profile[lo] + (profile[hi] - profile[lo]) * (p - lo))
+        }
+    }
+}
+
+/**
  * Label placement measured on Gboard's key captures at 1080 px. Values are reference pixels (3 per dp
  * at 360 dp), scaled per key by the view's glyph unit like every other label measure.
  */
