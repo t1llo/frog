@@ -20,7 +20,7 @@ import xyz.beffa.frog.companion.keyboard.KeyboardDemo
  *     adb shell am start -n com.tillo.frogcompanion/xyz.beffa.frog.companion.debug.KeyboardPlaygroundActivity --es field text
  *
  * Frog's Mac features without a Mac ([KeyboardDemo]): `mac_demo` pretends a paired Mac (`connected`,
- * `bluetooth`, `searching`, `offline`, `unpaired`; `off` ends the demo) and `mac_clip` hands the strip a
+ * `bluetooth`, `searching`, `offline`, `unpaired`; `off` ends it, and it runs out after an hour) and `mac_clip` hands the strip a
  * clip from it, once per start:
  *
  *     adb shell am start -n com.tillo.frogcompanion/xyz.beffa.frog.companion.debug.KeyboardPlaygroundActivity \

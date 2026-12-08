@@ -12,7 +12,7 @@ An emulator has no paired Mac and no password manager, so the debug build can pr
 
 - A connected Mac (green Mac button, "Connected" on the Mac page) and a clip from it waiting in the strip:
   `adb shell am start -n com.tillo.frogcompanion/xyz.beffa.frog.companion.debug.KeyboardPlaygroundActivity --es field text --es mac_demo connected --es mac_clip 'Dinner at 8?'`.
-  `mac_demo` also takes `bluetooth`, `searching`, `offline` and `unpaired`; `--es mac_demo off` ends the demo. Each `mac_clip` is offered once.
+  `mac_demo` also takes `bluetooth`, `searching`, `offline` and `unpaired`; `--es mac_demo off` ends the demo, and it ends by itself an hour after the playground last set it. Each `mac_clip` is offered once.
 - Password-manager chips: `adb shell settings put secure autofill_service com.tillo.frogcompanion/xyz.beffa.frog.companion.debug.DemoAutofillService`, then open the playground with `--es field password`. `adb shell settings delete secure autofill_service` turns it off.
 
 ## Glide

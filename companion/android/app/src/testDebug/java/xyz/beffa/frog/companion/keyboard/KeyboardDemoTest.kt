@@ -45,4 +45,15 @@ class KeyboardDemoTest {
         assertNull(rules.clipToOffer(null, token = 43L, taken = 0L))
         assertNull(rules.clipToOffer("hi", token = 0L, taken = 0L))
     }
+
+    @Test fun theDemoRunsOutAfterAnHour() {
+        val set = 1_700_000_000_000L
+        assertTrue(rules.live(set, set))
+        assertTrue(rules.live(set, set + KeyboardDemo.Rules.DEMO_MS - 1))
+        // Left on after a capture session: a debug build used with a real Mac shows the real link again.
+        assertFalse(rules.live(set, set + KeyboardDemo.Rules.DEMO_MS))
+        // Never set, or a clock that went back.
+        assertFalse(rules.live(0L, set))
+        assertFalse(rules.live(set, set - 1))
+    }
 }

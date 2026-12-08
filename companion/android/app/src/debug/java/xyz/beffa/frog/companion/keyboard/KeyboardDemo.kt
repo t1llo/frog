@@ -13,12 +13,17 @@ import xyz.beffa.frog.companion.service.Link
  *     adb shell am start -n com.tillo.frogcompanion/xyz.beffa.frog.companion.debug.KeyboardPlaygroundActivity \
  *         --es field text --es mac_demo connected --es mac_clip 'Dinner at 8?'
  *
- * `--es mac_demo off` ends the demo. Release builds compile a twin of this object that always answers
+ * `--es mac_demo off` ends the demo, and it ends by itself [Rules.DEMO_MS] after the playground last set
+ * it, so a debug build later used with a real Mac shows the real link. Release builds compile a twin of this object that always answers
  * null, so none of it ships.
  */
 object KeyboardDemo {
-    /** The pretend link, or null when the demo is off. */
-    fun status(context: Context): CompanionStatus? = Rules.status(prefs(context).getString(KEY_MAC, null))
+    /** The pretend link, or null when the demo is off or has run out. */
+    fun status(context: Context): CompanionStatus? {
+        val p = prefs(context)
+        if (!Rules.live(p.getLong(KEY_SET_AT, 0L), System.currentTimeMillis())) return null
+        return Rules.status(p.getString(KEY_MAC, null))
+    }
 
     /** A demo Mac clip the keyboard has not offered yet; each one is handed out once. */
     fun takeMacClip(context: Context): String? {
@@ -36,7 +41,10 @@ object KeyboardDemo {
     fun save(context: Context, macDemo: String?, macClip: String?, now: Long) {
         if (macDemo == null && macClip == null) return
         val e = prefs(context).edit()
-        if (macDemo != null) e.putString(KEY_MAC, macDemo)
+        if (macDemo != null) {
+            e.putString(KEY_MAC, macDemo)
+            e.putLong(KEY_SET_AT, now)
+        }
         if (Rules.status(macDemo) == null && macDemo != null) {
             // Demo off: no pretend clip either.
             e.remove(KEY_CLIP)
@@ -63,6 +71,12 @@ object KeyboardDemo {
             else -> null
         }
 
+        /** The demo lasts this long after the playground set it ([live]). */
+        const val DEMO_MS = 60 * 60_000L
+
+        /** Whether a demo set at [setAt] (wall clock, 0 = never) still applies at [now]. */
+        fun live(setAt: Long, now: Long): Boolean = setAt > 0L && now >= setAt && now - setAt < DEMO_MS
+
         /** The clip [text] stored with [token], unless it is empty or [taken] says it was offered already. */
         fun clipToOffer(text: String?, token: Long, taken: Long): String? =
             if (text.isNullOrBlank() || token == 0L || token == taken) null else text
@@ -73,4 +87,5 @@ object KeyboardDemo {
     private const val KEY_CLIP = "mac_clip"
     private const val KEY_TOKEN = "token"
     private const val KEY_TAKEN = "taken"
+    private const val KEY_SET_AT = "set_at"
 }
