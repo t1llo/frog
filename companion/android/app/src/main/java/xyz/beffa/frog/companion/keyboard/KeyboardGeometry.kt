@@ -174,6 +174,22 @@ object KeyLabels {
     /** © is drawn at the size and height of the font's raised ® (Gboard: 33 px tall, top at cap height). */
     const val COPYRIGHT_MIN_SCALE = 0.5f
 
+    /** ...and this much larger than ®, which Gboard draws a little smaller than its © (32 vs 33 px). */
+    const val COPYRIGHT_GROW = 1.03f
+
+    /**
+     * How much wider (reference px) the vector glyphs that stand in for font glyphs are outlined:
+     * Gboard draws ",", "✓", "π" and "∆" as text, which renders heavier light on dark than a path
+     * does (at one weight, Frog's dark ✓ had 0.88x the ink of Gboard's, its light one 0.95x).
+     */
+    fun textGlyphWeight(glyph: KeyGlyphs.Glyph, dark: Boolean): Float = when (glyph) {
+        KeyGlyphs.Glyph.COMMA -> if (dark) 0.4f else 0.15f
+        KeyGlyphs.Glyph.CHECK -> if (dark) 0.5f else 0.2f
+        KeyGlyphs.Glyph.PI -> if (dark) 0.3f else 0f
+        KeyGlyphs.Glyph.DELTA -> if (dark) 0.2f else 0f
+        else -> 0f
+    }
+
     /** The key font's ¢ sits lower than Gboard's: raised this much more than [CAP_DY]. */
     const val CENT_DY = -0.5f
 

@@ -194,6 +194,29 @@ class LabelMetricsTest {
     }
 
     @Test
+    fun textStandInGlyphsAreHeavierOnDark() {
+        // Gboard draws , ✓ π ∆ as text, which renders heavier light on dark than a path does.
+        val standIns = listOf(KeyGlyphs.Glyph.COMMA, KeyGlyphs.Glyph.CHECK, KeyGlyphs.Glyph.PI, KeyGlyphs.Glyph.DELTA)
+        for (g in standIns) {
+            val light = KeyLabels.textGlyphWeight(g, dark = false)
+            val dark = KeyLabels.textGlyphWeight(g, dark = true)
+            assert(dark > light) { "$g: dark $dark, light $light" }
+            // Under a pixel: the glyph's box grows by at most half a pixel each side.
+            assert(dark < 1f) { "$g: $dark" }
+        }
+        // Icons Gboard draws as vectors too keep their weight in both themes, and so does the period.
+        for (g in listOf(KeyGlyphs.Glyph.DELETE, KeyGlyphs.Glyph.SHIFT, KeyGlyphs.Glyph.ENTER, KeyGlyphs.Glyph.PERIOD)) {
+            assertEquals(0f, KeyLabels.textGlyphWeight(g, dark = true), 0f)
+            assertEquals(0f, KeyLabels.textGlyphWeight(g, dark = false), 0f)
+        }
+    }
+
+    @Test
+    fun copyrightIsALittleLargerThanTheRegisteredSign() {
+        assert(KeyLabels.COPYRIGHT_GROW > 1f && KeyLabels.COPYRIGHT_GROW < 1.06f)
+    }
+
+    @Test
     fun emailAtIsLargerThanTheOtherBottomSymbols() {
         assertEquals(KeyLabels.BOTTOM_SYMBOL_SCALE, KeyLabels.bottomSymbolScale("/"), 0f)
         assertEquals(KeyLabels.BOTTOM_SYMBOL_SCALE, KeyLabels.bottomSymbolScale("<"), 0f)

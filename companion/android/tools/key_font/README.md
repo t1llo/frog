@@ -152,17 +152,36 @@ Google Sans Flex instances) and after:
 None is more than 2 px (hints: 1 px) or 5% ink from Gboard's. Mean ink against Gboard per page and
 theme is 0.972-1.014 (was 0.908-1.055).
 
-Labels fitted to Gboard's ink box (`KeyLabels.LabelBox`, `LabelFitter`): the box is reached by
-construction; ink against Gboard, light / dark:
+Labels fitted to Gboard's ink box (`KeyLabels.LabelBox`, `LabelFitter`). The size comes from the
+label's bounds at 1000 px; the letter spacing is then corrected at the drawn size
+(`LabelFitter.respace`), because hinted glyphs at key size draw narrower than the 1000 px outlines
+scaled down ("=\\<" lost 2 px). Measured on Android's renderer (below), light / dark:
 
-| Label | Box, px | Ink (was) |
-| --- | --- | --- |
-| ?123, bottom row | 87 x 34 | 1.044 / 1.039 (1.076 / 1.071) |
-| ?123, symbols page 2 row 3 (0.75 px outline) | 96 x 34 | 0.987 / 1.037 (0.909 / 0.955) |
-| ABC | 89.5 x 34 | 0.978 / 0.969 (1.012 / 1.003) |
-| =\\< | 73 x 37 | 0.966 / 1.029 (0.651 / 0.694, 62 x 33) |
-| 12 / 34 (0.75 px outline) | 50 x 29, 51 x 30 | 0.963 / 1.028 (1.109 / 1.183) |
-| phone pad * # | 75 x 41 | 0.972 / 0.974 (0.959 / 0.961, 69 x 42) |
+| Label | Gboard, px | Frog, px | Ink |
+| --- | --- | --- | --- |
+| ?123, bottom row | 87 x 34 | 86 / 88 x 34 | 1.002 / 0.998 |
+| ?123, symbols page 2 row 3 (0.85 px outline) | 96 x 34 | 95 x 33 | 0.968 / 1.009 |
+| ABC (0.2 px outline) | 89 / 90 x 34 | 89 x 34 | 0.973 / 0.966 |
+| =\\< | 73 x 37 | 73 x 37 | 0.980 / 1.026 |
+| 12 / 34 (1 px outline) | 51 x 69 | 52 x 69 | 0.971 / 1.044 |
+| phone pad * # (0.2 px outline) | 75 x 41 | 76 x 40 / 42 | 1.002 / 0.997 |
+
+### Checked on Android's renderer
+
+The predictions above come from FreeType through Pillow, which does not hint, round advances or
+apply letter spacing the way Android does. The labels were therefore also drawn by the real
+`KeyboardView` under Robolectric's native graphics (`@GraphicsMode(NATIVE)`, SDK 35, 1080 px at
+480 dpi), whose Skia / Minikin text stack matches the device: the round-2 build rendered this way
+differs from its round-2 emulator captures by 0.03 grey levels on average, and `measure_labels.py`
+reads identical tables from both. The rendered keyboard is pasted into the capture at the keyboard's
+place (bottom at y 2268) and measured against Gboard's captures. Every label of rest_text, email,
+URL, search, password, number, phone, shift, caps lock, symbols and symbols page 2 is then within
+2 px (corner hints 1 px) and 5% ink of Gboard's in both themes, and the mean ink per page and theme
+is 0.995-1.008. (rest_message differs on purpose: Frog does not capitalise automatically.)
+
+Vector glyphs that stand in for font glyphs (",", "✓", "π", "∆") are outlined a little wider on
+dark (`KeyLabels.textGlyphWeight`): Gboard draws them as text, which renders heavier light on dark
+than a path does.
 
 ## How the base locations were chosen
 

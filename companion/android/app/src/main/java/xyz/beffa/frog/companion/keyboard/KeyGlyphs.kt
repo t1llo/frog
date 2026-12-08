@@ -214,8 +214,12 @@ object KeyGlyphs {
         moveTo(-21f, -6.5f); lineTo(-21f, 5.5f); lineTo(21f, 5.5f); lineTo(21f, -6.5f)
     }
 
-    /** Draws [glyph] centred on ([cx], [cy]); [unit] is view pixels per reference pixel. */
-    fun draw(canvas: Canvas, glyph: Glyph, cx: Float, cy: Float, unit: Float, color: Int, paint: Paint) {
+    /**
+     * Draws [glyph] centred on ([cx], [cy]); [unit] is view pixels per reference pixel. [heavier]
+     * (reference pixels) outlines the shapes that stand in for font glyphs (comma, check, pi, delta)
+     * that much wider, see [KeyLabels.textGlyphWeight].
+     */
+    fun draw(canvas: Canvas, glyph: Glyph, cx: Float, cy: Float, unit: Float, color: Int, paint: Paint, heavier: Float = 0f) {
         canvas.save()
         canvas.translate(cx, cy)
         canvas.scale(unit, unit)
@@ -268,25 +272,22 @@ object KeyGlyphs {
             }
             Glyph.SPACE -> canvas.drawPath(space, paint)
             Glyph.COMMA -> {
-                paint.style = Paint.Style.FILL
-                canvas.drawPath(comma, paint)
+                drawFilled(canvas, comma, paint, heavier)
             }
             Glyph.PERIOD -> {
                 paint.style = Paint.Style.FILL
                 canvas.drawCircle(-0.15f, 19.2f, 3.6f, paint)
             }
             Glyph.CHECK -> {
-                paint.strokeWidth = 4.5f
+                paint.strokeWidth = 4.5f + heavier
                 paint.strokeJoin = Paint.Join.MITER
                 canvas.drawPath(check, paint)
             }
             Glyph.PI -> {
-                paint.style = Paint.Style.FILL
-                canvas.drawPath(pi, paint)
+                drawFilled(canvas, pi, paint, heavier)
             }
             Glyph.DELTA -> {
-                paint.style = Paint.Style.FILL
-                canvas.drawPath(delta, paint)
+                drawFilled(canvas, delta, paint, heavier)
             }
             Glyph.GEAR -> {
                 paint.style = Paint.Style.FILL_AND_STROKE
@@ -302,5 +303,19 @@ object KeyGlyphs {
         }
         canvas.restore()
         paint.style = Paint.Style.FILL
+    }
+
+    /**
+     * Fills [path], then outlines it [heavier] reference pixels wide when it is drawn heavier (a
+     * separate stroke: FILL_AND_STROKE fills an even-odd path's hole).
+     */
+    private fun drawFilled(canvas: Canvas, path: Path, paint: Paint, heavier: Float) {
+        paint.style = Paint.Style.FILL
+        canvas.drawPath(path, paint)
+        if (heavier > 0f) {
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = heavier
+            canvas.drawPath(path, paint)
+        }
     }
 }

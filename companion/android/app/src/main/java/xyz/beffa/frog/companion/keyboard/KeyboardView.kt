@@ -236,7 +236,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         val regH = textBounds.height()
         ratioPaint.getTextBounds("©", 0, 1, textBounds)
         val copyH = textBounds.height().coerceAtLeast(1)
-        val scale = (regH.toFloat() / copyH).coerceIn(KeyLabels.COPYRIGHT_MIN_SCALE, 1f)
+        val scale = (regH.toFloat() / copyH * KeyLabels.COPYRIGHT_GROW).coerceIn(KeyLabels.COPYRIGHT_MIN_SCALE, 1f)
         text.copyrightScale = scale
         // Baseline shift (as a fraction of the text size) that puts ©'s top where ®'s is.
         text.copyrightRise = (regTop - textBounds.top * scale) / 1000f
@@ -536,17 +536,17 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
         }
         if (label == "✓") {
             // The fallback font's check is a heavy brush mark; Gboard's is a thin stroke.
-            KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.CHECK, cx, cy, unit, labelPaint.color, iconPaint)
+            KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.CHECK, cx, cy, unit, labelPaint.color, iconPaint, KeyLabels.textGlyphWeight(KeyGlyphs.Glyph.CHECK, theme.dark))
             return
         }
         if (label == "π") {
             // Not in the key font; a vector keeps it Gboard's width whatever the system fallback is.
-            KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.PI, cx, cy, unit, labelPaint.color, iconPaint)
+            KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.PI, cx, cy, unit, labelPaint.color, iconPaint, KeyLabels.textGlyphWeight(KeyGlyphs.Glyph.PI, theme.dark))
             return
         }
         if (label == "∆") {
             // Not in the key font either; the fallback face's is 8 px wider than Gboard's.
-            KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.DELTA, cx, cy, unit, labelPaint.color, iconPaint)
+            KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.DELTA, cx, cy, unit, labelPaint.color, iconPaint, KeyLabels.textGlyphWeight(KeyGlyphs.Glyph.DELTA, theme.dark))
             return
         }
         // Digits in the (shorter) number row are drawn smaller, in proportion to the row.
@@ -603,7 +603,7 @@ class KeyboardView(context: Context, private val theme: KeyboardTheme, private v
      */
     private fun drawBottomSymbol(canvas: Canvas, label: String, cx: Float, cy: Float, unit: Float) {
         when (label) {
-            "," -> KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.COMMA, cx, cy, unit, labelPaint.color, iconPaint)
+            "," -> KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.COMMA, cx, cy, unit, labelPaint.color, iconPaint, KeyLabels.textGlyphWeight(KeyGlyphs.Glyph.COMMA, theme.dark))
             "." -> KeyGlyphs.draw(canvas, KeyGlyphs.Glyph.PERIOD, cx, cy, unit, labelPaint.color, iconPaint)
             else -> {
                 val s = KeyLabels.bottomSymbolScale(label)
