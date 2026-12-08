@@ -35,11 +35,54 @@ class FeaturesMenuLayoutTest {
         assertEquals(1697.8f, capCentre, 0.5f)
     }
 
-    @Test fun tipShowsUntilTheBarIsCustomisedAndDuringDrags() {
-        assertTrue(FeaturesMenuLayout.showTip(customized = false, dragging = false))
-        assertFalse(FeaturesMenuLayout.showTip(customized = true, dragging = false))
-        assertTrue(FeaturesMenuLayout.showTip(customized = true, dragging = true))
-        assertTrue(FeaturesMenuLayout.showTip(customized = false, dragging = true))
+    @Test fun tipShowsOnTheFirstOpenOnlyAndDuringDrags() {
+        // The first open shows it; the service then remembers it was seen (Gboard's second open,
+        // menu dark, has no tip), whether or not the bar was customised.
+        var seen = false
+        fun open(): Boolean = FeaturesMenuLayout.showTip(seenBefore = seen, dragging = false).also { seen = true }
+        assertTrue(open())
+        assertFalse(open())
+        assertFalse(open())
+        // Every drag brings it back to name the slot under the finger.
+        assertTrue(FeaturesMenuLayout.showTip(seenBefore = true, dragging = true))
+        assertTrue(FeaturesMenuLayout.showTip(seenBefore = false, dragging = true))
+    }
+
+    @Test fun tipOpenMarksItSeenAndARebuildKeepsIt() {
+        // First open ever: the tip shows and is stored as seen.
+        var stored = false
+        var thisOpen = false
+        fun open(reopen: Boolean): Boolean {
+            val t = FeaturesMenuLayout.tipOnOpen(stored, reopen, thisOpen)
+            stored = t.shown
+            thisOpen = t.enabled
+            return t.enabled
+        }
+        assertTrue(open(reopen = false))
+        assertTrue(stored)
+        // The keyboard is rebuilt under that same open (resize, theme change): the tip stays.
+        assertTrue(open(reopen = true))
+        assertTrue(open(reopen = true))
+        // The next real open has none, and a rebuild under it does not bring it back.
+        assertFalse(open(reopen = false))
+        assertFalse(open(reopen = true))
+        assertFalse(open(reopen = false))
+    }
+
+    @Test fun tipCountsAsSeenForBarsCustomisedBeforeTheFlag() {
+        assertTrue(FeaturesMenuLayout.tipSeen(stored = null, customized = true))
+        assertFalse(FeaturesMenuLayout.tipSeen(stored = null, customized = false))
+        // Once stored, the flag wins either way.
+        assertTrue(FeaturesMenuLayout.tipSeen(stored = true, customized = false))
+        assertFalse(FeaturesMenuLayout.tipSeen(stored = false, customized = true))
+    }
+
+    @Test fun gridHasNoLanguagesTile() {
+        // Gboard's grid: Floating, Resize, Emoji, Undo after the two pinned tools; no Languages.
+        val tiles = FeaturesMenuLayout.gridTools(ToolbarConfig.DEFAULT)
+        assertFalse(ToolbarTool.LANGUAGES in tiles)
+        assertFalse(ToolbarTool.MAC in tiles)
+        assertEquals(listOf(ToolbarTool.FLOATING, ToolbarTool.RESIZE, ToolbarTool.EMOJI, ToolbarTool.UNDO), tiles.take(4))
     }
 
     @Test fun tipStaysInsideTheMenuAndPointsAtItsSlot() {

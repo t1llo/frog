@@ -29,8 +29,8 @@ import kotlin.math.roundToInt
  * The top row keeps the bar's layout, with a back circle in place of ⊞, each pinned tool on a
  * rounded tile and the Mac button at the right end. Below, "Hold and drag to customize" and a
  * scrolling 4-column grid of the other features. Long-press any pinnable tile and drop it on a top
- * tile to put it in the bar, as on Gboard. Until the bar has been customised once, and during every
- * drag, Gboard's pink "Drag here to replace" tip points at a slot from above the keyboard; the
+ * tile to put it in the bar, as on Gboard. On the menu's first open, and during every drag,
+ * Gboard's pink "Drag here to replace" tip points at a slot from above the keyboard; the
  * [KeyboardFrame] draws it through [KeyboardFrame.Above] because it lies outside this view.
  *
  * Drawn on one canvas (no child views) so the drag ghost can travel between the grid and the top
@@ -60,7 +60,7 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
     var linkTone: Strip.Tone = Strip.Tone.OFF
         set(value) { if (field != value) { field = value; invalidate() } }
 
-    /** Whether the "Drag here to replace" tip shows when the menu opens (until the bar is customised). */
+    /** Whether the "Drag here to replace" tip shows when the menu opens (its first open only). */
     var tipEnabled = true
         set(value) { if (field != value) { field = value; invalidateTip() } }
 
@@ -215,8 +215,8 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
         val cardH = theme.dp(47.3f)
         val pitchY = theme.dp(72.7f)
         // Gboard's hint and labels are smaller than the bar's text: 12 and 11 sp (caps 25.7 and
-        // 23.5 px at 480 dpi). The hint is placed by its cap height, as measured.
-        hintPaint.typeface = theme.keyFace
+        // 23.5 px at 480 dpi). The hint is medium weight, placed by its cap height, as measured.
+        hintPaint.typeface = theme.keyMediumFace
         hintPaint.textSize = theme.sp(FeaturesMenuLayout.HINT_SP)
         hintPaint.getTextBounds(CAP_PROBE, 0, CAP_PROBE.length, capBounds)
         hintBaseline = stripH + theme.dp(FeaturesMenuLayout.HINT_CAP_CENTER_DP) + capBounds.height() / 2f
@@ -362,7 +362,7 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
 
     private fun tint(faded: Boolean) = if (faded) ColorUtils.setAlphaComponent(theme.ink, 0x61) else theme.ink
 
-    private fun tipShowing() = FeaturesMenuLayout.showTip(customized = !tipEnabled, dragging = dragTool != null)
+    private fun tipShowing() = FeaturesMenuLayout.showTip(seenBefore = !tipEnabled, dragging = dragTool != null)
 
     override val aboveVisible: Boolean get() = width > 0 && tipShowing()
 
@@ -639,8 +639,25 @@ object FeaturesMenuLayout {
      */
     fun tipBelow(room: Float, tipHeight: Float, gap: Float): Boolean = room < tipHeight + gap
 
-    /** The tip shows until the bar has been customised once, and again during every drag. */
-    fun showTip(customized: Boolean, dragging: Boolean): Boolean = !customized || dragging
+    /**
+     * The tip shows on the menu's first open only ([seenBefore] is false then) and again during
+     * every drag, as on Gboard, whose second open has no tip.
+     */
+    fun showTip(seenBefore: Boolean, dragging: Boolean): Boolean = !seenBefore || dragging
+
+    /** What an open of the menu does with the tip: whether it shows, and the stored "seen" flag after. */
+    data class TipOpen(val enabled: Boolean, val shown: Boolean)
+
+    /**
+     * The tip on an open: the first open ever ([shownBefore] false) shows it and marks it seen. A
+     * [reopen] (the keyboard rebuilt under an open menu) keeps what that open showed ([tipThisOpen]),
+     * so a resize or theme change during the first open does not take the tip away.
+     */
+    fun tipOnOpen(shownBefore: Boolean, reopen: Boolean, tipThisOpen: Boolean): TipOpen =
+        if (reopen) TipOpen(enabled = tipThisOpen, shown = true) else TipOpen(enabled = !shownBefore, shown = true)
+
+    /** The stored "tip seen" flag, or for a keyboard from before it existed, whether the bar was customised. */
+    fun tipSeen(stored: Boolean?, customized: Boolean): Boolean = stored ?: customized
 
     /** Left edge of a [bodyWidth] tip centred on [anchorX], kept [margin] inside a [width] wide menu. */
     fun tipLeft(anchorX: Float, bodyWidth: Float, width: Float, margin: Float): Float =

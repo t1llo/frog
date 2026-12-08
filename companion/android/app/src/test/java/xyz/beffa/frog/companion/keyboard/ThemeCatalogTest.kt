@@ -8,6 +8,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import xyz.beffa.frog.companion.ui.ThemeCardSpec
+import xyz.beffa.frog.companion.ui.MyThemeOptions
 import xyz.beffa.frog.companion.ui.ThemeCatalog
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -31,10 +32,13 @@ class ThemeCatalogTest {
     }
 
     @Test
-    fun colorsSectionHasFrogStylesFirstThenSolidColoursWithoutLabels() {
+    fun colorsSectionHasGboardsFirstSixThenFrogsStylesWithoutLabels() {
         val colors = ThemeCatalog.cards(ThemeCatalog.Section.COLORS, dynamicAvailable = true)
         assertEquals(
-            listOf("frog", "clean", "amoled", "sage", "mist", "graphite", "paper", "charcoal", "crimson", "forest", "ocean", "violet"),
+            listOf(
+                "slate", "slate_dark", "cloud", "steel", "red", "green",
+                "frog", "clean", "amoled", "sage", "mist", "graphite", "paper", "charcoal", "crimson", "forest", "ocean", "violet",
+            ),
             colors.map { it.id },
         )
         assertTrue(colors.all { it.label == null })
@@ -43,9 +47,39 @@ class ThemeCatalogTest {
     }
 
     @Test
-    fun everyStyleHasExactlyOneCardAndPageOrderIsDefaultThenColors() {
+    fun firstSixColoursAreGboardsSampledCards() {
+        // Gboard's Colors section, sampled from its Theme page: background, space bar, enter key.
+        val first = ThemeCatalog.cards(ThemeCatalog.Section.COLORS, dynamicAvailable = true).take(6)
+        assertEquals(
+            listOf(
+                swatch(0xFFECEFF1, 0xFFC9CED1, 0xFF4DB6AC),
+                swatch(0xFF263238, 0xFF3B464C, 0xFF80CBC4),
+                swatch(0xFFF8F9FA, 0xFFE1E2E2, 0xFF1A73E8),
+            ),
+            first.take(3).map { it.swatch(darkPage = false) },
+        )
+        assertEquals(listOf(0xFF363B40, 0xFFC62828, 0xFF43A047).map { it.toInt() }, first.drop(3).map { it.swatch(darkPage = false).background })
+        // Each keeps one look on a light or dark page.
+        for (card in first) assertEquals(card.id, card.swatch(darkPage = false), card.swatch(darkPage = true))
+        assertEquals(listOf(false, true, false, true, true, true), first.map { it.style.fixedDark })
+    }
+
+    @Test
+    fun everyOldThemeIdStillResolves() {
+        // Ids users may have saved before this page changed.
+        val saved = listOf(
+            "dynamic", "system", "light", "dark", "frog", "clean", "amoled", "sage", "mist", "graphite", "paper",
+            "charcoal", "crimson", "forest", "ocean", "violet",
+        )
+        for (id in saved) assertEquals(id, KeyboardThemeStyle.byId(id).id)
+        val ids = KeyboardThemeStyle.entries.map { it.id }
+        assertEquals(ids.size, ids.distinct().size)
+    }
+
+    @Test
+    fun everyBuiltInStyleHasExactlyOneCardAndPageOrderIsDefaultThenColors() {
         val cards = ThemeCatalog.cards(dynamicAvailable = true)
-        assertEquals(KeyboardThemeStyle.entries.map { it.id }.sorted(), cards.map { it.id }.sorted())
+        assertEquals(KeyboardThemeStyle.entries.filter { !it.isMine }.map { it.id }.sorted(), cards.map { it.id }.sorted())
         val firstColor = cards.indexOfFirst { it.section == ThemeCatalog.Section.COLORS }
         assertTrue(cards.take(firstColor).all { it.section == ThemeCatalog.Section.DEFAULT })
         assertTrue(cards.drop(firstColor).all { it.section == ThemeCatalog.Section.COLORS })
@@ -112,6 +146,12 @@ class ThemeCatalogTest {
             "forest" to (swatch(0xFF2E6B43, 0xFF3F8257, 0xFFCDEFD5) to null),
             "ocean" to (swatch(0xFF1C4F8A, 0xFF2F66A6, 0xFFCFE3FF) to null),
             "violet" to (swatch(0xFF4E3A86, 0xFF64509E, 0xFFE4D9FF) to null),
+            "slate" to (swatch(0xFFECEFF1, 0xFFC9CED1, 0xFF4DB6AC) to null),
+            "slate_dark" to (swatch(0xFF263238, 0xFF3B464C, 0xFF80CBC4) to null),
+            "cloud" to (swatch(0xFFF8F9FA, 0xFFE1E2E2, 0xFF1A73E8) to null),
+            "steel" to (swatch(0xFF363B40, 0xFF565A5E, 0xFF5E97F6) to null),
+            "red" to (swatch(0xFFC62828, 0xFFD23E3E, 0xFFF44336) to null),
+            "green" to (swatch(0xFF43A047, 0xFF56A95A, 0xFF2D7D32) to null),
         )
         for (card in ThemeCatalog.cards(ThemeCatalog.Section.COLORS, dynamicAvailable = true)) {
             val (light, dark) = expected.getValue(card.id)
@@ -133,7 +173,7 @@ class ThemeCatalogTest {
 
     @Test
     fun solidPresetsKeepReadableInkOnTheEnterKey() {
-        for (style in KeyboardThemeStyle.entries.filter { it.ordinal >= KeyboardThemeStyle.MIST.ordinal }) {
+        for (style in KeyboardThemeStyle.entries.filter { it.ordinal >= KeyboardThemeStyle.MIST.ordinal && !it.isMine }) {
             val p = KeyboardPalettes.fixedPalette(style, dark = false)
             val contrast = abs(KeyboardPalettes.luminance(p.enterKey) - KeyboardPalettes.luminance(p.onEnterKey))
             assertTrue("${style.id} enter contrast $contrast", contrast > 0.35f)
@@ -141,15 +181,15 @@ class ThemeCatalogTest {
         }
     }
 
-    // Geometry, against Gboard's page on a 1080 px phone at density 2.625 -----------------------------
+    // Geometry, against Gboard's page in the 1080 px, 480 dpi capture (3 px per dp) ------------------
 
-    private val density = 2.625f
+    private val density = 3f
     private val screenDp = 1080f / density
 
     private fun px(dp: Float) = (dp * density).roundToInt()
 
     private fun assertPx(what: String, expected: Int, actualPx: Int) =
-        assertTrue("$what: expected $expected px ±4, got $actualPx", abs(expected - actualPx) <= 4)
+        assertTrue("$what: expected $expected px ±2, got $actualPx", abs(expected - actualPx) <= 2)
 
     @Test
     fun cardGridMatchesGboard() {
@@ -185,14 +225,184 @@ class ThemeCatalogTest {
 
     @Test
     fun verticalRhythmMatchesGboard() {
-        // Gboard: card 1206-1428, label baseline 1464, next card 1502; Colors baseline 1921 after the
-        // last label at 1760; cards start 69 px under a section's baseline.
-        assertPx("section baseline to cards", 69, px(ThemeCardSpec.SECTION_TO_CARDS_DP))
-        assertPx("card bottom to label baseline", 36, px(ThemeCardSpec.LABEL_BASELINE_DP))
-        assertPx("label baseline to next row", 38, px(ThemeCardSpec.LABEL_TO_NEXT_ROW_DP))
+        // Gboard: card 1206-1427, label baseline 1465, next card 1502; Colors baseline 1921.5 after the
+        // last label at 1761; cards start 68 px under a section's baseline.
+        assertPx("section baseline to cards", 68, px(ThemeCardSpec.SECTION_TO_CARDS_DP))
+        assertPx("card bottom to label baseline", 37, px(ThemeCardSpec.LABEL_BASELINE_DP))
+        assertPx("label baseline to next row", 37, px(ThemeCardSpec.LABEL_TO_NEXT_ROW_DP))
         assertPx("label to next section", 161, px(ThemeCardSpec.NEXT_SECTION_BASELINE_DP))
         assertPx("collapse button", 72, px(ThemeCardSpec.CHEVRON_BUTTON_DP))
         assertPx("collapse button right edge", 971, 1080 - px(ThemeCardSpec.CHEVRON_END_DP))
+    }
+
+    @Test
+    fun pageLinesUpWithGboardsCapture() {
+        // The page as Compose lays it out, each gap rounded to whole pixels, from the top bar's bottom
+        // (y = 324: the 132 px status bar and the 64 dp bar, whose arrow centre is Gboard's y 227.5).
+        var y = 132 + px(ThemeCardSpec.TOP_BAR_DP)
+        assertEquals(227.5f, 132 + ThemeCardSpec.TOP_BAR_DP * density / 2f, 0.5f)
+        val card = px(ThemeCardSpec.cardHeightDp(screenDp))
+        fun next(dp: Float): Int { y += px(dp); return y }
+        assertPx("title baseline", 540, next(ThemeCardSpec.TITLE_BASELINE_DP))
+        assertPx("My themes baseline", 699, next(ThemeCardSpec.FIRST_SECTION_BASELINE_DP))
+        assertPx("+ card top", 768, next(ThemeCardSpec.SECTION_TO_CARDS_DP))
+        y += card
+        assertPx("+ card bottom", 990, y)
+        assertPx("Default baseline", 1138, next(ThemeCardSpec.MINE_TO_DEFAULT_BASELINE_DP))
+        assertPx("Default cards", 1206, next(ThemeCardSpec.SECTION_TO_CARDS_DP))
+        y += card
+        assertPx("label baseline", 1465, next(ThemeCardSpec.LABEL_BASELINE_DP))
+        assertPx("second row", 1502, next(ThemeCardSpec.LABEL_TO_NEXT_ROW_DP))
+        y += card
+        val lastLabel = next(ThemeCardSpec.LABEL_BASELINE_DP)
+        assertPx("second label baseline", 1761, lastLabel)
+        val colors = next(ThemeCardSpec.NEXT_SECTION_BASELINE_DP)
+        assertPx("Colors baseline", 1921, colors)
+        assertPx("Colors cards", 1990, next(ThemeCardSpec.SECTION_TO_CARDS_DP))
+        // The collapse button sits on the Colors title's row (centre y 1905.5), not above it.
+        val chevronCentre = lastLabel + px(ThemeCardSpec.NEXT_SECTION_BASELINE_DP - ThemeCardSpec.CHEVRON_ABOVE_BASELINE_DP - 24f) + px(24f)
+        assertPx("chevron centre", 1906, chevronCentre)
+        // The 48 dp button fits its row (the title's row down to the cards); a row only as tall as the
+        // baseline squeezed it and lifted the chevron 29 px (capture r3: centre 1876.5).
+        val buttonTop = ThemeCardSpec.NEXT_SECTION_BASELINE_DP - ThemeCardSpec.CHEVRON_ABOVE_BASELINE_DP - 24f
+        assertTrue(buttonTop + 48f <= ThemeCardSpec.NEXT_SECTION_BASELINE_DP + ThemeCardSpec.SECTION_TO_CARDS_DP)
+        assertTrue(buttonTop + 48f > ThemeCardSpec.NEXT_SECTION_BASELINE_DP)
+        // Its chevron: 40 x 23 px of ink.
+        assertPx("chevron width", 40, px(2 * ThemeCardSpec.CHEVRON_HALF_WIDTH_DP + ThemeCardSpec.CHEVRON_STROKE_DP))
+        assertPx("chevron height", 23, px(2 * ThemeCardSpec.CHEVRON_HALF_HEIGHT_DP + ThemeCardSpec.CHEVRON_STROKE_DP))
+        // The "+" card's plus: 96 px of 12 px bars; the back arrow 48 px of ink at x 60-107.
+        assertPx("plus", 96, px(ThemeCardSpec.PLUS_DP))
+        assertPx("plus bar", 12, px(ThemeCardSpec.PLUS_BAR_DP))
+        assertPx("arrow ink", 48, px(ThemeCardSpec.BACK_ICON_DP * 2f / 3f))
+        assertPx("arrow left", 60, px(ThemeCardSpec.BACK_CENTER_DP - ThemeCardSpec.BACK_ICON_DP / 3f))
+    }
+
+    // My themes ---------------------------------------------------------------------------------------
+
+    @Test
+    fun myThemesPersistInTheirSlotsAndReadBack() {
+        val store = FakePrefs()
+        val mine = MyThemeStore(store)
+        assertTrue(mine.all().isEmpty())
+        val a = MyTheme(0xFFECEFF1.toInt(), 0xFFFFFFFF.toInt(), 0xFF1A73E8.toInt())
+        val b = MyTheme(0xFF263238.toInt(), 0xFF3B464C.toInt(), 0xFF80CBC4.toInt())
+        val slotA = mine.add(a)
+        val slotB = mine.add(b)
+        assertEquals(KeyboardThemeStyle.MY1, slotA)
+        assertEquals(KeyboardThemeStyle.MY2, slotB)
+        // A fresh store (the keyboard's process) reads the same themes, oldest first.
+        val again = MyThemeStore(store)
+        assertEquals(listOf(KeyboardThemeStyle.MY1 to a, KeyboardThemeStyle.MY2 to b), again.all())
+        // The stored id round-trips like any other theme, and the keyboard's palette is the card's.
+        assertEquals(KeyboardThemeStyle.MY2, KeyboardThemeStyle.byId(slotB!!.id))
+        val cards = ThemeCatalog.myCards(again.all())
+        assertEquals(listOf("my1", "my2"), cards.map { it.id })
+        assertTrue(cards.all { it.section == ThemeCatalog.Section.MINE && it.label == null })
+        val p = KeyboardPalettes.customPalette(b)
+        assertEquals(ThemeCatalog.Swatch(p.background, p.key, p.enterKey), cards[1].swatch(darkPage = false))
+        assertEquals(cards[1].swatch(darkPage = false), cards[1].swatch(darkPage = true))
+        // Ink follows the theme's own background, not the system's dark mode.
+        assertTrue(KeyboardPalettes.luminance(p.ink) > 0.8f)
+        assertTrue(KeyboardPalettes.luminance(KeyboardPalettes.customPalette(a).ink) < 0.2f)
+    }
+
+    @Test
+    fun deletingAMyThemeFreesItsSlotAndResetsTheKeyboardIfInUse() {
+        val mine = MyThemeStore(FakePrefs())
+        val t = MyTheme(0xFFC62828.toInt(), 0xFFD23E3E.toInt(), 0xFFFFCDD2.toInt())
+        val first = mine.add(t)!!
+        val second = mine.add(t)!!
+        mine.remove(first)
+        assertEquals(listOf(second), mine.all().map { it.first })
+        // The freed slot is handed out last, so a keyboard still in the old theme never mixes them up.
+        assertEquals(KeyboardThemeStyle.MY3, mine.add(t))
+        assertEquals(KeyboardThemeStyle.DYNAMIC, ThemeCatalog.afterDelete(first, first))
+        assertEquals(KeyboardThemeStyle.SAGE, ThemeCatalog.afterDelete(KeyboardThemeStyle.SAGE, first))
+        // Six slots; the "+" card goes once they are full.
+        while (mine.hasRoom) assertTrue(mine.add(t) != null)
+        assertEquals(KeyboardThemeStyle.MY_SLOTS.size, mine.all().size)
+        assertNull(mine.add(t))
+    }
+
+    @Test
+    fun myThemeEncodingRejectsBrokenValues() {
+        val t = MyTheme(0xFF102030.toInt(), 0xFF405060.toInt(), 0xFF708090.toInt())
+        assertEquals(t, MyTheme.decode(t.encode()))
+        assertEquals(t, MyTheme.decode("102030,405060,708090"))
+        assertNull(MyTheme.decode(null))
+        assertNull(MyTheme.decode("1,2"))
+        assertNull(MyTheme.decode("zz,00,00"))
+        // An empty slot falls back to the Clean palette instead of crashing the keyboard.
+        assertEquals(KeyboardPalettes.fixedPalette(KeyboardThemeStyle.CLEAN, false), KeyboardPalettes.fixedPalette(KeyboardThemeStyle.MY4, false))
+        // The editor starts from colours it offers.
+        assertTrue(MyThemeOptions.start.background in MyThemeOptions.backgrounds)
+        assertTrue(MyThemeOptions.start.key in MyThemeOptions.keys)
+        assertTrue(MyThemeOptions.start.accent in MyThemeOptions.accents)
+    }
+
+    @Test
+    fun aMyThemeIsDarkByItsOwnBackgroundWhateverTheSystemSays() {
+        val darkTheme = MyTheme(0xFF263238.toInt(), 0xFF3B464C.toInt(), 0xFF80CBC4.toInt())
+        val lightTheme = MyTheme(0xFFECEFF1.toInt(), 0xFFFFFFFF.toInt(), 0xFF1A73E8.toInt())
+        // KeyboardTheme.dark drives the navigation bar's buttons and the panels' tones, so it must
+        // agree with the palette: a dark custom theme is dark in light mode, a light one light at night.
+        assertTrue(MyTheme.isDark(KeyboardThemeStyle.MY1, darkTheme, systemNight = false))
+        assertFalse(MyTheme.isDark(KeyboardThemeStyle.MY1, lightTheme, systemNight = true))
+        // An empty slot draws Clean, which follows the system.
+        assertTrue(MyTheme.isDark(KeyboardThemeStyle.MY2, null, systemNight = true))
+        assertFalse(MyTheme.isDark(KeyboardThemeStyle.MY2, null, systemNight = false))
+        // Every other theme is untouched: one look, or the system's mode.
+        assertTrue(MyTheme.isDark(KeyboardThemeStyle.DARK, null, systemNight = false))
+        assertFalse(MyTheme.isDark(KeyboardThemeStyle.LIGHT, null, systemNight = true))
+        assertTrue(MyTheme.isDark(KeyboardThemeStyle.DYNAMIC, null, systemNight = true))
+        assertFalse(MyTheme.isDark(KeyboardThemeStyle.SYSTEM, darkTheme, systemNight = false))
+        assertEquals(darkTheme.dark, KeyboardPalettes.luminance(KeyboardPalettes.customPalette(darkTheme).ink) > 0.5f)
+    }
+
+    @Test
+    fun everyKeyTheEditorOffersCarriesReadableLetters() {
+        // The palette takes one ink from the background, so the editor only offers keys on the same
+        // side of light and dark. Every offered combination must read: WCAG's 4.5 for the bar's small
+        // text on the background, its large-text 3 for the key labels (22 sp letters; white on the
+        // red keys is 4.2) and the special and enter keys. A mismatched pair scored about 1.1.
+        for (bg in MyThemeOptions.backgrounds) {
+            val keys = MyThemeOptions.keysFor(bg)
+            assertTrue("keys for #%06X".format(bg and 0xFFFFFF), keys.isNotEmpty())
+            for (key in keys) for (accent in MyThemeOptions.accents) {
+                val p = KeyboardPalettes.customPalette(MyTheme(bg, key, accent))
+                val name = "#%06X/#%06X/#%06X".format(bg and 0xFFFFFF, key and 0xFFFFFF, accent and 0xFFFFFF)
+                assertTrue("$name letters ${contrast(p.ink, p.key)}", contrast(p.ink, p.key) >= 3.0)
+                assertTrue("$name bar ${contrast(p.ink, p.background)}", contrast(p.ink, p.background) >= 4.5)
+                assertTrue("$name special ${contrast(p.onSpecialKey, p.specialKey)}", contrast(p.onSpecialKey, p.specialKey) >= 3.0)
+                assertTrue("$name enter ${contrast(p.onEnterKey, p.enterKey)}", contrast(p.onEnterKey, p.enterKey) >= 3.0)
+            }
+        }
+        // Each key colour is offered with some background.
+        assertEquals(MyThemeOptions.keys.toSet(), MyThemeOptions.backgrounds.flatMap(MyThemeOptions::keysFor).toSet())
+    }
+
+    @Test
+    fun theEditorSwapsAKeyThatNoLongerFitsTheBackground() {
+        val black = 0xFF000000.toInt()
+        val white = 0xFFFFFFFF.toInt()
+        val swapped = MyThemeOptions.fit(MyTheme(black, white, 0xFF1A73E8.toInt()))
+        assertEquals(MyThemeOptions.keysFor(black).first(), swapped.key)
+        assertEquals(black, swapped.background)
+        val kept = MyTheme(0xFFECEFF1.toInt(), white, 0xFF1A73E8.toInt())
+        assertEquals(kept, MyThemeOptions.fit(kept))
+        assertEquals(MyThemeOptions.start, MyThemeOptions.fit(MyThemeOptions.start))
+    }
+
+    /** WCAG 2 contrast ratio of two opaque colours. */
+    private fun contrast(a: Int, b: Int): Double {
+        fun lin(c: Int): Double {
+            val v = c / 255.0
+            return if (v <= 0.03928) v / 12.92 else Math.pow((v + 0.055) / 1.055, 2.4)
+        }
+        fun lum(c: Int) = 0.2126 * lin((c shr 16) and 0xFF) + 0.7152 * lin((c shr 8) and 0xFF) + 0.0722 * lin(c and 0xFF)
+        val la = lum(a)
+        val lb = lum(b)
+        return (maxOf(la, lb) + 0.05) / (minOf(la, lb) + 0.05)
     }
 
     // Preferences -----------------------------------------------------------------------------------

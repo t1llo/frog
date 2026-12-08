@@ -89,6 +89,8 @@ class FrogKeyboardService :
     private var stripBoxRef: FrameLayout? = null
     private var keyboardFrame: KeyboardFrame? = null
     private var clipPanel: ClipPanel? = null
+    /** Whether the features menu showing now opened with its tip, so a rebuild reopens it alike. */
+    private var menuTipThisOpen = false
     private var quickPanel: QuickPanel? = null
     private var emoji: EmojiPanel? = null
     private var autofill: AutofillRow? = null
@@ -267,7 +269,10 @@ class FrogKeyboardService :
 
     private fun appearanceKey(config: Configuration = resources.configuration): String {
         val night = config.uiMode and Configuration.UI_MODE_NIGHT_MASK
-        return "$night|${prefs.themeStyle.id}|${prefs.heightPreset.id}|${prefs.bottomLift.id}|${toolbarPrefs.heightScale}|${oneHandedLayout()}"
+        val style = prefs.themeStyle
+        // A "My themes" slot can be reused for new colours, so its colours are part of the key too.
+        val mine = if (style.isMine) MyThemeStore(this).get(style)?.encode().orEmpty() else ""
+        return "$night|${style.id}$mine|${prefs.heightPreset.id}|${prefs.bottomLift.id}|${toolbarPrefs.heightScale}|${oneHandedLayout()}"
     }
 
     override fun onCreateInputView(): View {
@@ -428,7 +433,7 @@ class FrogKeyboardService :
                     Strip.ActivePanel.CLIPBOARD -> openClipPanel(animate = false)
                     Strip.ActivePanel.LANGUAGE -> openQuickPanel(QuickPanel.Mode.LANGUAGE, animate = false)
                     Strip.ActivePanel.EMOJI -> openEmoji(animate = false)
-                    Strip.ActivePanel.MENU -> openMenu(animate = false)
+                    Strip.ActivePanel.MENU -> openMenu(animate = false, reopen = true)
                     Strip.ActivePanel.TEXT_EDIT -> openTextEdit(animate = false)
                     Strip.ActivePanel.RESIZE -> openResize(animate = false)
                     Strip.ActivePanel.MAC -> openQuickPanel(QuickPanel.Mode.MAC, animate = false)
@@ -1676,8 +1681,9 @@ class FrogKeyboardService :
         toolbarConfig = config
         toolbarPrefs.toolbar = config
         strip?.tools = config.visibleIn(field)
-        // Customised once: the menu stops showing its "Drag here to replace" tip.
+        // Customised: the "Drag here to replace" tip has done its job.
         if (!toolbarPrefs.toolbarCustomized) toolbarPrefs.toolbarCustomized = true
+        if (!toolbarPrefs.menuTipShown) toolbarPrefs.menuTipShown = true
         featuresMenu?.tipEnabled = false
     }
 
@@ -1817,7 +1823,8 @@ class FrogKeyboardService :
         }
     }
 
-    private fun openMenu(animate: Boolean = true) {
+    /** [reopen]: the same open, rebuilt (resize, theme, configuration); the tip stays as it was. */
+    private fun openMenu(animate: Boolean = true, reopen: Boolean = false) {
         val k = keys ?: return
         val m = featuresMenu ?: return
         hideSubPanels()
@@ -1829,7 +1836,12 @@ class FrogKeyboardService :
         m.config = toolbarConfig
         m.field = field
         m.linkTone = linkTone()
-        m.tipEnabled = !toolbarPrefs.toolbarCustomized
+        // Gboard's "Drag here to replace" tip greets the first open only (drags still show it).
+        val shownBefore = toolbarPrefs.menuTipShown
+        val tip = FeaturesMenuLayout.tipOnOpen(shownBefore, reopen, menuTipThisOpen)
+        m.tipEnabled = tip.enabled
+        menuTipThisOpen = tip.enabled
+        if (tip.shown != shownBefore) toolbarPrefs.menuTipShown = tip.shown
         m.reset()
         k.visibility = View.INVISIBLE
         showPanelAnimated(m, animate)

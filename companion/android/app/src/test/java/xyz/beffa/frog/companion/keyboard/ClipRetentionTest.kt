@@ -72,6 +72,40 @@ class ClipRetentionTest {
         assertTrue(merged.first().fromMac)
     }
 
+    @Test fun panelListsPhoneClipsForAnHourAndPinnedOnesForGood() {
+        val h = LocalClipHistory()
+        h.record("just in time", now - hour + 1_000)
+        h.record("too old", now - hour - 1_000)
+        h.record("pinned long ago", now - 6 * hour)
+        h.togglePin(null, "pinned long ago")
+        val shown = h.mergedWith(emptyList(), now, gboard)
+        assertEquals(listOf("pinned long ago", "just in time"), shown.map { it.text })
+        assertTrue(shown.first().pinned)
+        // An hour later the fresh one is gone too; the pinned one is still there.
+        val later = h.mergedWith(emptyList(), now + hour, gboard)
+        assertEquals(listOf("pinned long ago"), later.map { it.text })
+        // Expiring the store itself drops the same clips and keeps the pinned one.
+        assertEquals(2, h.expireUnpinned(now + hour, hour))
+        assertEquals(listOf("pinned long ago"), h.all().map { it.text })
+    }
+
+    @Test fun twoCopiesInARowStayTwoClips() {
+        // Gboard's capture once showed "Call Anna backMeeting at 5pm in room 4": a real earlier copy
+        // of the joined text, never two copies merged by the history.
+        val h = LocalClipHistory()
+        h.record("Call Anna back", now - 2_000)
+        h.record("Meeting at 5pm in room 4", now - 1_000)
+        assertEquals(listOf("Meeting at 5pm in room 4", "Call Anna back"), h.all().map { it.text })
+        val shown = h.mergedWith(emptyList(), now, gboard)
+        assertEquals(listOf("Meeting at 5pm in room 4", "Call Anna back"), shown.map { it.text })
+        // Copying the first one again moves it up instead of adding a third tile.
+        h.record("Call Anna back", now)
+        assertEquals(listOf("Call Anna back", "Meeting at 5pm in room 4"), h.all().map { it.text })
+        // The saved history reads back as the same two clips.
+        val again = LocalClipHistory.decode(h.encode())
+        assertEquals(listOf("Call Anna back", "Meeting at 5pm in room 4"), again.all().map { it.text })
+    }
+
     @Test fun keepAllShowsEverything() {
         val h = LocalClipHistory()
         h.record("ancient", 0)
@@ -86,19 +120,34 @@ class ClipRetentionTest {
         assertEquals(listOf(Section.OFF_CARD, Section.TIPS), ClipPanelModel.sections(enabled = false, pinned = 2, recent = 3))
         // On and empty: only the tips.
         assertEquals(listOf(Section.TIPS), ClipPanelModel.sections(enabled = true, pinned = 0, recent = 0))
-        // With clips: pinned first, then recent; no tips.
-        assertEquals(listOf(Section.PINNED, Section.RECENT), ClipPanelModel.sections(enabled = true, pinned = 1, recent = 1))
-        assertEquals(listOf(Section.RECENT), ClipPanelModel.sections(enabled = true, pinned = 0, recent = 4))
-        assertEquals(listOf(Section.PINNED), ClipPanelModel.sections(enabled = true, pinned = 4, recent = 0))
+        // With clips: pinned first, then recent, and Gboard's tips still below them.
+        assertEquals(listOf(Section.PINNED, Section.RECENT, Section.TIPS), ClipPanelModel.sections(enabled = true, pinned = 1, recent = 1))
+        assertEquals(listOf(Section.RECENT, Section.TIPS), ClipPanelModel.sections(enabled = true, pinned = 0, recent = 4))
+        assertEquals(listOf(Section.PINNED, Section.TIPS), ClipPanelModel.sections(enabled = true, pinned = 4, recent = 0))
     }
 
-    @Test fun recentIsLabelledOnlyUnderPinned() {
-        val both = listOf(Section.PINNED, Section.RECENT)
-        assertEquals("PINNED", ClipPanelModel.label(Section.PINNED, both))
-        assertEquals("RECENT", ClipPanelModel.label(Section.RECENT, both))
-        assertEquals(null, ClipPanelModel.label(Section.RECENT, listOf(Section.RECENT)))
-        assertEquals("TIPS", ClipPanelModel.label(Section.TIPS, listOf(Section.TIPS)))
-        assertEquals(null, ClipPanelModel.label(Section.OFF_CARD, listOf(Section.OFF_CARD, Section.TIPS)))
+    @Test fun everyListOfCardsIsLabelled() {
+        // Gboard labels recent clips also when nothing is pinned ("RECENT" over a lone clip).
+        assertEquals("PINNED", ClipPanelModel.label(Section.PINNED))
+        assertEquals("RECENT", ClipPanelModel.label(Section.RECENT))
+        assertEquals("TIPS", ClipPanelModel.label(Section.TIPS))
+        assertEquals(null, ClipPanelModel.label(Section.OFF_CARD))
+    }
+
+    @Test fun cardMetricsMatchGboardAtThreePxPerDp() {
+        fun px(dp: Float) = Math.round(dp * 3f)
+        // Clips: 136 px for one line, 200 for two (Gboard's 'Call Anna back' card is y 1727-1862).
+        assertEquals(136, px(ClipPanelModel.cardHeightDp(1, ClipPanelModel.CLIP_FIRST_BASELINE_DP)))
+        assertEquals(200, px(ClipPanelModel.cardHeightDp(2, ClipPanelModel.CLIP_FIRST_BASELINE_DP)))
+        // Tips: 238 px for one line, 302 for two ('Tap on a clip to paste it in the text box.').
+        assertEquals(238, px(ClipPanelModel.cardHeightDp(1, ClipPanelModel.TIP_FIRST_BASELINE_DP)))
+        assertEquals(302, px(ClipPanelModel.cardHeightDp(2, ClipPanelModel.TIP_FIRST_BASELINE_DP)))
+        // Panel top 1671: RECENT's baseline 1700, its first card 1727; TIPS' baseline 65 px under the
+        // cards (1863 -> 1928) and its cards from 1955.
+        assertEquals(29, px(ClipPanelModel.LABEL_FIRST_BASELINE_DP))
+        assertEquals(27, px(ClipPanelModel.LABEL_TO_CARDS_DP))
+        assertEquals(65, px(ClipPanelModel.LABEL_NEXT_BASELINE_DP))
+        assertEquals(30, px(ClipPanelModel.LABEL_X_DP))
     }
 
     @Test fun tipsEndWithFrogsMacTip() {
