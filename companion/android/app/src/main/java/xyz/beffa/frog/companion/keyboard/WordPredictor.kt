@@ -178,9 +178,28 @@ class WordPredictor(
             if (suggestions.size >= MAX_SUGGESTIONS) break
             if (word != typed && word !in suggestions) suggestions.add(word)
         }
-        // Like Gboard, emoji only for a word typed right ("pizza"), never for a correction still pending ("helo").
-        val emoji = if (valid.asTyped && auto == null) emojiFor(typed) else emptyList()
+        // An entry in capitals ("WOR") is never the centre word for lower-case typing ("wor" -> "work").
+        if (typed.count { it.isUpperCase() } < 2 && suggestions.isNotEmpty() && isAllCaps(suggestions[0])) {
+            val first = suggestions.indexOfFirst { !isAllCaps(it) }
+            if (first > 0) suggestions.add(0, suggestions.removeAt(first))
+        }
+        // Like Gboard, emoji for the word Space commits: the correction ("helo" -> hello's 👋 🤗), or the
+        // word typed right ("pizza"); none for a word that is neither ("th").
+        val emoji = if (auto != null || valid.asTyped) emojiFor(auto ?: typed) else emptyList()
         return Result(typed, suggestions, auto, valid.asTyped, emoji)
+    }
+
+    /** "NASA", "TV's", "PCs": an entry written in capitals, which only typed capitals ask for. */
+    private fun isAllCaps(word: String): Boolean {
+        var capitals = 0
+        for (i in word.indices) {
+            val ch = word[i]
+            if (ch == '\'' || ch == '’') break
+            if (!ch.isLetter()) continue
+            if (ch.isUpperCase()) capitals++
+            else if (ch != 's' || i != word.length - 1 || capitals < 2) return false
+        }
+        return capitals >= 2
     }
 
     /**
@@ -251,7 +270,9 @@ class WordPredictor(
             return TextRules.matchCase(target, typed, locale)
         }
         if (valid.asTyped) return null
-        valid.caseCorrection?.let { return TextRules.matchCase(it, typed, locale) }
+        // Typed with at most one capital (checked above), so a word in capitals is never the correction: when
+        // one is the best ("usa" -> "USA"), the word stays as typed rather than going to the next ("us").
+        valid.caseCorrection?.let { return if (isAllCaps(it)) null else TextRules.matchCase(it, typed, locale) }
         if (typed.length > MAX_TYPED) return null
         val limit = autoChannelLimit(typed.length)
         val floor = OOV_BASE - OOV_PER_CHAR * typed.length
@@ -264,7 +285,7 @@ class WordPredictor(
             val s = c.lm - c.autoChannel
             if (s >= floor && (best == null || s > best.lm - best.autoChannel)) best = c
         }
-        val word = best?.display ?: return null
+        val word = best?.display?.takeUnless(::isAllCaps) ?: return null
         return TextRules.matchCase(word, typed, locale).takeIf { it != typed }
     }
 
@@ -647,6 +668,9 @@ class WordPredictor(
      * continued these words (n). Their continuations of the last two words count fully, those of the last
      * word alone ([HISTORY_BIGRAM_SHARE]) less. One pick of "going" after "are you" thus does not change
      * what follows "talk to you", and needs a second pick to beat a continuation the dictionaries give 0.3.
+     * Where the dictionaries know the last two or three words, a continuation of the last word alone only
+     * re-ranks their [PAIR_RERANK_TOP] best words: "what are you doing" written often never makes "can you"
+     * offer "doing".
      */
     private fun historyMix(context: TypingContext, scores: HashMap<String, Float>, shown: HashMap<String, String>) {
         val prev = context.previous ?: return
@@ -659,6 +683,8 @@ class WordPredictor(
         val l3 = n3 / (n3 + HISTORY_K)
         val l2 = (1f - l3) * HISTORY_BIGRAM_SHARE * n2 / (n2 + HISTORY_K)
         val keep = 1f - l3 - l2
+        val pairsMayAdd = n2 == 0 || !dictionariesKnowLongContext()
+        val pairRanked = if (pairsMayAdd) null else topKeys(scores, PAIR_RERANK_TOP, except = UserHistory.keyOf(prev))
         for (e in scores.entries) e.setValue(e.value * keep)
         fun mine(key: String, p: Float) {
             if (history.isBlocked(key) || isOffensive(key)) return
@@ -667,7 +693,31 @@ class WordPredictor(
             shown.putIfAbsent(key, history.word(key)?.display ?: key)
         }
         triples.forEach { (key, count) -> mine(key, l3 * count / n3) }
-        pairs.forEach { (key, count) -> mine(key, l2 * count / n2) }
+        pairs.forEach { (key, count) ->
+            if (pairRanked == null || key in pairRanked || key in triples) mine(key, l2 * count / n2)
+        }
+    }
+
+    /** Whether a version 2 dictionary lists continuations of the context's last two or three words. */
+    private fun dictionariesKnowLongContext(): Boolean =
+        lexicons.indices.any { lexicons[it].version >= 2 && (contextTrigrams[it] != null || contextQuads[it] != null) }
+
+    /** The keys of the [n] best [scores] other than [except]. */
+    private fun topKeys(scores: Map<String, Float>, n: Int, except: String): Set<String> {
+        val keys = arrayOfNulls<String>(n)
+        val values = FloatArray(n) { Float.NEGATIVE_INFINITY }
+        for ((key, value) in scores) {
+            if (key == except || value <= values[n - 1]) continue
+            var i = n - 1
+            while (i > 0 && values[i - 1] < value) {
+                keys[i] = keys[i - 1]
+                values[i] = values[i - 1]
+                i--
+            }
+            keys[i] = key
+            values[i] = value
+        }
+        return keys.filterNotNull().toHashSet()
     }
 
     /** P(key | context) from the version 2 dictionaries, for a word only this person's history offers. */
@@ -696,14 +746,38 @@ class WordPredictor(
 
     private fun predictable(lex: Lexicon, w: Int): Boolean = !lex.isOffensive(w) && !lex.isName(w)
 
-    /** Emoji for [word] ("pizza" -> 🍕), from the first language that has some. */
-    override fun emojiFor(word: String): List<String> {
+    override fun emojiFor(word: String): List<String> = emojiFor(word, strict = false)
+
+    /**
+     * Emoji for [word] ("pizza" -> 🍕), from the first language that has some; [strict] keeps only those
+     * named by the word itself ("world" -> 🌎 🌍, "hello" none), see [Lexicon.emojiFor].
+     */
+    fun emojiFor(word: String, strict: Boolean): List<String> {
         val key = UserHistory.keyOf(word)
         for (lex in lexicons) {
-            val list = lex.emojiFor(key)
+            val list = lex.emojiFor(key, strict)
             if (list.isNotEmpty()) return list
         }
         return emptyList()
+    }
+
+    /**
+     * Emoji to offer with the predictions after [context]: those of a phrase its last words make, longest
+     * first ("how are you" -> 👋 ☺️), else those of the last word ("hello" -> 👋 🤗). A phrase never reaches
+     * back into the sentence before.
+     */
+    override fun emojiAfter(context: TypingContext): List<String> {
+        val last = context.previous ?: return emptyList()
+        val words = if (context.firstOfSentence in 1..2) context.firstOfSentence else 3
+        val second = context.beforePrevious
+        val third = context.third
+        if (words >= 3 && second != null && third != null) {
+            emojiFor("$third $second $last").let { if (it.isNotEmpty()) return it }
+        }
+        if (words >= 2 && second != null) {
+            emojiFor("$second $last").let { if (it.isNotEmpty()) return it }
+        }
+        return emojiFor(last)
     }
 
     // endregion
@@ -829,5 +903,7 @@ class WordPredictor(
         private const val HISTORY_K = 12f
         /** The weight of what followed the last word alone, against what followed the last two. */
         private const val HISTORY_BIGRAM_SHARE = 0.5f
+        /** How many of the dictionaries' best words for a known context the person's last-word continuations may re-rank. */
+        private const val PAIR_RERANK_TOP = 8
     }
 }

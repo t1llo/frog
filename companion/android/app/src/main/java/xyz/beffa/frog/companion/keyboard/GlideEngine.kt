@@ -84,11 +84,14 @@ class GlideEngine {
         return decoder.decode(stroke.keyboard, stroke.xs, stroke.ys, stroke.size, context)
     }
 
-    /** Emoji for a glided [word] ("world" -> 🌎 🌍), from the first language that has some. Main thread. */
-    fun emojiFor(word: String): List<String> {
+    /**
+     * Emoji for a glided [word] ("world" -> 🌎 🌍), from the first language that has some; [strict] keeps
+     * only those the word names ([GlideLexicon.emojiFor]). Main thread.
+     */
+    fun emojiFor(word: String, strict: Boolean = false): List<String> {
         val current = indexes ?: return emptyList()
         for (source in current.sources) {
-            val emoji = source.emojiFor(word)
+            val emoji = source.emojiFor(word, strict)
             if (emoji.isNotEmpty()) return emoji
         }
         return emptyList()

@@ -70,6 +70,45 @@ class DictionaryTest {
         assertTrue(Dictionaries.lexicon("de").emojiFor("hallo").isNotEmpty())
     }
 
+    @Test fun ranksEmojiByHowCommonTheyAreWithTheRegionsGlobeFirst() {
+        val en = Dictionaries.lexicon("en")
+        // The globes are what people send for "world", the Americas first in English; the world map trails.
+        assertEquals(listOf("🌎", "🌍"), en.emojiFor("world"))
+        assertEquals(listOf("🌎", "🌍"), en.emojiFor("earth"))
+        assertEquals("🌍", Dictionaries.lexicon("de").emojiFor("erde").firstOrNull())
+        // An emoji people send often beats a rarer one CLDR ties as closely to the word.
+        assertEquals("🌙", en.emojiFor("moon").first())
+        assertEquals("⚽", en.emojiFor("ball").first())
+        assertEquals("🎃", en.emojiFor("halloween").first())
+    }
+
+    @Test fun strictEmojiAreTheOnesTheWordNames() {
+        val en = Dictionaries.lexicon("en")
+        assertEquals(listOf("🌎", "🌍"), en.emojiFor("world", strict = true))
+        assertEquals(listOf("🍕"), en.emojiFor("pizza", strict = true))
+        // A greeting is only a keyword of faces and gestures ("hello": 👋 🤗), never their name.
+        assertEquals(listOf("👋", "🤗"), en.emojiFor("hello"))
+        assertTrue(en.emojiFor("hello", strict = true).isEmpty())
+        assertTrue(en.emojiFor("thanks", strict = true).isEmpty())
+        // The glide strip's view of the dictionary reads them too, ignoring case.
+        assertEquals(listOf("🌎", "🌍"), en.glideLexicon().emojiFor("World", strict = true))
+        assertTrue(en.glideLexicon().emojiFor("hello", strict = true).isEmpty())
+        assertEquals(listOf("👋", "🤗"), en.glideLexicon().emojiFor("hello"))
+        // As GlideEngine reads it: through the core words added to the English glide lexicon.
+        val glide = xyz.beffa.frog.companion.keyboard.glide.CoreWords.withCoreWords("en", en.glideLexicon())!!
+        assertEquals(listOf("🌎", "🌍"), glide.emojiFor("world", true))
+        assertTrue(glide.emojiFor("hello", true).isEmpty())
+        assertEquals(listOf("👋", "🤗"), glide.emojiFor("hello", false))
+        assertEquals(listOf("👋", "🤗"), glide.emojiFor("hello"))
+    }
+
+    @Test fun carriesEmojiForPhrases() {
+        val en = Dictionaries.lexicon("en")
+        assertEquals(listOf("👋", "☺️"), en.emojiFor("how are you"))
+        assertTrue(en.emojiFor("how are you", strict = true).isEmpty())
+        assertTrue(en.emojiFor("you").isEmpty())
+    }
+
     @Test fun rejectsFilesThatAreNotDictionaries() {
         assertThrows { Lexicon.read(ByteArray(0)) }
         assertThrows { Lexicon.read("hello world".toByteArray()) }

@@ -22,7 +22,8 @@ Sources (downloaded into --cache when missing; every input is pinned by SHA-256)
     Taskmaster-1/2/3 by Google LLC, CC BY 4.0, https://github.com/google-research-datasets/Taskmaster
     MultiWOZ 2.2, MIT License, https://github.com/budzianowski/multiwoz
   * Unicode CLDR emoji annotations (cldr-json) and emoji-test.txt, Unicode License v3
-  * a short keyword -> emoji and chat-word list written for Frog (CURATED_* below, MIT like the rest of Frog)
+  * lists written for Frog, MIT like the rest of Frog: keyword and phrase -> emoji and chat words (CURATED_*
+    below), how common emoji are in messages (EMOJI_POPULAR) and everyday text messages (tools/phrases_<lang>.tsv)
 
 Only the Python standard library is used. The output is byte-for-byte deterministic for the same inputs.
 assets/dict/NOTICE.txt carries the attributions and licence texts for the shipped files; keep it with them.
@@ -48,7 +49,9 @@ File format (all integers big-endian; varint = unsigned LEB128):
   being the mass a context leaves to the next shorter one: a word it does not list has P ~ gamma * P(shorter).
   A word's rank is its position when all words are ordered by (unigram cost, index): frequent words get
   short varints.
-  u16 M, M x (u8 len, UTF-8 keyword, u8 len, UTF-8 emoji separated by spaces)
+  u16 M, M x (u8 len, UTF-8 keyword, u8 len, UTF-8 emoji separated by spaces [, '|', strict emoji])
+                      a keyword is a word, or a few words for emoji after a phrase ("how are you"); the strict
+                      list (only when it differs) holds the emoji CLDR annotates with the word itself
 """
 import argparse
 import base64
@@ -265,6 +268,44 @@ CURATED_EMOJI = {
     },
 }
 
+# Emoji after a phrase rather than its last word ("how are you " -> 👋 ☺️, where "you" has none), written for
+# Frog. The predictor looks the phrase up after the words are committed, before the last word's own emoji.
+# Only moments where Gboard was seen to show emoji are listed ("hello how are you "); add one with its capture.
+CURATED_PHRASE_EMOJI = {
+    'en': {
+        'how are you': '👋 ☺️',
+    },
+}
+
+# How common emoji are in everyday messages, in two coarse levels written for Frog from general knowledge (MIT):
+# faces, hearts and hands people send all the time, then everyday things. A keyword's emoji are ranked by
+# EMOJI_LEVEL_COST per level below the first (unlisted emoji are a level below the last) plus EMOJI_TIER_COST,
+# how closely CLDR ties the emoji to the word: "world" offers the globes before the world map.
+EMOJI_POPULAR = [
+    """😂 🤣 ❤️ 😍 🥰 😘 😊 ☺️ 🙂 😀 😃 😄 😁 😆 😅 😉 😋 😎 😇 🤗 🤩 🥳 😌 😏 🤔 🙄 😒 😔 😢 😭 🥺
+       😩 😱 😳 😬 😡 😴 🙃 😜 🤪 🤭 🙈 💀 👀 💕 💖 💗 💓 💞 💙 💚 💛 💜 🧡 🖤 🤍 💔 🔥 ✨ 💯 🎉
+       👍 👎 👌 👏 🙏 🙌 💪 👋 ✌️ 🤞 🤝 🤷 🤦 ✅""",
+    """😐 😑 😶 🤨 😮 😯 😲 🥱 😪 😫 😓 😥 😰 😨 😤 😠 🤬 😈 🤡 🤓 🧐 😷 🤒 🤢 🤮 🥵 🥶 🤯 😵 🤤 😛 😝
+       🥲 🫠 🫶 💋 💌 💘 💝 ❣️ 💫 💥 💦 💨 💤 👻 🤖 👑 💎 💍 🌹 🌸 🌺 🌻 🌷 🌼 🍀 🌈 ☀️ 🌞 🌙 ⭐ 🌟
+       ⚡ ❄️ ☃️ ☔ 🌧️ 🌊 🌎 🌍 🌏 🎂 🎁 🎈 🎄 🎅 🎃 🏆 🥇 ⚽ 🏀 🎵 🎶 🎮 📱 💻 📷 📸 💰 💸 💡 📚 ✈️
+       🚗 🚀 🏠 🏡 🏖️ 🍕 🍔 🍟 🌮 🍝 🍣 🍦 🍩 🍪 🍰 🧁 🍿 ☕ 🍺 🍻 🍷 🥂 🍾 🍹 🍎 🍓 🍉 🍌 🍑 🥑 🐶
+       🐕 🐱 🐈 🐰 🐻 🐼 🦄 🐸 🐷 🐵 🦋 🐝 🐢 🐍 🐟 🐬 ❌ ❗ ❓ ‼️ ⚠️ 🆗 🔜 👶 💃 🕺 🙋 🙅 💁 👉 👇 👆 ☝️ 🤙
+       ✍️ 👊 ✊ 🤘 🫡""",
+]
+EMOJI_LEVEL_COST = 0.5
+# A keyword's tie to an emoji, CLDR's strongest first: 1 the emoji's name is the word, 2 the head of its short
+# name ("map" in "world map"; any word of it outside EMOJI_HEAD_LAST), 3 another word of its short name or one
+# of its few (<= 12) keywords, 4 one of its many keywords, 5 the AOSP emoji shortcuts.
+EMOJI_TIER_COST = {1: 0.0, 2: 1.0, 3: 1.25, 4: 1.75, 5: 1.25}
+EMOJI_HEAD_LAST = {'en'}
+# Strict emoji (emojiFor(word, strict = true), for the glide strip) are the ones CLDR ties to the word itself:
+# tiers 1 and 2, and tier 3 outside the faces and people, whose keywords are moods and greetings rather than
+# things ("hello" is a keyword of 🫂 people hugging, so it has none; "world" has the globes).
+EMOJI_FEELING_GROUPS = {'Smileys & Emotion', 'People & Body'}
+# The globe showing the part of the world most of a language's speakers live in goes first.
+REGIONAL_GLOBE = {'en': '🌎', 'pt': '🌎'}
+DEFAULT_GLOBE = '🌍'
+
 # Offensive words are kept (typed in full they are words, never "corrected" away) but flagged, so they are
 # never offered as completions, corrections or predictions. As in LatinIME with "Block offensive words" on,
 # an entry is flagged when the AOSP list marks it (flags=offensive or possibly_offensive=true) or it is in
@@ -372,6 +413,10 @@ KN_QUAD_MIN = 10 * TATOEBA_UNIT
 KN_QUADS = 60000
 KN_QUAD_TOP = 5
 KN_MIN_CONTINUATION = 2 * CHAT_UNIT  # a continuation seen once in Tatoeba or twice in chat text
+# The dialog corpora's users fill in the same request templates thousands of times ("can you tell me", "do you
+# have any", "I am looking for a"): a sequence seen n times there counts CHAT_UNIT * n^CHAT_DAMPING, so their
+# breadth stays while their templates no longer outweigh everyday sentences ("I am looking" 4,116 times).
+CHAT_DAMPING = 0.75
 
 # Everyday text messages, written for Frog from general knowledge (MIT like the rest of Frog): the replies and
 # sign-offs people type every day but books and the dialog corpora rarely contain. Each line is one message
@@ -393,6 +438,23 @@ CURATED_CHAT = {
         up to you|great idea
     """,
 }
+
+# Everyday text messages with a weight each, one file per language (tools/phrases_<lang>.tsv, written for Frog,
+# MIT): the chat register the corpora lack ("talk to you later", "call me when you get home"). A weight point
+# counts as PHRASE_UNIT, 100 Tatoeba sentences (half a CURATED_CHAT message): a weight-3 message leads a context
+# the corpora know little ("see you t...") but not one they know well ("do you" has some 20,000 continuations).
+# NextWordEvalTest checks that no line contains a context of its hold-out set followed by a word.
+PHRASES_FILE = 'phrases_%s.tsv'
+PHRASE_UNIT = 100 * TATOEBA_UNIT
+
+# In the dialog corpora people talk to a booking assistant ("hello assistant, I need a table"): the words they
+# address it with are left out, so "hello" is not followed by "assistant" as it never is in a message.
+CHAT_VOCATIVES = {'assistant'}
+
+# A sentence-start context whose likeliest continuation has less than this probability is a list of the corpus's
+# topics, not a pattern ("The police...", "The teacher..." in Tatoeba): it is left out of the trigram table, so
+# the word's own continuations apply at a sentence start too ("The same", "The first").
+KN_START_FLAT = 0.03
 
 TOKEN = re.compile(r"[^\W\d_](?:[\w'-]*[^\W_])?", re.UNICODE)
 SENTENCE_END = re.compile(r'[.!?…]+')
@@ -457,11 +519,15 @@ def read_aosp(path):
 
 
 def load_emoji_test(path):
-    """Maps every unqualified/minimally-qualified emoji to its fully-qualified form, plus a rank (CLDR order)."""
-    qualified, rank = {}, {}
+    """Maps every unqualified/minimally-qualified emoji to its fully-qualified form, plus a rank (CLDR order)
+    and the emoji's group ("Smileys & Emotion", "Travel & Places", ...)."""
+    qualified, rank, groups = {}, {}, {}
     order = 0
+    group = None
     with open(path, encoding='utf-8') as f:
         for line in f:
+            if line.startswith('# group:'):
+                group = line.split(':', 1)[1].strip()
             if not line.strip() or line.startswith('#'):
                 continue
             cps, rest = line.split(';', 1)
@@ -469,10 +535,11 @@ def load_emoji_test(path):
             text = ''.join(chr(int(c, 16)) for c in cps.split())
             if status == 'fully-qualified':
                 rank[text] = order
+                groups[text] = group
                 order += 1
                 qualified[text] = text
                 qualified.setdefault(text.replace('️', ''), text)
-    return qualified, rank
+    return qualified, rank, groups
 
 
 def corpus_sentences(path):
@@ -481,6 +548,21 @@ def corpus_sentences(path):
             parts = line.rstrip('\n').split('\t')
             if len(parts) >= 3:
                 yield parts[2].replace('’', "'").replace('‘', "'")
+
+
+def read_phrases(path):
+    """(message, weight) pairs of a tools/phrases_<lang>.tsv file: "message<TAB>weight" lines, '#' comments."""
+    out = []
+    with open(path, encoding='utf-8') as f:
+        for n, line in enumerate(f, 1):
+            line = line.rstrip('\n')
+            if not line.strip() or line.startswith('#'):
+                continue
+            parts = line.split('\t')
+            if len(parts) != 2 or not parts[1].strip().isdigit() or not 1 <= int(parts[1]) <= 3:
+                raise SystemExit('%s:%d: expected "message<TAB>weight 1-3"' % (path, n))
+            out.append((parts[0].strip().replace('’', "'"), int(parts[1])))
+    return out
 
 
 def chat_utterances(cache, sources):
@@ -510,6 +592,12 @@ class KnCounts:
         if len(self.ids) >= 1 << self.BITS:
             raise SystemExit('too many words for KnCounts')
         self.bi, self.tri, self.quad = {}, {}, {}
+
+    def add_damped(self, other, unit, power):
+        """Adds [other]'s counts (one per occurrence) as unit * n^power, rounded up: repetition counts less."""
+        for mine, theirs in ((self.bi, other.bi), (self.tri, other.tri), (self.quad, other.quad)):
+            for k, n in theirs.items():
+                mine[k] = mine.get(k, 0) + math.ceil(unit * n ** power)
 
     @staticmethod
     def start(sentence_start):
@@ -650,13 +738,19 @@ def build_ngrams_kn(grams, entries, index, first_of_key, predictable):
     foll3 = followers(tri, selected)
     trigrams = []
     tri_top = {}
+    flat = []
     for ctx in sorted(selected):
         k = KN_TRIGRAM_TOP[0] if c3[ctx] >= 100 * TATOEBA_UNIT else KN_TRIGRAM_TOP[1]
         top = best(foll3.get(ctx, ()), lambda w: p3(w, ctx), k)
+        if top and ctx >> S == START and top[0][0] < KN_START_FLAT:
+            flat.append(entries[ctx & mask])
+            continue
         if top:
             tri_top[ctx] = [w for _, w in top]
             trigrams.append(((ctx >> S, ctx & mask), gamma(d3, t3[ctx], c3[ctx]),
                              [(entries[w], cost_q(p, 16)) for p, w in top]))
+    if flat:
+        log('  %d flat sentence-start contexts left to their word: %s' % (len(flat), ' '.join(sorted(flat)[:40])))
 
     # 4-grams: the most frequent contexts that change the three best words.
     selected = sorted((ctx for ctx, c in c4.items() if c >= KN_QUAD_MIN), key=lambda x: (-c4[x], x))[:KN_QUADS]
@@ -691,7 +785,7 @@ def case_class(key, display):
     return 3, display
 
 
-def build_language(lang, conf, cache, n_words, emoji_q, emoji_rank, new_corpus=False):
+def build_language(lang, conf, cache, n_words, emoji_q, emoji_rank, emoji_groups, new_corpus=False):
     sources = {}
 
     # Word list ------------------------------------------------------------------------------------
@@ -814,17 +908,20 @@ def build_language(lang, conf, cache, n_words, emoji_q, emoji_rank, new_corpus=F
     if kn and conf.get('chat'):
         # The chat corpora add next words only: the unigram costs below keep to the word lists and Tatoeba.
         chat_tokens = 0
+        chat = KnCounts(words)
         for text in chat_utterances(cache, sources):
             for chunk in SENTENCE_END.split(text):
                 for part_i, part in enumerate(CLAUSE_BREAK.split(chunk)):
-                    run = grams.start(part_i == 0)
+                    run = chat.start(part_i == 0)
                     for j, tok in enumerate(TOKEN.findall(part)):
                         w = resolve(tok, part_i == 0 and j == 0)
-                        if w is None:
-                            run = grams.start(False)
+                        if w is None or tok.lower() in CHAT_VOCATIVES:
+                            run = chat.start(False)
                             continue
-                        grams.add(run, w, CHAT_UNIT)
+                        chat.add(run, w, 1)
                         chat_tokens += 1
+        grams.add_damped(chat, CHAT_UNIT, CHAT_DAMPING)
+        chat = None
         log('  %s: %d chat-corpus tokens' % (lang, chat_tokens))
     if kn:
         messages = [m.strip() for m in CURATED_CHAT.get(lang, '').replace('\n', '|').split('|') if m.strip()]
@@ -836,6 +933,18 @@ def build_language(lang, conf, cache, n_words, emoji_q, emoji_rank, new_corpus=F
                     raise SystemExit('curated chat word missing from the %s dictionary: %r' % (lang, tok))
                 grams.add(run, w, CURATED_CHAT_UNIT)
         log('  %s: %d curated chat messages' % (lang, len(messages)))
+        phrases_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), PHRASES_FILE % lang)
+        if os.path.exists(phrases_path):
+            sources[PHRASES_FILE % lang] = sha256(phrases_path)
+            phrases = read_phrases(phrases_path)
+            for message, weight in phrases:
+                run = grams.start(True)
+                for tok in TOKEN.findall(message):
+                    w = resolve(tok, False)
+                    if w is None:
+                        raise SystemExit('%s: word missing from the %s dictionary: %r' % (phrases_path, lang, tok))
+                    grams.add(run, w, PHRASE_UNIT * weight)
+            log('  %s: %d messages from %s' % (lang, len(phrases), PHRASES_FILE % lang))
     if kn:
         log('  %s: %d corpus tokens, %d bigram, %d trigram and %d 4-gram types counted' %
             (lang, total, len(grams.bi), len(grams.tri), len(grams.quad)))
@@ -914,7 +1023,7 @@ def build_language(lang, conf, cache, n_words, emoji_q, emoji_rank, new_corpus=F
         grams = None
         log('  %s: %d bigram contexts, %d trigram contexts, %d 4-gram contexts, %d whitelist entries' %
             (lang, len(bigrams), len(trigrams), len(quads), len(wl)))
-        emoji = build_emoji(lang, conf, cache, sources, emoji_q, emoji_rank, by_key, words, prob)
+        emoji = build_emoji(lang, conf, cache, sources, emoji_q, emoji_rank, emoji_groups, by_key, words, prob)
         return dict(entries=entries, words=words, prob=prob, names=names, whitelist=wl, bigrams=bigrams,
                     trigrams=trigrams, quads=quads, kn=True, emoji=emoji, sources=sources)
 
@@ -950,13 +1059,14 @@ def build_language(lang, conf, cache, n_words, emoji_q, emoji_rank, new_corpus=F
         (lang, len(bigrams), len(trigrams), len(wl)))
 
     # Emoji -----------------------------------------------------------------------------------------
-    emoji = build_emoji(lang, conf, cache, sources, emoji_q, emoji_rank, by_key, words, prob)
+    emoji = build_emoji(lang, conf, cache, sources, emoji_q, emoji_rank, emoji_groups, by_key, words, prob)
 
     return dict(entries=entries, words=words, prob=prob, names=names, whitelist=wl, bigrams=bigrams,
                 trigrams=trigrams, emoji=emoji, sources=sources)
 
 
-def build_emoji(lang, conf, cache, sources, emoji_q, emoji_rank, by_key, words, prob):
+def build_emoji(lang, conf, cache, sources, emoji_q, emoji_rank, emoji_groups, by_key, words, prob):
+    """keyword -> (emoji, strict emoji), best first: see EMOJI_POPULAR and EMOJI_FEELING_GROUPS."""
     path = os.path.join(cache, 'cldr', 'annotations_%s.json' % lang)
     sources['cldr annotations %s' % lang] = fetch(CLDR_URL % (CLDR_VERSION, lang), path, CLDR_SHA256[lang])
     with open(path, encoding='utf-8') as f:
@@ -984,8 +1094,8 @@ def build_emoji(lang, conf, cache, sources, emoji_q, emoji_rank, by_key, words, 
             if len(parts) == 1:
                 offer(parts[0], raw, 1)
             elif len(parts) <= 3:
-                for p in parts:
-                    offer(p, raw, 2)
+                for i, p in enumerate(parts):
+                    offer(p, raw, 2 if i == len(parts) - 1 or lang not in EMOJI_HEAD_LAST else 3)
         for kw in keywords:
             if ' ' not in kw:
                 offer(kw, raw, 3 if len(keywords) <= 12 else 4)
@@ -999,14 +1109,30 @@ def build_emoji(lang, conf, cache, sources, emoji_q, emoji_rank, by_key, words, 
                 for target, _ in shortcuts:
                     offer(word, target, 5)
 
+    popular = [{emoji_q.get(e, e) for e in level.split()} for level in EMOJI_POPULAR]
+    globe = emoji_q.get(REGIONAL_GLOBE.get(lang, DEFAULT_GLOBE))
+
+    def popularity(e):
+        return EMOJI_LEVEL_COST * next((i for i, level in enumerate(popular) if e in level), len(popular))
+
+    def strict_tie(e, tier):
+        return tier <= 2 or (tier == 3 and emoji_groups.get(e) not in EMOJI_FEELING_GROUPS)
+
     out = {}
     for keyword, options in candidates.items():
         if keyword not in by_key or (keyword in common and min(options.values()) > 1):
             continue
-        best = sorted(options, key=lambda e: (options[e], emoji_rank.get(e, 1 << 20)))
-        out[keyword] = best[:EMOJI_PER_KEYWORD]
+        best = sorted(options, key=lambda e: (popularity(e) + EMOJI_TIER_COST[options[e]], e != globe, options[e],
+                                              emoji_rank.get(e, 1 << 20)))
+        strict = [e for e in best if strict_tie(e, options[e])]
+        out[keyword] = (best[:EMOJI_PER_KEYWORD], strict[:EMOJI_PER_KEYWORD])
     for keyword, text in CURATED_EMOJI.get(lang, {}).items():
-        out[keyword] = [emoji_q.get(e, e) for e in text.split()]
+        strict = out[keyword][1] if keyword in out else []
+        out[keyword] = ([emoji_q.get(e, e) for e in text.split()], strict)
+    for phrase, text in CURATED_PHRASE_EMOJI.get(lang, {}).items():
+        if any(by_key.get(w) is None for w in phrase.split()):
+            raise SystemExit('phrase emoji: a word of %r is missing from the %s dictionary' % (phrase, lang))
+        out[phrase] = ([emoji_q.get(e, e) for e in text.split()], [])
     return out
 
 
@@ -1121,8 +1247,11 @@ def write_language(lang, data, out_path):
             continuations(conts)
     emoji = sorted(data['emoji'].items())
     buf += struct.pack('>H', len(emoji))
-    for keyword, list_ in emoji:
-        buf += short_utf8(keyword) + short_utf8(' '.join(list_))
+    for keyword, (list_, strict) in emoji:
+        text = ' '.join(list_)
+        if strict != list_:
+            text += '|' + ' '.join(strict)
+        buf += short_utf8(keyword) + short_utf8(text)
     with open(out_path, 'wb') as f:
         f.write(buf)
     return len(buf)
@@ -1141,7 +1270,7 @@ def main():
 
     emoji_test = os.path.join(args.cache, 'unicode', 'emoji-test.txt')
     fetch(EMOJI_TEST_URL, emoji_test, EMOJI_TEST_SHA256)
-    emoji_q, emoji_rank = load_emoji_test(emoji_test)
+    emoji_q, emoji_rank, emoji_groups = load_emoji_test(emoji_test)
     os.makedirs(args.out, exist_ok=True)
     manifest_path = os.path.join(args.out, 'SOURCES.json')
     previous = {}
@@ -1152,7 +1281,8 @@ def main():
     total = 0
     for lang in args.langs.split(','):
         log('building', lang)
-        data = build_language(lang, LANGS[lang], args.cache, args.words, emoji_q, emoji_rank, args.new_corpus)
+        data = build_language(lang, LANGS[lang], args.cache, args.words, emoji_q, emoji_rank, emoji_groups,
+                              args.new_corpus)
         size = write_language(lang, data, os.path.join(args.out, '%s.dict' % lang))
         total += size
         manifest['languages'][lang] = {

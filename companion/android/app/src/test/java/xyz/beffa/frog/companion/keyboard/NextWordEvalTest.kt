@@ -12,7 +12,9 @@ import java.io.File
  * [EVAL] is that eval's context list. [HOLD_OUT] is a separate set of everyday contexts written before
  * any tuning and never tuned against: it guards the model from fitting the eval's 20 phrases only.
  * The messages written for Frog in tools/build_dictionaries.py stay out of both sets' contexts
- * ([curatedChatStaysOutOfTheEvalContexts]), so the scores measure the corpora, not a list that knows the answers.
+ * ([curatedChatStaysOutOfTheEvalContexts]); the everyday messages of tools/phrases_en.tsv stay out of the
+ * hold-out's ([phraseListStaysOutOfTheHoldOutContexts]), so the hold-out measures the corpora, not a list that
+ * knows the answers.
  */
 class NextWordEvalTest {
     private fun english(history: UserHistory = UserHistory()) =
@@ -101,12 +103,32 @@ class NextWordEvalTest {
         assertTrue(leaks.joinToString("\n"), leaks.isEmpty())
     }
 
+    /**
+     * The everyday messages of tools/phrases_en.tsv cover chat in general, the eval's contexts among it
+     * ("talk to you later"), but never a [HOLD_OUT] context followed by a word: the hold-out keeps measuring
+     * how the model does on contexts nobody wrote an answer for.
+     */
+    @Test fun phraseListStaysOutOfTheHoldOutContexts() {
+        val lines = File("../tools/phrases_en.tsv").readLines().filter { it.isNotBlank() && !it.startsWith("#") }
+        assertTrue("phrases_en.tsv has ${lines.size} messages", lines.size > 100)
+        val leaks = lines.flatMap { line ->
+            val words = line.substringBefore('\t').trim().split(' ').filter { it.isNotEmpty() }
+            HOLD_OUT.mapNotNull { (typed, _) ->
+                val context = typed.trim().split(' ')
+                val followed = (0 until words.size - context.size).any { words.subList(it, it + context.size) == context }
+                if (followed) "'$line' continues '$typed'" else null
+            }
+        }
+        assertTrue(leaks.joinToString("\n"), leaks.isEmpty())
+    }
+
     companion object {
         /**
-         * Gboard scored 14/20 on [EVAL]. The corpora alone, with no message written for these contexts, give
-         * 13: the misses are continuations the task dialogs and Tatoeba prefer ("i am looking", "can you tell").
+         * Gboard scored 14/20 on [EVAL]. The corpora alone give 13: the misses are continuations the task
+         * dialogs and Tatoeba prefer ("i am looking", "can you tell"). With the everyday messages of
+         * tools/phrases_en.tsv the fresh keyboard gives 16.
          */
-        const val EVAL_TARGET = 13
+        const val EVAL_TARGET = 15
         const val HOLD_OUT_PERCENT = 60
 
         /** tools/keyboard_quality.py PREDICT: context typed, expected centre word. */

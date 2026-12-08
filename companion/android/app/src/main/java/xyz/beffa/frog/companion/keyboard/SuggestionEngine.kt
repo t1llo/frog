@@ -36,6 +36,8 @@ class SuggestionEngine(
         fun suggest(typed: String, context: TypingContext, allowAutoCorrect: Boolean = true): WordPredictor.Result
         fun predict(context: TypingContext, limit: Int = 3): List<String>
         fun emojiFor(word: String): List<String>
+        /** Emoji to offer with the predictions after [context]: by default the last word's. */
+        fun emojiAfter(context: TypingContext): List<String> = context.previous?.let(::emojiFor).orEmpty()
         fun noteCommitted(word: String)
     }
 
@@ -188,7 +190,7 @@ class SuggestionEngine(
             p == null -> Answer(query, WordPredictor.Result.EMPTY, emptyList(), gen)
             query.typed.isEmpty() -> Answer(
                 query, WordPredictor.Result.EMPTY, p.predict(query.context, PREDICTIONS), gen,
-                emoji = query.context.previous?.let { p.emojiFor(it).take(MAX_EMOJI) }.orEmpty(),
+                emoji = p.emojiAfter(query.context).take(MAX_EMOJI),
             )
             else -> Answer(query, p.suggest(query.typed, query.context, query.autoCorrect), emptyList(), gen)
         }
