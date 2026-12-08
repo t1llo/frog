@@ -12,7 +12,7 @@ class TrailPointsTest {
     /**
      * Gboard's ribbon measured across its width in the rec_glide recording (1080 px wide phone, light
      * theme, h-e-l-l-o then w-o-r-l-d), by the age of the trail point in ms: (width px, accent opacity).
-     * The same curve holds before and after the lift: the trail just keeps ageing.
+     * Past 665 ms the ribbon holds as a thin line (see aWholeWordStaysVisibleWhileItIsDrawn).
      */
     private val gboard = listOf(
         0L to (39f to 0.97f),
@@ -60,11 +60,38 @@ class TrailPointsTest {
     }
 
     @Test fun aWholeWordStaysVisibleWhileItIsDrawn() {
-        // Gboard's 'hello' took about 700 ms and its first stroke (h to e) still showed at the lift.
-        assertTrue(TrailPoints.widthAt(700, life, head) > 0f)
-        assertTrue(TrailPoints.alphaAt(700, life, GlideTrail.HEAD_ALPHA) > 0.1f)
-        // After the lift the newest point fades within about 0.8 s, as on Gboard (gone between 765 and 840 ms).
-        assertTrue(life in 760L..900L)
+        // Gboard keeps a word's whole path on screen during the stroke (h-e-l-l-o all visible), the
+        // older part as a thin line: past the measured taper the ribbon holds a quarter of its width
+        // (Gboard's thinnest measured: 9 of 39 px) and about 30% opacity, so a slow 'everything'
+        // glided in 1.1 s still shows its start.
+        assertTrue(life in 1100L..1300L)
+        for (age in longArrayOf(700, 900, 1100)) {
+            assertTrue("width at $age ms", TrailPoints.widthAt(age, life, head) >= 0.2f * head)
+            assertTrue("opacity at $age ms", TrailPoints.alphaAt(age, life, GlideTrail.HEAD_ALPHA) >= 0.25f)
+        }
+        assertEquals(0.25f * head, TrailPoints.widthAt(900, life, head), 0.5f)
+        // The thin tail itself thins out over the last moments of its lifetime instead of popping off.
+        assertTrue(TrailPoints.widthAt(life - 50, life, head) < TrailPoints.widthAt(life - 300, life, head))
+    }
+
+    @Test fun afterTheLiftTheRibbonNarrowsAndFadesAway() {
+        // Gboard, 'world' (~250 ms stroke): every trace of the ribbon, the newest end included, gone
+        // about 370 ms after the lift; 'gentle fade after lift', not a cut and not a slow age-out.
+        assertEquals(1f, TrailPoints.liftFade(0), 0f)
+        assertEquals(0.5f, TrailPoints.liftFade(150), 0.01f)
+        assertEquals(0f, TrailPoints.liftFade(300), 0f)
+        assertEquals(0f, TrailPoints.liftFade(1_000), 0f)
+        assertTrue(TrailPoints.LIFT_FADE_MS in 250f..300f)
+        var last = Float.MAX_VALUE
+        for (t in 0L..320L) {
+            val f = TrailPoints.liftFade(t)
+            assertTrue(f <= last)
+            last = f
+        }
+        // The head at the lift (39 px, 97%) is half as wide and half as strong 150 ms later.
+        val f = TrailPoints.liftFade(150)
+        assertEquals(19.5f, TrailPoints.widthAt(0, life, head) * f, 0.5f)
+        assertEquals(0.485f, TrailPoints.alphaAt(0, life, GlideTrail.HEAD_ALPHA) * f, 0.01f)
     }
 
     @Test fun smoothedPointsFollowTheSamplesInOrder() {

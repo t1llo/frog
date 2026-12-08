@@ -1,6 +1,8 @@
 package xyz.beffa.frog.companion.keyboard.glide
 
 import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sqrt
 
@@ -130,23 +132,53 @@ class TrailPoints(private val capacity: Int = 512) {
         }
 
         /**
-         * Width of the trail at a point [ageMs] old: [headWidth] at the fingertip, narrowing evenly to
-         * nothing at [lifetimeMs], as Gboard's ribbon does (see GlideTrail for the measurements).
+         * Width of the trail at a point [ageMs] old: [headWidth] at the fingertip, narrowing evenly over
+         * [TAPER_MS] as Gboard's ribbon does (see GlideTrail for the measurements) down to a thin line,
+         * [MIN_WIDTH] of the head, that holds so a long word's start stays on screen while it is drawn,
+         * then thins out over the last [END_FADE_MS] before [lifetimeMs].
          */
         fun widthAt(ageMs: Long, lifetimeMs: Long, headWidth: Float): Float {
             if (ageMs >= lifetimeMs) return 0f
-            return headWidth * (1f - ageMs.coerceAtLeast(0L).toFloat() / lifetimeMs)
+            val t = ageMs.coerceAtLeast(0L).toFloat() / TAPER_MS
+            return headWidth * max(1f - t, MIN_WIDTH) * endFade(ageMs, lifetimeMs)
         }
 
         /**
          * Opacity (0..1) of the trail at a point [ageMs] old: [headAlpha] at the fingertip, fading slowly
-         * at first and faster towards [lifetimeMs] (1 - t^1.3 of the age fraction t), then 0.
+         * at first and faster later (1 - t^1.3 of the age over [TAPER_MS]) down to [MIN_ALPHA], which
+         * holds like the width, then 0 by [lifetimeMs].
          */
         fun alphaAt(ageMs: Long, lifetimeMs: Long, headAlpha: Float): Float {
             if (ageMs >= lifetimeMs) return 0f
-            val t = ageMs.coerceAtLeast(0L).toFloat() / lifetimeMs
-            return headAlpha * (1f - t.toDouble().pow(ALPHA_EXPONENT).toFloat())
+            val t = (ageMs.coerceAtLeast(0L).toFloat() / TAPER_MS).coerceAtMost(1f)
+            val a = headAlpha * (1f - t.toDouble().pow(ALPHA_EXPONENT).toFloat())
+            return max(a, min(MIN_ALPHA, headAlpha)) * endFade(ageMs, lifetimeMs)
         }
+
+        /**
+         * After the lift the whole ribbon narrows and fades together: the factor for width and opacity
+         * [sinceLiftMs] after it, 1 down to 0 at [LIFT_FADE_MS].
+         */
+        fun liftFade(sinceLiftMs: Long): Float =
+            (1f - sinceLiftMs.coerceAtLeast(0L).toFloat() / LIFT_FADE_MS).coerceIn(0f, 1f)
+
+        private fun endFade(ageMs: Long, lifetimeMs: Long): Float =
+            ((lifetimeMs - ageMs).toFloat() / END_FADE_MS).coerceIn(0f, 1f)
+
+        /** Age over which the ribbon narrows from the head to its thin tail. */
+        const val TAPER_MS = 850f
+
+        /** The thin tail's width, as a share of the head's (Gboard's thinnest measured: 9 of 39 px). */
+        const val MIN_WIDTH = 0.25f
+
+        /** The thin tail's opacity (Gboard's faintest measured: 29% at 665 ms). */
+        const val MIN_ALPHA = 0.3f
+
+        /** The tail's own fade before the point's lifetime ends. */
+        const val END_FADE_MS = 150f
+
+        /** How long the ribbon takes to narrow and fade away after the lift. */
+        const val LIFT_FADE_MS = 300f
 
         private const val ALPHA_EXPONENT = 1.3
     }
