@@ -329,7 +329,9 @@ def main():
             "- AndroidX emoji2-emojipicker category lists (emoji order and variant grouping),\n"
             f"  commit {EMOJI2_COMMIT}, Copyright The Android Open Source Project,\n"
             "  licensed under the Apache License, Version 2.0, reproduced below.\n\n"
-            "- aliases.txt and related.txt are Frog's own work (MIT, like the rest of Frog).\n\n"
+            "- aliases.txt and related.txt are Frog's own work (MIT, like the rest of Frog), typed by hand.\n"
+            "  The related picks for \"cat\" were written to match the order Gboard shows on screen (a parity\n"
+            "  target); no Gboard file or data was used.\n\n"
             "No emoji images or fonts are bundled: emoji are drawn by the phone's own emoji font.\n\n"
             "----------------------------------------------------------------------------------------\n\n"
         )
