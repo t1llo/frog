@@ -154,6 +154,9 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
         set(value) { if (field != value) { field = value; invalidate() } }
     var macSendCopies = false
         set(value) { if (field != value) { field = value; invalidate() } }
+    /** Mac page header title: the paired Mac's name, or "Mac" ([MacPageModel.title]). */
+    var macTitle = "Mac"
+        set(value) { if (field != value) { field = value; invalidate() } }
 
     val panelOpen: Boolean get() = activePanel != ActivePanel.NONE
 
@@ -551,7 +554,7 @@ class Strip(context: Context, private val theme: KeyboardTheme, private val list
             ActivePanel.MENU -> ""
             ActivePanel.TEXT_EDIT -> "Text editing"
             ActivePanel.RESIZE -> "Resize"
-            ActivePanel.MAC -> "Mac"
+            ActivePanel.MAC -> macTitle
             ActivePanel.NONE -> ""
         }
         titlePaint.color = theme.ink

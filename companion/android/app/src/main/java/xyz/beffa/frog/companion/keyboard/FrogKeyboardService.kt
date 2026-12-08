@@ -2180,7 +2180,7 @@ class FrogKeyboardService :
         q.fixedHeight = k.height
         when (mode) {
             QuickPanel.Mode.LANGUAGE -> q.showLanguage(keyLayout, suggestionLanguages)
-            QuickPanel.Mode.MAC -> showMacPage()
+            QuickPanel.Mode.MAC -> showMacPage(resetScroll = true)
         }
         k.visibility = View.INVISIBLE
         showPanelAnimated(q, animate)
@@ -2192,31 +2192,57 @@ class FrogKeyboardService :
         syncAutofillVisibility()
     }
 
-    private fun macState(): QuickPanel.MacState {
+    /**
+     * What the Mac page shows ([MacPageModel]): the link, the header switch, what "Send to Mac" would
+     * send now and the clips the Mac sent (the clipboard's list, the Mac's clips only).
+     */
+    private fun macState(): MacPageModel.Page {
         val link = demoLink ?: status
-        val text = when {
-            !link.paired -> "Not paired"
-            link.link == Link.WIFI -> "Connected over Wi-Fi"
-            link.link == Link.BLUETOOTH -> "Connected over Bluetooth"
-            link.link == Link.SEARCHING -> "Looking for your Mac…"
-            link.link == Link.PAUSED -> "Paused"
-            else -> "Not connected right now"
+        val paired = link.paired
+        val clips = if (paired) {
+            val now = System.currentTimeMillis()
+            MacPageModel.macClips(localClips.history.mergedWith(history, now, clipRetention()))
+        } else {
+            emptyList()
         }
-        return QuickPanel.MacState(
-            paired = link.paired,
+        return MacPageModel.Page(
+            paired = paired,
             name = link.macName,
-            status = text,
             connected = linkTone() == Strip.Tone.GOOD,
             sendCopies = prefs.sendCopies,
+            clip = if (paired) clipPreview() else null,
+            macClips = clips,
         )
     }
 
-    /** The Mac page and its header switch (send copies automatically), from the current link. */
-    private fun showMacPage() {
-        val state = macState()
-        quickPanel?.showMac(state)
-        strip?.macPaired = state.paired
-        strip?.macSendCopies = state.sendCopies
+    /**
+     * The Mac page's send tile: the clipboard's text (masked when the app marked it sensitive, unless it
+     * is a one-time code, as [offerSystemClip] does), "Image" or "File" for a clip without text, or null
+     * when there is nothing to send. Reads the clip's description and first item, never a stream.
+     */
+    private fun clipPreview(): String? {
+        val cm = clipboardManager() ?: return null
+        val desc = runCatching { cm.primaryClipDescription }.getOrNull() ?: return null
+        val item = runCatching { cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0) }.getOrNull() ?: return null
+        val text = item.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        if (text != null) {
+            val sensitive = desc.extras?.getBoolean(ClipSync.EXTRA_IS_SENSITIVE, false) == true && !ClipRules.isOneTimeCode(text)
+            return if (sensitive) MacPageModel.MASKED else text.take(MacPageModel.PREVIEW_CHARS)
+        }
+        return when {
+            item.uri == null -> null
+            desc.hasMimeType("image/*") -> "Image"
+            else -> "File"
+        }
+    }
+
+    /** The Mac page and its header (title, send-copies switch), from the current link. */
+    private fun showMacPage(resetScroll: Boolean = false) {
+        val page = macState()
+        quickPanel?.showMac(page, resetScroll)
+        strip?.macPaired = page.paired
+        strip?.macSendCopies = page.sendCopies
+        strip?.macTitle = MacPageModel.title(page)
     }
 
     override fun onSendClipboardToMac() {
