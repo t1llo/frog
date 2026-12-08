@@ -412,7 +412,11 @@ object MoreKeysStyle {
      * Gboard's "e" panel (r03 rec_accent_cursor) shows about 0.43, 0.62, 0.96 and 1 in the frames 0,
      * 34, 55 and 77 ms after its first; Frog's frames after the first reach the screen about 20 ms
      * later than their clock (r03: 0.57, 0.77, 0.91 at 32, 53, 67 ms with a 75 ms curve), so this
-     * curve runs that much ahead. A typed choice keeps it [OverlayStyle.CLOSE_LINGER_MS] more.
+     * curve runs that much ahead. That is display latency, not a stall: the second frame was drawn one
+     * vsync after the first (its clock had moved 14 ms) but reached the screen 33 ms after it, as the
+     * first frame after an idle screen goes out a vsync sooner than the steady frames behind it. The
+     * same pipeline shows Gboard's frames, so the curves are matched as they reach the screen.
+     * A typed choice keeps it [OverlayStyle.CLOSE_LINGER_MS] more.
      */
     fun popInScale(elapsed: Long): Float = POP_IN_FROM_SCALE + (1f - POP_IN_FROM_SCALE) * popInProgress(elapsed)
 
