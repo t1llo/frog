@@ -319,7 +319,7 @@ class FrogKeyboardService :
         }
         // One-handed mode narrows the whole column (bar, keys, panels) and adds Gboard's control rail.
         // It never combines with the floating keyboard.
-        val frame = OneHandedFrame(this, theme, column, this).apply {
+        val frame = OneHandedFrame(this, theme, column, body, this).apply {
             side = if (floating.enabled) OneHandedSide.OFF else toolbarPrefs.oneHanded
         }
         oneHandedFrame = frame

@@ -46,6 +46,13 @@ object OneHandedGeometry {
     /** Gap between the keyboard and its screen edge (6 px at 1080 px): Gboard's keys stop 18 px short of it. */
     const val EDGE_FRACTION = 6f / 1080f
 
+    /**
+     * The bar's round buttons and their side anchors shrink by this much more than the layout width
+     * gives: Gboard's are 96 px (102 at full width), the grid centred 64.5 px inside the keyboard.
+     * Exposed as [KeyboardTheme.stripControlScale] for the bar to apply.
+     */
+    const val STRIP_CONTROL_SCALE = 96f / 102f
+
     /** The controls: 90 px circles centred 66 px from the screen edge at 1080 px. */
     const val BUTTON_DIAMETER_REF = 90f
     const val BUTTON_INSET_REF = 66f
@@ -92,6 +99,16 @@ object OneHandedGeometry {
         OneHandedSide.LEFT -> if (x < spans.keysLeft) spans.keysLeft + 0.5f else Float.NaN
         OneHandedSide.OFF -> Float.NaN
     }
+
+    /** [x], or just inside the keyboard when it falls in the gap at the keyboard's screen edge. */
+    fun clampIntoKeyboard(x: Float, spans: Spans, side: OneHandedSide): Float =
+        edgeTouchX(x, spans, side).let { if (it.isNaN()) x else it }
+
+    /**
+     * Top of the key area, given its view's top [viewTop] and top margin [topMargin] inside the
+     * keyboard column: a panel lifting itself over the bar with a negative margin does not move it.
+     */
+    fun keyAreaTop(viewTop: Int, topMargin: Int): Float = (viewTop - topMargin).coerceAtLeast(0).toFloat()
 
     /** Centre x of the controls inside a rail [railWidth] px wide, [unit] px per reference px. */
     fun buttonCenterX(railWidth: Int, side: OneHandedSide, unit: Float): Float {

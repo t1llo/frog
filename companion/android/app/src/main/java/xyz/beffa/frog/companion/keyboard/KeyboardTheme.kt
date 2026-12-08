@@ -153,6 +153,8 @@ class KeyboardTheme(
         heightFactor = KeyboardGeometry.presetFactor(heightPreset) * KeyboardResize.clamp(heightScale) *
             (if (widthDpOverride != null) OneHandedGeometry.ROW_SCALE else 1f),
     )
+    /** One-handed, the bar's round buttons, icons and side anchors shrink by this ([OneHandedGeometry.STRIP_CONTROL_SCALE]). */
+    val stripControlScale = if (widthDpOverride != null) OneHandedGeometry.STRIP_CONTROL_SCALE else 1f
     val rowHeight = metrics.keyRows.pitch
     val stripHeight = metrics.stripHeight
     /** Vertical centre of the strip's icons, suggestions and chips, from the strip top. */

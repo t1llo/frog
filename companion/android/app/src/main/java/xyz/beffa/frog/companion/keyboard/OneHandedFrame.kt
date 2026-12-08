@@ -23,8 +23,14 @@ import android.view.ViewGroup
 @SuppressLint("ViewConstructor")
 class OneHandedFrame(
     context: Context,
-    private val theme: KeyboardTheme,
+    theme: KeyboardTheme,
     private val content: View,
+    /**
+     * The view under the bar holding the keys or a panel, a direct child of [content]: the controls
+     * spread over its height, whether the bar is shown, collapsed (stand-alone pads) or followed by
+     * the emoji search bar.
+     */
+    private val keyArea: View,
     listener: Rail.Listener,
 ) : ViewGroup(context) {
 
@@ -40,9 +46,9 @@ class OneHandedFrame(
     private val unit = OneHandedGeometry.referenceUnit(theme.density, resources.configuration.screenWidthDp)
     private val rail = Rail(context, theme, unit, listener).apply { visibility = GONE }
     private var spans = OneHandedGeometry.Spans(0, 0, 0, 0)
-    /** Where a touch that started in the edge gap is moved to, or NaN when none is being forwarded. */
-    private var forwardX = Float.NaN
-    private var forwardDx = 0f
+    // Reused for the rare touch event with a pointer in the edge gap ([dispatchTouchEvent]).
+    private var pointerProps = emptyArray<MotionEvent.PointerProperties>()
+    private var pointerCoords = emptyArray<MotionEvent.PointerCoords>()
 
     init {
         addView(content)
@@ -70,27 +76,60 @@ class OneHandedFrame(
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         content.layout(spans.keysLeft, 0, spans.keysRight, content.measuredHeight)
-        if (rail.visibility != GONE) rail.layout(spans.railLeft, 0, spans.railRight, content.measuredHeight)
+        if (rail.visibility != GONE) {
+            rail.layout(spans.railLeft, 0, spans.railRight, content.measuredHeight)
+            // The key area's top inside the content (which starts at the rail's top), whatever sits above it.
+            val margin = (keyArea.layoutParams as? MarginLayoutParams)?.topMargin ?: 0
+            rail.keysTop = OneHandedGeometry.keyAreaTop(keyArea.top, margin)
+        }
     }
 
     /**
-     * Only touches no child took arrive here: those in the gap between the keyboard and its screen
-     * edge. They go to the keyboard just inside its edge, as Gboard's edge keys reach the edge.
+     * Touches in the gap between the keyboard and its screen edge belong to the keyboard, as Gboard's
+     * edge keys reach the edge: such pointers are moved just inside it before the normal dispatch, so
+     * the keyboard owns every pointer of a gesture (rolling two-thumb typing included) and the rail
+     * keeps its own.
      */
-    @SuppressLint("ClickableViewAccessibility")
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            forwardX = OneHandedGeometry.edgeTouchX(event.x, spans, side)
-            forwardDx = forwardX - event.x
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (side == OneHandedSide.OFF || !anyPointerInEdgeGap(ev)) return super.dispatchTouchEvent(ev)
+        val moved = movedIntoKeyboard(ev)
+        try {
+            return super.dispatchTouchEvent(moved)
+        } finally {
+            moved.recycle()
         }
-        if (forwardX.isNaN()) return false
-        val dx = forwardDx - content.left
-        val dy = -content.top.toFloat()
-        event.offsetLocation(dx, dy)
-        content.dispatchTouchEvent(event)
-        event.offsetLocation(-dx, -dy)
-        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) forwardX = Float.NaN
-        return true
+    }
+
+    private fun anyPointerInEdgeGap(ev: MotionEvent): Boolean {
+        for (i in 0 until ev.pointerCount) {
+            if (!OneHandedGeometry.edgeTouchX(ev.getX(i), spans, side).isNaN()) return true
+        }
+        return false
+    }
+
+    /** A copy of [ev] with its edge-gap pointers moved into the keyboard; raw coordinates stay consistent. */
+    private fun movedIntoKeyboard(ev: MotionEvent): MotionEvent {
+        val n = ev.pointerCount
+        if (pointerProps.size < n) {
+            pointerProps = Array(n) { MotionEvent.PointerProperties() }
+            pointerCoords = Array(n) { MotionEvent.PointerCoords() }
+        }
+        // Built in screen coordinates, then offset back to this view's, as the framework does.
+        val ox = ev.rawX - ev.x
+        val oy = ev.rawY - ev.y
+        for (i in 0 until n) {
+            ev.getPointerProperties(i, pointerProps[i])
+            val c = pointerCoords[i]
+            ev.getPointerCoords(i, c)
+            c.x = OneHandedGeometry.clampIntoKeyboard(c.x, spans, side) + ox
+            c.y += oy
+        }
+        val out = MotionEvent.obtain(
+            ev.downTime, ev.eventTime, ev.action, n, pointerProps, pointerCoords, ev.metaState, ev.buttonState,
+            ev.xPrecision, ev.yPrecision, ev.deviceId, ev.edgeFlags, ev.source, ev.flags,
+        )
+        out.offsetLocation(-ox, -oy)
+        return out
     }
 
     /**
@@ -121,7 +160,9 @@ class OneHandedFrame(
         }
         private var pressed = -1
 
-        private val keysTop get() = theme.stripHeight.coerceAtMost(height.toFloat())
+        /** Top of the key area below the bar (and the emoji search bar), set by the frame on layout. */
+        var keysTop: Float = theme.stripHeight
+            set(value) { if (field != value) { field = value; invalidate() } }
         private val keysBottom get() = height.toFloat()
 
         override fun onDraw(canvas: Canvas) {
@@ -129,7 +170,7 @@ class OneHandedFrame(
             val cx = OneHandedGeometry.buttonCenterX(width, side, unit)
             val r = OneHandedGeometry.BUTTON_DIAMETER_REF * unit / 2f
             for (i in 0 until 3) {
-                val cy = OneHandedGeometry.buttonCenterY(i, keysTop, keysBottom)
+                val cy = OneHandedGeometry.buttonCenterY(i, keysTop.coerceAtMost(keysBottom), keysBottom)
                 paint.color = if (pressed == i) theme.pressedKey else theme.key
                 canvas.drawCircle(cx, cy, r, paint)
                 Glyphs.draw(canvas, i, side, cx, cy, unit, theme.hintInk, paint, strokePaint)

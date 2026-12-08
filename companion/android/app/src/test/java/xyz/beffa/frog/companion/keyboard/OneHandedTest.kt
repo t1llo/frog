@@ -104,6 +104,56 @@ class OneHandedTest {
         assertEquals(-1, OneHandedGeometry.buttonAt(1650f, 1751f, 2268f))
     }
 
+    @Test fun edgeGapPointersMoveIntoTheKeyboardOthersStay() {
+        val r = OneHandedGeometry.compute(1080, OneHandedSide.RIGHT, minRailPx = 90)
+        assertEquals(1073.5f, OneHandedGeometry.clampIntoKeyboard(1079f, r, OneHandedSide.RIGHT), 0f)
+        assertEquals(500f, OneHandedGeometry.clampIntoKeyboard(500f, r, OneHandedSide.RIGHT), 0f)
+        // A finger on the rail stays there.
+        assertEquals(60f, OneHandedGeometry.clampIntoKeyboard(60f, r, OneHandedSide.RIGHT), 0f)
+        val l = OneHandedGeometry.compute(1080, OneHandedSide.LEFT, minRailPx = 90)
+        assertEquals(6.5f, OneHandedGeometry.clampIntoKeyboard(0f, l, OneHandedSide.LEFT), 0f)
+        assertEquals(1020f, OneHandedGeometry.clampIntoKeyboard(1020f, l, OneHandedSide.LEFT), 0f)
+        assertEquals(1079f, OneHandedGeometry.clampIntoKeyboard(1079f, r, OneHandedSide.OFF), 0f)
+    }
+
+    /** The controls follow the key area: below the bar, at the top on a stand-alone pad (no bar), and not lifted by a panel. */
+    @Test fun controlsFollowTheKeyAreaTop() {
+        assertEquals(143f, OneHandedGeometry.keyAreaTop(143, 0), 0f)
+        // Bar collapsed on a number or phone pad: the key area starts at the top.
+        val padTop = OneHandedGeometry.keyAreaTop(0, 0)
+        assertEquals(0f, padTop, 0f)
+        listOf(69f, 248f, 427f).forEachIndexed { i, y ->
+            near(y, OneHandedGeometry.buttonCenterY(i, padTop, 517f), "pad control $i y", 0.5f)
+        }
+        assertEquals(0, OneHandedGeometry.buttonAt(60f, padTop, 517f))
+        assertEquals(2, OneHandedGeometry.buttonAt(430f, padTop, 517f))
+        // Emoji search bar under the bar: the key area starts lower.
+        assertEquals(143f + 150f, OneHandedGeometry.keyAreaTop(143 + 150, 0), 0f)
+        // The text-editing panel lifts itself 12 px over the bar with a negative margin.
+        assertEquals(143f, OneHandedGeometry.keyAreaTop(131, -12), 0f)
+    }
+
+    /**
+     * The bar's round buttons scaled by [OneHandedGeometry.STRIP_CONTROL_SCALE] land on Gboard's
+     * 96 px circles with the grid at x 190.5 and the mic at x 1009.5 (keyboard on the right),
+     * mirrored on the left.
+     */
+    @Test fun barControlsScaleLikeGboard() {
+        val s = OneHandedGeometry.STRIP_CONTROL_SCALE
+        near(96f, 2f * 17f * 3f * s, "bar circle diameter", 0.5f)
+        val widthDp = OneHandedGeometry.layoutWidthDp(360)
+        for (side in listOf(OneHandedSide.RIGHT, OneHandedSide.LEFT)) {
+            val spans = OneHandedGeometry.compute(1080, side, minRailPx = 90)
+            val w = spans.keysWidth.toFloat()
+            val g = StripGeometry(w, 143f, 3f, widthDp / 411f, 70f, 9f)
+            val grid = spans.keysLeft + g.leftAnchorX * s
+            val mic = spans.keysLeft + w - (w - g.rightAnchorX) * s
+            val (wantGrid, wantMic) = if (side == OneHandedSide.RIGHT) 190.5f to 1009.5f else 1080f - 1009.5f to 1080f - 190.5f
+            near(wantGrid, grid, "$side grid centre", 1f)
+            near(wantMic, mic, "$side mic centre", 1f)
+        }
+    }
+
     @Test fun sidesSwitchAndPersistIds() {
         assertEquals(OneHandedSide.RIGHT, OneHandedSide.LEFT.other)
         assertEquals(OneHandedSide.LEFT, OneHandedSide.RIGHT.other)
