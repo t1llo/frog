@@ -28,7 +28,9 @@ import kotlin.math.min
  *
  * Drawn by [KeyOverlay] as one round-capped stroke per smoothed segment into a layer the size of the
  * trail, each replacing what is under it (SRC), so joints and crossings never double up; nothing is
- * allocated while drawing.
+ * allocated while drawing. The newest touch sample, not yet smoothed into the ribbon (that needs the
+ * sample after it), is a round dot at the fingertip, as on Gboard, whose ribbon also trails its
+ * fingertip dot by one sample: a few px with a finger, a key apart with the eval's sparse events.
  */
 class GlideTrail(private val theme: KeyboardTheme) {
     private val points = TrailPoints(CAPACITY)
@@ -104,6 +106,13 @@ class GlideTrail(private val theme: KeyboardTheme) {
         } else {
             // Oldest first: each segment replaces whatever older part of the trail lies under it.
             for (i in 1 until n) {
+                if (i == n - 1 && points.hasHead) {
+                    // The newest sample isn't smoothed in yet: a dot at the fingertip, as Gboard draws it,
+                    // ahead of the ribbon by up to one touch sample.
+                    setStyleFor(agedAt - timeAt(i), agedAt - timeAt(i))
+                    if (paint.strokeWidth > 0f) canvas.drawPoint(xAt(i), yAt(i), paint)
+                    continue
+                }
                 setStyleFor(agedAt - timeAt(i - 1), agedAt - timeAt(i))
                 if (paint.strokeWidth <= 0f) continue
                 canvas.drawLine(xAt(i - 1), yAt(i - 1), xAt(i), yAt(i), paint)
