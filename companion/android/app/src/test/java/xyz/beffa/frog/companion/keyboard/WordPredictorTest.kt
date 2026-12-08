@@ -443,6 +443,24 @@ class WordPredictorTest {
         assertFalse(strip.words[2], strip.words[2] == "Monkey" && monkey.suggestions.any { it.startsWith("monkey") && it != "monkey" })
     }
 
+    /**
+     * Beside the emoji, neither the possessive ("party's", the typed word again) nor a name ("Iceland" for
+     * "ice") counts as the typed word's continuation: with no common lower-case one, the capital takes it.
+     */
+    @Test fun neitherThePossessiveNorANameSitsBesideTheEmoji() {
+        for (typed in listOf("party", "today", "ice", "cat", "world", "pizza")) {
+            val beside = en.suggest(typed, TypingContext.NONE).besideEmoji
+            assertTrue("$typed: $beside", beside != null && beside != "$typed's")
+            // Only the typed word's own capital may start with one.
+            assertTrue("$typed: $beside", beside!![0].isLowerCase() || beside.equals(typed, ignoreCase = true))
+        }
+        assertEquals("Party", en.suggest("party", TypingContext.NONE).besideEmoji)
+        assertEquals("Ice", en.suggest("ice", TypingContext.NONE).besideEmoji)
+        // Nor does a name push the capital down the strip: "ice" offers "Ice" before "Iceland".
+        val ice = en.suggest("ice", TypingContext.NONE).suggestions
+        assertTrue("$ice", "Ice" in ice && (ice.indexOf("Ice") < ice.indexOf("Iceland") || "Iceland" !in ice))
+    }
+
     /** "cat" (the emoji search strip): cat / 😺 / …, the grinning cat before the animals, "catch" not "Cat". */
     @Test fun catShowsTheGrinningCat() {
         val strip = typingStrip("cat")

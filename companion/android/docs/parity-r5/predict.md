@@ -19,6 +19,9 @@ typed one. Only when no such word exists does it keep its old place, `typedScore
   - "pizzas" (12.3) must not, which keeps `pizza | 🍕 | Pizza`.
 - **Continues** means it starts with the typed word ("help" for "he"). It also covers the typed letters
   spelt with an apostrophe: "he'll" for "hell", "we're" for "were". Gboard's frames show "he'll" at "hell".
+- **A name is not a continuation.** A dictionary word spelt with a capital ("Iceland" for "ice",
+  "Andrew" for "and") is no completion or inflection of the typed word, so it neither pushes the twin
+  down nor takes the slot beside the emoji: `ice | 🍦 | Ice`, and "Ice" before "Iceland" in the strip.
 - **Proper nouns are not twins.** A name the dictionary spells with a capital ("London", "Android") is a
   case correction, and its path is unchanged.
 - **No twin for rare words.** As before, a rare word ("hel") never gets a capitalised variant.
@@ -38,7 +41,8 @@ The choice, best first by the strip's own ranking:
 
 1. The best common inflection or short extension of the typed word: one that is common, continues the
    typed word, and adds at most 3 letters (`BESIDE_MAX_EXTRA`, the length of "-s", "-ed", "-ing", "-ers").
-   - The possessive ("world's") is passed over. Like the capital, it is the typed word again.
+   - The possessive ("world's") is passed over, here and in step 2. Like the capital, it is the typed
+     word again, so `party | 🥳 | Party`, not "party's".
    - This gives `world | 🌍 | worlds`, not "world's" (commoner in AOSP) or "worldwide" (commoner, but 4
      letters longer). It also gives `cat | 😺 | catch` and `rain | ☔ | rains`.
 2. Else, the best common continuation.
@@ -61,6 +65,12 @@ The change only reorders the strip's side words and the word beside the emoji. A
 centre/bold word and next-word predictions are computed before it and do not use it.
 
 I did not run `quality.py` on the device, because the lead owns adb. It should give the same numbers.
+**Open:** the lead still has to run `SP/quality.py` with learning reset on this branch or the merge and
+record autocorrect, next-word and glide here.
+
+**Open: "hellos".** The hello golden is not met (`hello | 🤗 | Hello`), and the test accepts "Hello" only
+until the word ships. Hand-off to the owner of `tools/build_dictionaries.py`: keep the regular "-s"
+inflections of kept words that AOSP lists, even below the 100k cut; then tighten the test to "hellos".
 
 ## Item 3: scene audit (r04 and r04b captures and recordings, light and dark)
 

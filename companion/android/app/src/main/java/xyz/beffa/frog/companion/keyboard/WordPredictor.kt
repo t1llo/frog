@@ -219,9 +219,8 @@ class WordPredictor(
     private fun besideEmoji(typed: String, key: String, suggestions: List<String>, byShown: List<Candidate>, capital: String?): String? {
         var continuation: Candidate? = null
         for (c in byShown) {
-            if (!continuesCommonly(c, key)) continue
-            val extra = c.key.length - key.length
-            if (extra <= BESIDE_MAX_EXTRA && !isPossessiveOf(c.key, key)) return TextRules.matchCase(c.display, typed, locale)
+            if (!continuesCommonly(c, key) || isPossessiveOf(c.key, key)) continue
+            if (c.key.length - key.length <= BESIDE_MAX_EXTRA) return TextRules.matchCase(c.display, typed, locale)
             if (continuation == null) continuation = c
         }
         continuation?.let { return TextRules.matchCase(it.display, typed, locale) }
@@ -232,10 +231,11 @@ class WordPredictor(
     /**
      * [c] continues the typed [key] ("help" for "he"), or spells it with an apostrophe ("he'll" for "hell",
      * "we're" for "were"), and is a common word ([Candidate.common]) the strip may show for lower-case
-     * typing: a word the capitalised typed word must not push out of the strip.
+     * typing: a word the capitalised typed word must not push out of the strip. A name ("Iceland" for
+     * "ice", "Andrew" for "and") is neither a completion nor an inflection of the typed word, so it is not one.
      */
     private fun continuesCommonly(c: Candidate, key: String): Boolean {
-        if (!c.common || c.hidden || c.key == key || isAllCaps(c.display)) return false
+        if (!c.common || c.hidden || c.key == key || c.display[0].isUpperCase()) return false
         if (c.key.length > key.length && startsWithFolded(c.key, key)) return true
         return '\'' in c.key && startsWithFolded(c.key.replace("'", ""), key)
     }
