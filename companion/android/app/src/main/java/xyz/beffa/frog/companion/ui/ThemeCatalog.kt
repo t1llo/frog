@@ -311,6 +311,58 @@ object ThemeScrollbar {
     /** How long the thumb stays before it fades: longer when the page has just opened. */
     fun holdMs(opening: Boolean): Long = if (opening) INITIAL_MS else DELAY_MS
 
+    /**
+     * When the thumb shows, Android's scrollbar timing as a clock-driven state machine (times in ms on
+     * one monotonic clock): [open] shows it for [INITIAL_MS]; [update] with the page's scroll offset
+     * keeps it while the page moves and, once it stops, holds it [DELAY_MS] more; then it fades out
+     * over [FADE_MS]. A report with the offset unchanged and the page still (the first one after open)
+     * leaves the timing as it was.
+     */
+    class Fade {
+        private var fadeStart = Long.MIN_VALUE
+        private var moving = false
+        private var lastScroll = 0
+
+        fun open(now: Long, scroll: Int) {
+            moving = false
+            lastScroll = scroll
+            fadeStart = now + INITIAL_MS
+        }
+
+        fun update(now: Long, scroll: Int, moving: Boolean) {
+            val moved = scroll != lastScroll
+            lastScroll = scroll
+            if (moving) {
+                this.moving = true
+            } else if (this.moving || moved) {
+                this.moving = false
+                fadeStart = now + DELAY_MS
+            }
+        }
+
+        /** The thumb's opacity at [now]: 1 while shown, falling to 0 over the fade. */
+        fun alpha(now: Long): Float {
+            if (moving || now <= fadeStart) return 1f
+            return (1f - (now - fadeStart).toFloat() / FADE_MS).coerceIn(0f, 1f)
+        }
+
+        /**
+         * What to wait for after drawing at [now]: [SETTLED] (moving, or faded out: nothing changes until
+         * the next [update]), [NEXT_FRAME] while fading, or the ms until the fade starts.
+         */
+        fun next(now: Long): Long = when {
+            moving -> SETTLED
+            now < fadeStart -> fadeStart - now
+            now < fadeStart + FADE_MS -> NEXT_FRAME
+            else -> SETTLED
+        }
+
+        companion object {
+            const val SETTLED = -1L
+            const val NEXT_FRAME = 0L
+        }
+    }
+
     /** The thumb's colour on a page with this [background] and [label] tone (ARGB). */
     fun color(background: Int, label: Int, dark: Boolean): Int {
         val t = if (dark) DARK_MIX else LIGHT_MIX

@@ -5,10 +5,7 @@ import android.content.res.Configuration
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -52,12 +49,14 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -195,16 +194,20 @@ fun ThemeScreen(onBack: () -> Unit) {
     val thumbColor = remember(page, darkPage) {
         Color(ThemeScrollbar.color(page.background.toArgb(), page.label.toArgb(), darkPage))
     }
-    val thumbAlpha = remember { Animatable(1f) }
+    val thumbFade = remember { ThemeScrollbar.Fade() }
+    val thumbAlpha = remember { mutableFloatStateOf(1f) }
     LaunchedEffect(scroll) {
-        var opening = true
-        snapshotFlow { scroll.value to scroll.isScrollInProgress }.collectLatest { (_, moving) ->
-            val hold = ThemeScrollbar.holdMs(opening)
-            opening = false
-            thumbAlpha.snapTo(1f)
-            if (moving) return@collectLatest
-            delay(hold)
-            thumbAlpha.animateTo(0f, tween(ThemeScrollbar.FADE_MS, easing = LinearEasing))
+        thumbFade.open(withFrameMillis { it }, scroll.value)
+        snapshotFlow { scroll.value to scroll.isScrollInProgress }.collectLatest { (value, moving) ->
+            thumbFade.update(withFrameMillis { it }, value, moving)
+            // Frame time throughout, so the waits and the fade share the model's clock.
+            while (true) {
+                val now = withFrameMillis { it }
+                thumbAlpha.floatValue = thumbFade.alpha(now)
+                val next = thumbFade.next(now)
+                if (next == ThemeScrollbar.Fade.SETTLED) break
+                if (next > 0L) delay(next)
+            }
         }
     }
 
@@ -232,7 +235,7 @@ fun ThemeScreen(onBack: () -> Unit) {
                 // Drawn before the scroll, so in the visible area's own coordinates.
                 .drawWithContent {
                     drawContent()
-                    val alpha = thumbAlpha.value
+                    val alpha = thumbAlpha.floatValue
                     val max = scroll.maxValue
                     if (alpha <= 0f || max <= 0 || max == Int.MAX_VALUE) return@drawWithContent
                     val viewport = size.height

@@ -356,6 +356,47 @@ class ThemeCatalogTest {
     }
 
     @Test
+    fun scrollbarShowsOnOpenAndWhileScrollingThenFades() {
+        val fade = ThemeScrollbar.Fade()
+        val settled = ThemeScrollbar.Fade.SETTLED
+        // Open at t = 1000: shown for 1.2 s, so still fully there at the ~1 s capture.
+        fade.open(1000L, 0)
+        // The first report (offset unchanged, still) keeps the open's timing.
+        fade.update(1016L, 0, moving = false)
+        assertEquals(1f, fade.alpha(2000L), 0f)
+        assertEquals(1200L, fade.next(1000L))
+        assertEquals(1f, fade.alpha(2200L), 0f)
+        // Then a 250 ms linear fade, a frame at a time, and gone.
+        assertEquals(ThemeScrollbar.Fade.NEXT_FRAME, fade.next(2300L))
+        assertEquals(0.5f, fade.alpha(2325L), 0.001f)
+        assertEquals(0f, fade.alpha(2450L), 0f)
+        assertEquals(settled, fade.next(2450L))
+        // A scroll brings it back and keeps it while the page moves.
+        fade.update(5000L, 0, moving = true)
+        assertEquals(1f, fade.alpha(5000L), 0f)
+        fade.update(5100L, 120, moving = true)
+        assertEquals(1f, fade.alpha(9000L), 0f)
+        assertEquals(settled, fade.next(9000L))
+        // It stops at t = 9000: held 300 ms, then the same fade.
+        fade.update(9000L, 400, moving = false)
+        assertEquals(300L, fade.next(9000L))
+        assertEquals(1f, fade.alpha(9300L), 0f)
+        assertEquals(0.5f, fade.alpha(9425L), 0.001f)
+        assertEquals(0f, fade.alpha(9550L), 0f)
+        // A fling's last offsets after the touch ends (moving false, offset changing) restart the hold.
+        fade.update(10000L, 420, moving = false)
+        assertEquals(1f, fade.alpha(10300L), 0f)
+        assertEquals(0f, fade.alpha(10550L), 0f)
+        // Scrolling during the open's hold shortens it to the usual 300 ms after the page stops.
+        val early = ThemeScrollbar.Fade()
+        early.open(0L, 0)
+        early.update(100L, 30, moving = true)
+        early.update(200L, 60, moving = false)
+        assertEquals(300L, early.next(200L))
+        assertEquals(0f, early.alpha(750L), 0f)
+    }
+
+    @Test
     fun flexCaptionsTakeGboardsSizeAndTracking() {
         // Flex's caption line lengths as the r4 capture measured them at 12 sp and -0.03 em, refit to
         // 11 sp and +0.018 em: each moves to Gboard's within 2 px. Letter spacing adds (n - 1) x em x size.
