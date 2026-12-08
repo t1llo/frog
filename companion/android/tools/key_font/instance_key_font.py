@@ -142,7 +142,7 @@ MEDIUM_GLYPHS = {
     '1': {'loc': {'wght': 480, 'wdth': 98}},
     '2': {'loc': {'wght': 500, 'wdth': 94}},
     '3': {'loc': {'wght': 500, 'wdth': 94}},
-    '5': {'loc': {'wght': 500, 'wdth': 82}},
+    '5': {'loc': {'wght': 540, 'wdth': 82}},
     '6': {'loc': {'wght': 480, 'wdth': 98}},
     '8': {'loc': {'wght': 460, 'wdth': 98}},
     '9': {'sy': 0.95, 'loc': {'wght': 500, 'wdth': 98}},
