@@ -9,14 +9,19 @@ Measurements are on 1080 x 2412 captures (3 px per dp), strip top at y 1515.
 - `onWordCommitted()` ends the offer for good (Mac clip too; a system clip's key goes to `ended`, so a
   new field does not offer it again) and a paste's Undo. A single character (an "é") and cursor moves
   keep the offer (`onInput`).
-- Service hooks: `finishWord` (when a separator is committed or the word is autocorrected: Space,
-  Enter, attaching punctuation, emoji pick, emoji key, glide start; not before a chip paste),
-  `settleGlide` (any settle of a glided word), `onPick` (word plus space).
-- `onChip` calls the new `ClipChipState.onPasted()` after the paste: finishing a glided word before
-  the paste is a committed word, which would otherwise end the paste's Undo.
+- Service hooks, only where a separator follows the word: `finishWord(endsOffer)` (defaults to "a
+  separator is committed": Space, the emoji strip pick; also Enter and attaching punctuation, which
+  pass it explicitly; never the emoji key, a glide after a typed prefix or a chip paste, which only
+  finish the word), `settleGlide` (Space, Enter, the next typed text or emoji; not `endGlidedWord`,
+  used before the emoji panel and a chip paste), `onPick` (word plus space).
+- Fields that never compose words (password, no-suggestion fields; not number or phone):
+  `separatorAfterUncomposedWord` ends the offer when Space, attaching punctuation or Enter follows a
+  word character (`ClipChipState.separatorCommitsWord`). It reads one character only while a clip is
+  on offer and the mirror does not know the text.
 - Tests: ClipChipStateTest (129 s shown / 131 s gone, "fine" + Space ends it and a new field or a
   re-read of the same clip does not bring it back, "é" + cursor move keeps it, Mac clip and paste Undo
-  end, paste after a glide keeps its Undo); StripModeRulesTest (after the word: toolbar, number row in a
+  end, paste after a glide keeps its Undo, a password-field word ends it at its separator);
+  StripModeRulesTest (after the word: toolbar, number row in a
   password field).
 
 ## R5-04 No Undo after a held Delete
@@ -39,6 +44,8 @@ Measurements are on 1080 x 2412 captures (3 px per dp), strip top at y 1515.
 
 - Round dots, 10.33 px across, 18 px pitch, centred in their pitch, 1.38 px below the chip's middle;
   14 dots give a 372 px chip at x 354. A chip too narrow for all draws as many as fit.
+- The chip is drawn at its rounded width, so `maskDotsThatFit` allows half a pixel of slack: a scaled
+  chip (one-handed, 8 dots: 135.06 px of room for 135.53) keeps its last dot.
 
 ## R5-09 Chip glyph and chip font
 
@@ -58,10 +65,21 @@ Measurements are on 1080 x 2412 captures (3 px per dp), strip top at y 1515.
   left edge, 1 dp wide (left pixels 390 and 683): word centres move 2-3 px right onto Gboard's.
 - Tops were already within 1 px; no baseline change.
 
+## Verification status
+
+- R5-09 / R5-10 font numbers are FreeType predictions from the instancing tool, not device captures:
+  the lead should recapture typing_partial, typo_helo and clip_strip (both themes) and record ink, x
+  and tops here before these are counted at the 10 anchor.
+- On a device with Google Sans Text (Pixel firmware) the strip uses that system face for chip and
+  words, as the keys do; the fitted instances stand in for it elsewhere. Check on such a device
+  whether Gboard's chip is heavier than its words there before switching the chip to a medium face.
+- After the floatresize merge, build the floating strip's StripGeometry from the floating theme and
+  check the chip is 261 +/- 3 x 75 +/- 1: with the docked side pad (6 dp) the key column gives 266 px.
+
 ## Merge hotspots
 
-- FrogKeyboardService: hook lines in `finishWord`, `settleGlide`, `onPick`, and `onChip` (`now`,
-  `onPasted`).
+- FrogKeyboardService: `finishWord` (`endsOffer`), `settleGlide` (`endsOffer`), `endGlidedWord`,
+  the new `separatorAfterUncomposedWord` and its calls in `onText`, `onSpace`, `onEnter`; `onPick`.
 - Strip.kt: chip / suggestion code and the font fields; the class header doc still quotes the old
   48.3 / 52.5 dp suggestion span (header is not ours).
 - README.md Google Sans Flex section and `assets/licenses/GoogleSansFlex-OFL.txt`: a new bullet and
