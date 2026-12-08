@@ -66,7 +66,7 @@ class OneHandedTest {
         )
         near(143f, m.stripHeight, "bar height")
         val right = OneHandedGeometry.compute(1080, OneHandedSide.RIGHT, minRailPx = 90)
-        val grid = KeyboardGeometry.layout(Layouts.letters(FieldKind.TEXT, numberRow = false), right.keysWidth, m)
+        val grid = KeyboardGeometry.layout(Layouts.letters(FieldKind.TEXT, numberRow = false), right.keysWidth, m, oneHanded = true)
         assertEquals(517, grid.height)
         // Above Frog's 48 dp nav padding the keyboard ends at y 2268, as Gboard's does.
         val keysTop = 2268f - grid.height
@@ -84,8 +84,38 @@ class OneHandedTest {
             near(first, s.keysLeft + row.first().face.left, "$side first key left")
             near(first + 924f, s.keysLeft + row.last().face.right, "$side last key right")
             row.forEach { near(81.5f, it.face.width, "$side key width", 1.5f) }
-            near(93.5f, (row.last().face.left - row.first().face.left) / 9f, "$side key pitch", 0.5f)
+            near(93.6f, (row.last().face.left - row.first().face.left) / 9f, "$side key pitch", 0.5f)
         }
+    }
+
+    /**
+     * Gboard's one-handed key faces (panel_onehanded, keyboard on the right) are 81.5 px wide at a
+     * 93.6 px pitch with anti-aliased edges; rounded, they cover these pixel columns (inclusive).
+     */
+    @Test fun keyEdgesMatchGboardsAt360dp() {
+        val m = KeyboardMetrics(
+            density = 3f,
+            widthDp = OneHandedGeometry.layoutWidthDp(360),
+            heightDp = 804f,
+            heightFactor = OneHandedGeometry.ROW_SCALE,
+        )
+        val letters = Layouts.letters(FieldKind.TEXT, numberRow = false)
+        val right = OneHandedGeometry.compute(1080, OneHandedSide.RIGHT, minRailPx = 90)
+        val grid = KeyboardGeometry.layout(letters, right.keysWidth, m, oneHanded = true)
+        fun cols(box: KeyBox) = (right.keysLeft + box.face.left).toInt() to (right.keysLeft + box.face.right).toInt() - 1
+        // Shift, z … m, Delete at y 2040.
+        val zRow = listOf(138 to 265, 278 to 359, 372 to 453, 466 to 546, 559 to 640, 653 to 733, 746 to 827, 840 to 921, 934 to 1061)
+        assertEquals(zRow, grid.rows[2].map(::cols))
+        // The space bar at y 2200 spans c..n.
+        val space = letters.rows[3].indexOfFirst { it.type == KeyType.SPACE }
+        assertEquals(466 to 827, cols(grid.rows[3][space]))
+        // Rows are rounded too: Gboard's second row covers y 1881.7-1986.6, its bottom row 2144.3-2252.6.
+        val keysTop = 2268 - grid.height
+        assertEquals(1882 to 1986, keysTop + grid.rows[1][0].face.top.toInt() to keysTop + grid.rows[1][0].face.bottom.toInt() - 1)
+        near(2144f, keysTop + grid.rows[3][0].face.top, "bottom row top", 0f)
+        // Laid out as a full-width keyboard the same metrics floor their edges, a pixel short of Gboard's.
+        val floored = KeyboardGeometry.layout(letters, right.keysWidth, m)
+        assertEquals(278 to 358, cols(floored.rows[2][1]))
     }
 
     @Test fun controlsSitInTheColumnLikeGboard() {

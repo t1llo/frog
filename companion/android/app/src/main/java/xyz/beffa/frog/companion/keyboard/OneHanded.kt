@@ -25,7 +25,7 @@ enum class OneHandedSide(val id: String) {
  * included, shrinks and hugs one side, with a column of three round controls (expand, switch side,
  * resize) on the other. Pure so it is tested on the JVM.
  *
- * Measured with the keyboard on the right: keys 81-82 px wide at a 93.5 px pitch spanning x 138-1061,
+ * Measured with the keyboard on the right: keys 81.5 px wide at a 93.6 px pitch spanning x 138-1061,
  * rows 105 px tall at a 131 px pitch from y 1751, the bar 143 px tall from y 1608 (the full keyboard:
  * 121 px rows at 151.3 px from y 1671, a 156 px bar from y 1515). The controls are 90 px circles
  * centred 66 px from the screen edge.
@@ -62,6 +62,16 @@ object OneHandedGeometry {
 
     /** [screenWidthDp] narrowed for the one-handed layout. */
     fun layoutWidthDp(screenWidthDp: Int): Float = screenWidthDp * LAYOUT_WIDTH_FRACTION
+
+    /**
+     * The key area's side padding one-handed, from the narrowed layout's [narrowedPx]: Gboard keeps
+     * the full keyboard's (6 px at 1080 px), which with [halfGap] puts its keys at a 93.6 px pitch,
+     * 81.5 px wide, centred on the keyboard (x 138-1062 on the right).
+     */
+    fun sidePad(narrowedPx: Float): Float = narrowedPx / LAYOUT_WIDTH_FRACTION
+
+    /** Half the gap between keys one-handed, from the narrowed layout's [narrowedPx]: it shrinks like the rows (6.05 px). */
+    fun halfGap(narrowedPx: Float): Float = narrowedPx * ROW_SCALE
 
     data class Spans(val keysLeft: Int, val keysWidth: Int, val railLeft: Int, val railWidth: Int) {
         val keysRight: Int get() = keysLeft + keysWidth
