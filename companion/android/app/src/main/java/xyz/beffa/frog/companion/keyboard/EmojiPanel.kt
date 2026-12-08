@@ -789,6 +789,8 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
      * keyboard's background tone with a soft shadow, cells the size of the grid's, above the emoji
      * (reaching into the headroom band over the app) and centred on it. Nothing is preselected. Slide
      * onto one and lift to pick it, or lift without sliding and tap one; a tap anywhere else closes it.
+     * The wrestlers and bunny-ear dancers put their three forms in the top row: the tone grid below
+     * follows the form the finger is on, and a tap on another form only brings up its tones.
      *
      * It is laid over the whole [KeyboardFrame] ([KeyboardFrame.addPopup]) and draws in the frame's
      * coordinates; it stays GONE while closed and measures to nothing unless given an exact size.
@@ -801,6 +803,14 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         private var items: Array<String> = emptyArray()
         private var rects: Array<RectF> = emptyArray()
         private var hover = -1
+        /** The cell's toneless forms in the top row, over one form's tones ([VariantLayout.formCount]). */
+        private var formCount = 0
+        /** Which of those forms the grid shows. */
+        private var form = 0
+        /** Whether the finger went down on the form already shown (a tap on it picks it). */
+        private var downOnShownForm = false
+        private var box: EmojiPanelLayout.PopupBox? = null
+        private var boxCols = 1
         private val gesture = VariantPopupGesture(ViewConfiguration.get(context).scaledTouchSlop.toFloat())
         private val card = RectF()
         private val pad = dp(EmojiPanelLayout.POPUP_PAD_DP)
@@ -858,13 +868,12 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
             hostH: Float,
         ) {
             this.cell = cell
-            val rows = VariantLayout.rows(cell.variants)
-            val cols = rows.maxOf { it.size }
+            val shape = VariantLayout.shape(cell.variants)
             val box = EmojiPanelLayout.variantPopup(
                 anchorCx = anchorCx,
                 anchorTop = anchorTop,
-                rows = rows.size,
-                cols = cols,
+                rows = shape.rows,
+                cols = shape.cols,
                 cellW = EmojiPanelLayout.popupCellWidth(gridCellW),
                 cellH = rowH,
                 pad = pad,
@@ -875,18 +884,10 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
             )
             card.set(box.left, box.top, box.right, box.bottom)
             emojiPaint.textSize = fullTextSize * box.scale
-            val list = ArrayList<String>()
-            val rectList = ArrayList<RectF>()
-            rows.forEachIndexed { r, row ->
-                val cy = box.cellCenterY(r)
-                row.forEachIndexed { c, v ->
-                    list.add(v)
-                    val cx = box.cellCenterX(c, row.size, cols)
-                    rectList.add(RectF(cx - box.cellW / 2f, cy - box.cellH / 2f, cx + box.cellW / 2f, cy + box.cellH / 2f))
-                }
-            }
-            items = list.toTypedArray()
-            rects = rectList.toTypedArray()
+            this.box = box
+            boxCols = shape.cols
+            formCount = VariantLayout.formCount(cell.variants)
+            showForm(0)
             // Gboard marks nothing, not even the variant the grid shows.
             hover = -1
             gesture.start(fingerX, fingerY)
@@ -895,10 +896,40 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
             invalidate()
         }
 
+        /** Lays out the cells for form [index] (only a [formCount] cell has more than one). */
+        private fun showForm(index: Int) {
+            val c = cell ?: return
+            val b = box ?: return
+            form = index
+            val rows = VariantLayout.rows(c.variants, index)
+            val list = ArrayList<String>()
+            val rectList = ArrayList<RectF>()
+            rows.forEachIndexed { r, row ->
+                val cy = b.cellCenterY(r)
+                row.forEachIndexed { col, v ->
+                    list.add(v)
+                    val cx = b.cellCenterX(col, row.size, boxCols)
+                    rectList.add(RectF(cx - b.cellW / 2f, cy - b.cellH / 2f, cx + b.cellW / 2f, cy + b.cellH / 2f))
+                }
+            }
+            items = list.toTypedArray()
+            rects = rectList.toTypedArray()
+        }
+
+        /** The finger is on cell [i] (-1: none); a form in the top row brings up its tones below. */
+        private fun hoverOn(i: Int) {
+            if (i in 0 until formCount && i != form) showForm(i)
+            hover = i
+            invalidate()
+        }
+
         fun dismiss() {
             if (!isShowing) return
             isShowing = false
             cell = null
+            box = null
+            formCount = 0
+            form = 0
             hover = -1
             visibility = GONE
             grid.onPopupDismissed()
@@ -922,10 +953,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         fun track(x: Float, y: Float) {
             if (!gesture.move(x, y)) return
             val i = indexAt(x, y)
-            if (i != hover) {
-                hover = i
-                invalidate()
-            }
+            if (i != hover) hoverOn(i)
         }
 
         /** Finger lifted from the long-press: pick what it is on, or stay open for a tap. */
@@ -959,16 +987,18 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
                         dismiss()
                         return true
                     }
-                    hover = downInside
-                    invalidate()
+                    downOnShownForm = downInside == form
+                    hoverOn(downInside)
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val i = indexAt(event.x, event.y)
-                    if (i != hover) { hover = i; invalidate() }
+                    if (i != hover) hoverOn(i)
                 }
                 MotionEvent.ACTION_UP -> {
                     val i = indexAt(event.x, event.y)
-                    if (i >= 0) pick(i) else { hover = -1; invalidate() }
+                    // A tap on another form only brings up its tones; a tap on the one shown picks it.
+                    val formTap = i in 0 until formCount && !(i == downInside && downOnShownForm)
+                    if (i >= 0 && !formTap) pick(i) else { hover = -1; invalidate() }
                 }
                 MotionEvent.ACTION_CANCEL -> { hover = -1; invalidate() }
             }

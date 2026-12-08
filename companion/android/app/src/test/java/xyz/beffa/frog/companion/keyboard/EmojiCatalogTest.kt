@@ -87,8 +87,18 @@ class EmojiCatalogTest {
                 assertEquals(c, catalog.cellOf(form))
                 assertEquals(c, catalog.cellOf(mixed))
             }
-            val block = listOf(1, 5, 5, 5, 5, 5)
-            assertEquals(block + block + block, VariantLayout.rows(c.variants).map { it.size })
+            // The popup: the three forms on top, over the 5 x 5 grid of the form picked there.
+            assertEquals(3, VariantLayout.formCount(c.variants))
+            forms.forEachIndexed { i, (form, mixed) ->
+                val rows = VariantLayout.rows(c.variants, i)
+                assertEquals(listOf(3, 5, 5, 5, 5, 5), rows.map { it.size })
+                assertEquals(forms.map { it.first }, rows[0])
+                assertEquals(form, mixed, rows[1][1])
+                assertEquals(c.variants.subList(26 * i + 1, 26 * i + 26), rows.drop(1).flatten())
+            }
+            val shape = VariantLayout.shape(c.variants)
+            assertEquals(6, shape.rows)
+            assertEquals(5, shape.cols)
         }
         val wrestling = catalog.cellOf("🤼")!!.variants
         assertEquals("🤼🏻", wrestling[1])
@@ -112,6 +122,16 @@ class EmojiCatalogTest {
         assertEquals("🧝🧙🧛🧟🧌🦸🦹🥷🧑‍🎄", rows[5])
         for (e in listOf("🤼‍♂️", "🤼‍♀️", "👯‍♂️", "👯‍♀️")) assertFalse(e, e in all)
         assertEquals(all.indexOf("🕺") + 1, all.indexOf("👯"))
+    }
+
+    @Test fun onlyMultiFormTwoPersonCellsSwitchForms() {
+        assertEquals(0, VariantLayout.formCount(catalog.cellOf("🙋")!!.variants))
+        assertEquals(0, VariantLayout.formCount(catalog.cellOf("🤝")!!.variants))
+        assertEquals(0, VariantLayout.formCount(catalog.cellOf("👍")!!.variants))
+        assertEquals(0, VariantLayout.formCount(listOf("🤼", "🤼‍♀️", "🤼‍♂️")))
+        val raising = VariantLayout.shape(catalog.cellOf("🙋")!!.variants)
+        assertEquals(3, raising.rows)
+        assertEquals(6, raising.cols)
     }
 
     @Test fun variantRowsFollowEachFormAndSurviveTheFontFilter() {
