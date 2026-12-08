@@ -127,15 +127,15 @@ class ThemeCatalogTest {
     @Test
     fun dynamicCardFallsBackToMaterialBaseline() {
         val card = ThemeCatalog.cards(dynamicAvailable = true).first { it.id == "dynamic" }
-        assertEquals(swatch(0xFFEEEDF4, 0xFFFFFFFF, 0xFFDCE2F9), card.swatch(darkPage = false))
-        assertEquals(swatch(0xFF1E1F25, 0xFF33343A, 0xFF404659), card.swatch(darkPage = true))
+        assertEquals(swatch(0xFFEEEDF4, 0xFFFFFFFF, 0xFFB0C6FF), card.swatch(darkPage = false))
+        assertEquals(swatch(0xFF1E1F25, 0xFF33343A, 0xFFB0C6FF), card.swatch(darkPage = true))
     }
 
     @Test
     fun colourCardsMatchTheirKeyboardPalettes() {
         val expected = mapOf(
             "frog" to (swatch(0xFFEBF0EC, 0xFFFFFFFF, 0xFF4E895B) to swatch(0xFF1B1E1C, 0xFF2F3430, 0xFF4E895B)),
-            "clean" to (swatch(0xFFEEEDF4, 0xFFFFFFFF, 0xFFDCE2F9) to swatch(0xFF1E1F25, 0xFF33343A, 0xFF404659)),
+            "clean" to (swatch(0xFFEEEDF4, 0xFFFFFFFF, 0xFFB0C6FF) to swatch(0xFF1E1F25, 0xFF33343A, 0xFFB0C6FF)),
             "amoled" to (swatch(0xFFF4F5F7, 0xFFFFFFFF, 0xFFE3E6EC) to swatch(0xFF000000, 0xFF1D1E22, 0xFF2D313B)),
             "sage" to (swatch(0xFFE8F0EA, 0xFFFCFEFC, 0xFFD1E4D6) to swatch(0xFF171D19, 0xFF2A332D, 0xFF34473A)),
             "mist" to (swatch(0xFFE3E9EC, 0xFFF7F9FA, 0xFF1F7A70) to null),

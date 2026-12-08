@@ -10,7 +10,6 @@ import android.graphics.Typeface
 import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.core.content.res.ResourcesCompat
-import androidx.core.graphics.ColorUtils
 import xyz.beffa.frog.companion.R
 
 /**
@@ -171,6 +170,13 @@ class KeyboardTheme(
     val onSpecialKey = palette.onSpecialKey
     val enterKey = palette.enterKey
     val onEnterKey = palette.onEnterKey
+    val pressedEnterKey = palette.pressedEnterKey
+    val modeKey = palette.modeKey
+    val onModeKey = palette.onModeKey
+    val pressedModeKey = palette.pressedModeKey
+    val padDeleteKey = palette.padDeleteKey
+    val onPadDeleteKey = palette.onPadDeleteKey
+    val pressedPadDeleteKey = palette.pressedPadDeleteKey
     val pressedKey = palette.pressedKey
     val pressedSpecialKey = palette.pressedSpecialKey
     val card = palette.card
@@ -210,11 +216,44 @@ class KeyboardTheme(
 }
 
 /**
+ * Which of the theme's fills a key face takes, as Gboard colours them: letters and the space bar are
+ * [KEY]; Shift, Delete, the bottom row's punctuation and the symbol pages' third-row page keys are
+ * [FUNCTION]; Enter, the bottom row's ?123 / ABC ([MODE]) and the pads' Delete ([PAD_DELETE]) have
+ * colours of their own. On the number and phone pads only the last column is a function key.
+ */
+enum class KeyRole {
+    KEY, FUNCTION, ENTER, MODE, PAD_DELETE;
+
+    companion object {
+        /** The role of a [type] key on the bottom row ([bottomRow]) or in a pad's last column ([lastColumn]). */
+        fun of(type: KeyType, padStyle: Boolean, bottomRow: Boolean, lastColumn: Boolean): KeyRole = when {
+            type == KeyType.ENTER -> ENTER
+            padStyle -> when {
+                type == KeyType.DELETE -> PAD_DELETE
+                lastColumn -> FUNCTION
+                else -> KEY
+            }
+            bottomRow && (type == KeyType.TO_SYMBOLS || type == KeyType.TO_LETTERS) -> MODE
+            // The bottom row's comma, period (and @ / < >) are function keys.
+            type == KeyType.CHAR -> if (bottomRow) FUNCTION else KEY
+            type == KeyType.SPACE || type == KeyType.EMOJI || type == KeyType.LANGUAGE || type == KeyType.TO_NUMBERS -> KEY
+            else -> FUNCTION
+        }
+    }
+}
+
+/**
  * Every keyboard theme's colours. All but [dynamicPalette] are plain numbers, so the app's theme
  * gallery ([xyz.beffa.frog.companion.ui.ThemeCatalog]) and JVM tests read the palettes the keys use.
  */
 internal object KeyboardPalettes {
-    /** One theme's colours; [KeyboardTheme] exposes each as a property. */
+    /**
+     * One theme's colours; [KeyboardTheme] exposes each as a property. Function keys (Shift, Delete,
+     * the bottom row's comma and period, the pads' last column) are [specialKey]; three keys have
+     * roles of their own, as in Gboard's Material You themes: Enter ([enterKey]), the bottom row's
+     * letters/symbols switch ?123 / ABC ([modeKey]) and the number and phone pads' Delete
+     * ([padDeleteKey]). Themes without them draw those keys like the other function keys.
+     */
     data class Palette(
         val background: Int,
         val stripBackground: Int,
@@ -235,7 +274,17 @@ internal object KeyboardPalettes {
         val accentSoft: Int,
         val onAccent: Int,
         val popup: Int,
+        val pressedEnterKey: Int = pressedSpecialKey,
+        val modeKey: Int = specialKey,
+        val onModeKey: Int = onSpecialKey,
+        val pressedModeKey: Int = pressedSpecialKey,
+        val padDeleteKey: Int = specialKey,
+        val onPadDeleteKey: Int = onSpecialKey,
+        val pressedPadDeleteKey: Int = pressedSpecialKey,
     )
+
+    /** How far a pressed Enter, ?123 / ABC or pad Delete key moves from its fill towards its glyph's ink. */
+    const val PRESSED_TONAL_MIX = 0.12f
 
     fun buildPalette(context: Context, style: KeyboardThemeStyle, dark: Boolean): Palette {
         if (style == KeyboardThemeStyle.DYNAMIC && Build.VERSION.SDK_INT >= 31) {
@@ -331,26 +380,39 @@ internal object KeyboardPalettes {
     fun luminance(color: Int): Float =
         (0.2126f * ((color shr 16) and 0xFF) + 0.7152f * ((color shr 8) and 0xFF) + 0.0722f * (color and 0xFF)) / 255f
 
-    /** Matches Gboard's exact Material You Dynamic Light & Dark secondary-container tokens. */
-    fun dynamicPalette(context: Context, dark: Boolean): Palette {
-        fun sys(res: Int) = ContextCompat.getColor(context, res)
+    /** Gboard's Material You keys, in the wallpaper's system colours. */
+    fun dynamicPalette(context: Context, dark: Boolean): Palette =
+        dynamicPalette(dark, Build.VERSION.SDK_INT) { ContextCompat.getColor(context, it) }
+
+    /**
+     * Gboard's Material You keys from the system colours [sys] resolves (android.R.color ids) on API
+     * [sdk]. Both themes: Enter is accent1 200 with accent1 900 ink, ?123 / ABC accent2 200 with
+     * accent2 900, the pads' Delete accent3 100 with accent3 900. The other function keys are
+     * accent2 100 with accent2 700 ink in light, neutral2 700 with neutral1 100 in dark.
+     */
+    fun dynamicPalette(dark: Boolean, sdk: Int, sys: (Int) -> Int): Palette {
+        val enter = sys(android.R.color.system_accent1_200)
+        val onEnter = sys(android.R.color.system_accent1_900)
+        val mode = sys(android.R.color.system_accent2_200)
+        val onMode = sys(android.R.color.system_accent2_900)
+        val padDelete = sys(android.R.color.system_accent3_100)
+        val onPadDelete = sys(android.R.color.system_accent3_900)
         return if (dark) {
             val n1_900 = sys(android.R.color.system_neutral1_900)
             val n1_800 = sys(android.R.color.system_neutral1_800)
             val n1_700 = sys(android.R.color.system_neutral1_700)
             val n2_800 = sys(android.R.color.system_neutral2_800)
-            val bg = if (Build.VERSION.SDK_INT >= 34) {
+            val bg = if (sdk >= 34) {
                 sys(android.R.color.system_surface_container_dark)
             } else {
-                ColorUtils.blendARGB(n1_900, n2_800, 0.22f)
+                blendArgb(n1_900, n2_800, 0.22f)
             }
-            val keyColor = if (Build.VERSION.SDK_INT >= 34) {
+            val keyColor = if (sdk >= 34) {
                 sys(android.R.color.system_surface_container_highest_dark)
             } else {
-                ColorUtils.blendARGB(n1_800, n1_700, 0.20f)
+                blendArgb(n1_800, n1_700, 0.20f)
             }
-            val special = sys(android.R.color.system_accent2_700)
-            val onSpecial = sys(android.R.color.system_accent2_100)
+            val special = sys(android.R.color.system_neutral2_700)
             val inkColor = sys(android.R.color.system_neutral1_100)
             val accentColor = sys(android.R.color.system_accent1_200)
             Palette(
@@ -358,11 +420,12 @@ internal object KeyboardPalettes {
                 stripBackground = bg,
                 key = keyColor,
                 specialKey = special,
-                onSpecialKey = onSpecial,
-                enterKey = special,
-                onEnterKey = onSpecial,
-                pressedKey = n1_700,
-                pressedSpecialKey = ColorUtils.blendARGB(special, inkColor, 0.16f),
+                onSpecialKey = inkColor,
+                enterKey = enter,
+                onEnterKey = onEnter,
+                // Gboard's pressed letter key takes the function keys' tone.
+                pressedKey = special,
+                pressedSpecialKey = blendArgb(special, inkColor, 0.16f),
                 card = keyColor,
                 cardBorder = 0x1AFFFFFF,
                 ink = inkColor,
@@ -370,15 +433,23 @@ internal object KeyboardPalettes {
                 muted = sys(android.R.color.system_neutral2_300),
                 separator = sys(android.R.color.system_neutral2_700),
                 accent = accentColor,
-                accentSoft = ColorUtils.setAlphaComponent(accentColor, 0x33),
+                accentSoft = withAlpha(accentColor, 0x33),
                 onAccent = sys(android.R.color.system_accent1_900),
-                popup = ColorUtils.blendARGB(special, keyColor, 0.30f),
+                // The clipboard's popup keeps its tone from before the function keys turned neutral.
+                popup = blendArgb(sys(android.R.color.system_accent2_700), keyColor, 0.30f),
+                pressedEnterKey = blendArgb(enter, onEnter, PRESSED_TONAL_MIX),
+                modeKey = mode,
+                onModeKey = onMode,
+                pressedModeKey = blendArgb(mode, onMode, PRESSED_TONAL_MIX),
+                padDeleteKey = padDelete,
+                onPadDeleteKey = onPadDelete,
+                pressedPadDeleteKey = blendArgb(padDelete, onPadDelete, PRESSED_TONAL_MIX),
             )
         } else {
-            val bg = if (Build.VERSION.SDK_INT >= 34) {
+            val bg = if (sdk >= 34) {
                 sys(android.R.color.system_surface_container_light)
             } else {
-                ColorUtils.blendARGB(
+                blendArgb(
                     sys(android.R.color.system_neutral1_50),
                     sys(android.R.color.system_neutral1_100),
                     0.20f,
@@ -395,11 +466,11 @@ internal object KeyboardPalettes {
                 key = keyColor,
                 specialKey = special,
                 onSpecialKey = onSpecial,
-                enterKey = special,
-                onEnterKey = onSpecial,
+                enterKey = enter,
+                onEnterKey = onEnter,
                 // Gboard's pressed letter key is the highest surface container tone (#E2E2E9 on the baseline palette).
-                pressedKey = if (Build.VERSION.SDK_INT >= 34) sys(android.R.color.system_surface_container_highest_light) else sys(android.R.color.system_neutral1_100),
-                pressedSpecialKey = ColorUtils.blendARGB(special, inkColor, 0.12f),
+                pressedKey = if (sdk >= 34) sys(android.R.color.system_surface_container_highest_light) else sys(android.R.color.system_neutral1_100),
+                pressedSpecialKey = blendArgb(special, inkColor, 0.12f),
                 card = keyColor,
                 cardBorder = 0x14000000,
                 ink = inkColor,
@@ -407,12 +478,27 @@ internal object KeyboardPalettes {
                 muted = sys(android.R.color.system_neutral2_600),
                 separator = sys(android.R.color.system_neutral2_200),
                 accent = accentColor,
-                accentSoft = ColorUtils.setAlphaComponent(accentColor, 0x22),
+                accentSoft = withAlpha(accentColor, 0x22),
                 onAccent = keyColor,
                 popup = special,
+                pressedEnterKey = blendArgb(enter, onEnter, PRESSED_TONAL_MIX),
+                modeKey = mode,
+                onModeKey = onMode,
+                pressedModeKey = blendArgb(mode, onMode, PRESSED_TONAL_MIX),
+                padDeleteKey = padDelete,
+                onPadDeleteKey = onPadDelete,
+                pressedPadDeleteKey = blendArgb(padDelete, onPadDelete, PRESSED_TONAL_MIX),
             )
         }
     }
+
+    /** androidx ColorUtils.blendARGB without Android: every channel (alpha too) [t] of the way from [a] to [b], truncated. */
+    fun blendArgb(a: Int, b: Int, t: Float): Int {
+        fun ch(shift: Int) = (((a ushr shift) and 0xFF) * (1 - t) + ((b ushr shift) and 0xFF) * t).toInt()
+        return (ch(24) shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+    }
+
+    private fun withAlpha(color: Int, alpha: Int): Int = (color and 0x00FFFFFF) or (alpha shl 24)
 
     /** The gallery's Default and Default Dark: Material's baseline blues with a filled enter key. */
     private fun defaultPalette(dark: Boolean) = if (dark) {
@@ -461,17 +547,22 @@ internal object KeyboardPalettes {
         )
     }
 
+    /**
+     * Material You's baseline: [dynamicPalette] on the default wallpaper colours, as plain numbers
+     * (Gboard's keys measured on the r03 captures, the same in both themes for Enter, ?123 / ABC and
+     * the pads' Delete).
+     */
     private fun cleanPalette(dark: Boolean) = if (dark) {
         Palette(
             background = 0xFF1E1F25.toInt(),
             stripBackground = 0xFF1E1F25.toInt(),
             key = 0xFF33343A.toInt(),
-            specialKey = 0xFF404659.toInt(),
-            onSpecialKey = 0xFFDCE2F9.toInt(),
-            enterKey = 0xFF404659.toInt(),
-            onEnterKey = 0xFFDCE2F9.toInt(),
-            pressedKey = 0xFF44454B.toInt(),
-            pressedSpecialKey = 0xFF545B73.toInt(),
+            specialKey = 0xFF44464F.toInt(),
+            onSpecialKey = 0xFFE2E2E9.toInt(),
+            enterKey = 0xFFB0C6FF.toInt(),
+            onEnterKey = 0xFF001945.toInt(),
+            pressedKey = 0xFF44464F.toInt(),
+            pressedSpecialKey = 0xFF5D5E67.toInt(),
             card = 0xFF2B2D33.toInt(),
             cardBorder = 0x1AFFFFFF,
             ink = 0xFFE2E2E9.toInt(),
@@ -482,6 +573,13 @@ internal object KeyboardPalettes {
             accentSoft = 0x33B8C4FF,
             onAccent = 0xFF1E2952.toInt(),
             popup = 0xFF4D546B.toInt(),
+            pressedEnterKey = CLEAN_PRESSED_ENTER,
+            modeKey = CLEAN_MODE,
+            onModeKey = CLEAN_ON_MODE,
+            pressedModeKey = CLEAN_PRESSED_MODE,
+            padDeleteKey = CLEAN_PAD_DELETE,
+            onPadDeleteKey = CLEAN_ON_PAD_DELETE,
+            pressedPadDeleteKey = CLEAN_PRESSED_PAD_DELETE,
         )
     } else {
         Palette(
@@ -490,8 +588,8 @@ internal object KeyboardPalettes {
             key = 0xFFFFFFFF.toInt(),
             specialKey = 0xFFDCE2F9.toInt(),
             onSpecialKey = 0xFF404659.toInt(),
-            enterKey = 0xFFDCE2F9.toInt(),
-            onEnterKey = 0xFF404659.toInt(),
+            enterKey = 0xFFB0C6FF.toInt(),
+            onEnterKey = 0xFF001945.toInt(),
             pressedKey = 0xFFE2E2E9.toInt(),
             pressedSpecialKey = 0xFFC5CEE8.toInt(),
             card = 0xFFFFFFFF.toInt(),
@@ -504,8 +602,25 @@ internal object KeyboardPalettes {
             accentSoft = 0x223E5AA9,
             onAccent = 0xFFFFFFFF.toInt(),
             popup = 0xFFDCE2F9.toInt(),
+            pressedEnterKey = CLEAN_PRESSED_ENTER,
+            modeKey = CLEAN_MODE,
+            onModeKey = CLEAN_ON_MODE,
+            pressedModeKey = CLEAN_PRESSED_MODE,
+            padDeleteKey = CLEAN_PAD_DELETE,
+            onPadDeleteKey = CLEAN_ON_PAD_DELETE,
+            pressedPadDeleteKey = CLEAN_PRESSED_PAD_DELETE,
         )
     }
+
+    // Clean's Enter (accent1 200 / 900), ?123 / ABC (accent2 200 / 900) and pad Delete (accent3 100 /
+    // 900) in both themes, pressed [PRESSED_TONAL_MIX] of the way to their ink.
+    private val CLEAN_PRESSED_ENTER = 0xFF9AB1E8.toInt()
+    private val CLEAN_MODE = 0xFFC0C6DC.toInt()
+    private val CLEAN_ON_MODE = 0xFF151B2C.toInt()
+    private val CLEAN_PRESSED_MODE = 0xFFABB1C6.toInt()
+    private val CLEAN_PAD_DELETE = 0xFFFDD7FA.toInt()
+    private val CLEAN_ON_PAD_DELETE = 0xFF2A122C.toInt()
+    private val CLEAN_PRESSED_PAD_DELETE = 0xFFE3BFE1.toInt()
 
     private fun frogPalette(dark: Boolean) = if (dark) {
         Palette(
