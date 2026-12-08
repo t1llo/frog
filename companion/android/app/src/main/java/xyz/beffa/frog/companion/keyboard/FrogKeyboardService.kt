@@ -313,6 +313,8 @@ class FrogKeyboardService :
         return KeyboardFrame(this, theme, shown, overlay, floating.takeIf { it.enabled }).apply {
             keyboardFrame = this
             floatingListener = floatingCallbacks
+            above = menu
+            menu.aboveHost = this
             fun applyBottomInset(insets: android.view.WindowInsets) {
                 val systemNav = if (Build.VERSION.SDK_INT >= 30) {
                     maxOf(
@@ -1358,6 +1360,9 @@ class FrogKeyboardService :
         toolbarConfig = config
         toolbarPrefs.toolbar = config
         strip?.tools = config.visibleIn(field)
+        // Customised once: the menu stops showing its "Drag here to replace" tip.
+        if (!toolbarPrefs.toolbarCustomized) toolbarPrefs.toolbarCustomized = true
+        featuresMenu?.tipEnabled = false
     }
 
     private fun runTool(tool: ToolbarTool) {
@@ -1493,6 +1498,7 @@ class FrogKeyboardService :
         m.config = toolbarConfig
         m.field = field
         m.linkTone = linkTone()
+        m.tipEnabled = !toolbarPrefs.toolbarCustomized
         m.reset()
         k.visibility = View.INVISIBLE
         showPanelAnimated(m, animate)

@@ -13,6 +13,14 @@ class ToolbarPrefs(context: Context) {
         get() = ToolbarConfig.decode(prefs.getString("toolbar_tools", null))
         set(v) = prefs.edit().putString("toolbar_tools", v.encode()).apply()
 
+    /**
+     * The bar was customised from the features menu at least once, so the menu stops showing its
+     * "Drag here to replace" tip. Someone who saved a bar before the flag existed already knows.
+     */
+    var toolbarCustomized: Boolean
+        get() = prefs.getBoolean("toolbar_customized", prefs.contains("toolbar_tools"))
+        set(v) = prefs.edit().putBoolean("toolbar_customized", v).apply()
+
     var oneHanded: OneHandedSide
         get() = OneHandedSide.byId(prefs.getString("one_handed", null))
         set(v) = prefs.edit().putString("one_handed", v.id).apply()

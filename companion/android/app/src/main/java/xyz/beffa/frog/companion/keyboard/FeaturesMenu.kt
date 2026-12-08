@@ -4,7 +4,10 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.TextPaint
@@ -26,13 +29,17 @@ import kotlin.math.roundToInt
  * The top row keeps the bar's layout, with a back circle in place of ⊞, each pinned tool on a
  * rounded tile and the Mac button at the right end. Below, "Hold and drag to customize" and a
  * scrolling 4-column grid of the other features. Long-press any pinnable tile and drop it on a top
- * tile to put it in the bar, as on Gboard.
+ * tile to put it in the bar, as on Gboard. Until the bar has been customised once, and during every
+ * drag, Gboard's pink "Drag here to replace" tip points at a slot from above the keyboard; the
+ * [KeyboardFrame] draws it through [KeyboardFrame.Above] because it lies outside this view.
  *
  * Drawn on one canvas (no child views) so the drag ghost can travel between the grid and the top
  * row; all geometry is computed in [relayout], never in [onDraw].
  */
 @SuppressLint("ViewConstructor")
-class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private val listener: Listener) : View(context) {
+class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private val listener: Listener) :
+    View(context),
+    KeyboardFrame.Above {
 
     interface Listener {
         fun onMenuTool(tool: ToolbarTool)
@@ -53,24 +60,43 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
     var linkTone: Strip.Tone = Strip.Tone.OFF
         set(value) { if (field != value) { field = value; invalidate() } }
 
+    /** Whether the "Drag here to replace" tip shows when the menu opens (until the bar is customised). */
+    var tipEnabled = true
+        set(value) { if (field != value) { field = value; invalidateTip() } }
+
+    /** The view that draws the tip ([KeyboardFrame]); invalidated whenever the tip changes. */
+    var aboveHost: View? = null
+
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val hintPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
-    private val fm = Paint.FontMetrics()
+    private val tipPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private val capBounds = Rect()
 
     private val topRects = Array(ToolbarConfig.SLOTS) { RectF() }
     private var tiles: List<ToolbarTool> = emptyList()
     private var tileRects: Array<RectF> = emptyArray()
     private var tileLabels: Array<String> = emptyArray()
+    private var tileLabelWidths = FloatArray(0)
     private val ghost = RectF()
     private val tmp = RectF()
 
     private val stripH get() = theme.stripHeight
+    private val rowCenterY get() = FeaturesMenuLayout.rowCenterY(theme.stripRowCenter)
     private val leftAnchorX get() = theme.dp(22.83f)
     private val rightAnchorX get() = width - theme.dp(23.17f)
     private var contentHeight = 0f
-    private var hintY = 0f
+    private var gridTop = 0f
+    private var hintBaseline = 0f
+
+    // The tip: Material 3's tertiary container, from the wallpaper palette like the rest of the theme.
+    private val tipFill: Int
+    private val tipInk: Int
+    private val tipBody = RectF()
+    private val tipPointer = Path()
+    private var tipWidth = 0f
+    private var tipCapHalf = 0f
 
     // Touch state.
     private val handler = Handler(Looper.getMainLooper())
@@ -110,7 +136,27 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
             if (theme.vibrateEnabled) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             parent?.requestDisallowInterceptTouchEvent(true)
             invalidate()
+            invalidateTip()
         }
+    }
+
+    init {
+        if (Build.VERSION.SDK_INT >= 31 && theme.style == KeyboardThemeStyle.DYNAMIC) {
+            tipFill = context.getColor(if (theme.dark) android.R.color.system_accent3_700 else android.R.color.system_accent3_100)
+            tipInk = context.getColor(if (theme.dark) android.R.color.system_accent3_100 else android.R.color.system_accent3_900)
+        } else {
+            tipFill = if (theme.dark) TIP_FILL_DARK else TIP_FILL_LIGHT
+            tipInk = if (theme.dark) TIP_INK_DARK else TIP_INK_LIGHT
+        }
+        // The pointer under the tip's body, built once around (0, 0) = its top centre.
+        val half = theme.dp(FeaturesMenuLayout.TIP_POINTER_WIDTH_DP) / 2f
+        val tall = theme.dp(FeaturesMenuLayout.TIP_POINTER_HEIGHT_DP)
+        val tip = theme.dp(0.6f)
+        tipPointer.moveTo(-half, -1f)
+        tipPointer.lineTo(half, -1f)
+        tipPointer.lineTo(tip, tall - tip)
+        tipPointer.quadTo(0f, tall, -tip, tall - tip)
+        tipPointer.close()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -130,32 +176,55 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
         endDrag()
         pressed = null
         invalidate()
+        invalidateTip()
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        if (changed) invalidateTip()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        invalidateTip()
+    }
+
+    private fun invalidateTip() {
+        aboveHost?.invalidate()
     }
 
     private fun relayout() {
         val w = width
         if (w <= 0) return
-        // Top row: the bar's 7-slot pitch, each tool on a 46 x 32 dp tile (Gboard's 139 x 96 px).
+        // Top row: the bar's 7-slot pitch, each tool on a 46 x 32 dp tile (Gboard's 139 x 96 px),
+        // centred on the bar's own content row so nothing moves when the menu opens.
         val slots = ToolbarConfig.SLOTS + 1
         val pitch = (rightAnchorX - leftAnchorX) / slots
-        val tileW = min(theme.dp(46.3f), pitch - theme.dp(6f))
-        val tileH = theme.dp(32f)
+        val tileW = min(theme.dp(FeaturesMenuLayout.TOP_TILE_WIDTH_DP), pitch - theme.dp(6f))
+        val tileH = theme.dp(FeaturesMenuLayout.TOP_TILE_HEIGHT_DP)
+        val cy = rowCenterY
         for (i in 0 until ToolbarConfig.SLOTS) {
             val cx = leftAnchorX + pitch * (i + 1)
-            topRects[i].set(cx - tileW / 2f, stripH / 2f - tileH / 2f, cx + tileW / 2f, stripH / 2f + tileH / 2f)
+            topRects[i].set(cx - tileW / 2f, cy - tileH / 2f, cx + tileW / 2f, cy + tileH / 2f)
         }
         // Grid: Gboard's 4 columns of 75 x 47 dp cards, 10 dp apart, 73 dp row pitch.
-        tiles = config.menuTiles
+        tiles = FeaturesMenuLayout.gridTools(config)
         val padL = theme.dp(12.33f)
         val padR = theme.dp(16.67f)
         val gap = theme.dp(10.33f)
         val cardW = (w - padL - padR - gap * (COLUMNS - 1)) / COLUMNS
         val cardH = theme.dp(47.3f)
         val pitchY = theme.dp(72.7f)
-        hintY = stripH + theme.dp(10f)
+        // Gboard's hint and labels are smaller than the bar's text: 12 and 11 sp (caps 25.7 and
+        // 23.5 px at 480 dpi). The hint is placed by its cap height, as measured.
+        hintPaint.typeface = theme.keyFace
+        hintPaint.textSize = theme.sp(FeaturesMenuLayout.HINT_SP)
+        hintPaint.getTextBounds(CAP_PROBE, 0, CAP_PROBE.length, capBounds)
+        hintBaseline = stripH + theme.dp(FeaturesMenuLayout.HINT_CAP_CENTER_DP) + capBounds.height() / 2f
         val top = stripH + theme.dp(30f)
+        gridTop = top
         labelPaint.typeface = theme.keyFace
-        labelPaint.textSize = theme.sp(12.5f)
+        labelPaint.textSize = theme.sp(FeaturesMenuLayout.LABEL_SP)
         tileRects = Array(tiles.size) { i ->
             val col = i % COLUMNS
             val row = i / COLUMNS
@@ -166,9 +235,17 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
         tileLabels = Array(tiles.size) { i ->
             TextUtils.ellipsize(tiles[i].label, labelPaint, cardW + gap * 0.8f, TextUtils.TruncateAt.END).toString()
         }
+        tileLabelWidths = FloatArray(tiles.size) { i -> labelPaint.measureText(tileLabels[i]) }
         val rows = (tiles.size + COLUMNS - 1) / COLUMNS
         contentHeight = top + rows * pitchY + theme.dp(4f)
         scroll = scroll.coerceIn(0f, maxScroll())
+        // The tip's text and body.
+        tipPaint.typeface = theme.keyFace
+        tipPaint.textSize = theme.sp(FeaturesMenuLayout.TIP_SP)
+        tipPaint.getTextBounds(CAP_PROBE, 0, CAP_PROBE.length, capBounds)
+        tipCapHalf = capBounds.height() / 2f
+        tipWidth = tipPaint.measureText(FeaturesMenuLayout.TIP_TEXT) + theme.dp(FeaturesMenuLayout.TIP_PAD_X_DP) * 2f
+        invalidateTip()
     }
 
     private fun maxScroll(): Float = max(0f, contentHeight - height)
@@ -177,7 +254,7 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(theme.background)
-        val cy = stripH / 2f
+        val cy = rowCenterY
 
         // Back circle where ⊞ was.
         paint.color = if (pressed == Target.Back) theme.pressedSpecialKey else theme.specialKey
@@ -208,6 +285,21 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
             ToolbarIcons.draw(canvas, ToolbarIcons.forTool(tool), r.centerX(), r.centerY(), theme.dp(22.4f), tint(faded), iconPaint)
         }
 
+        // Gboard's glow around the slot the tip points at: half-strength tip colour, from 2 dp
+        // inside the tile's edge to 5 dp outside it.
+        if (tipShowing() && hoverSlot < 0) {
+            val r = topRects[ToolbarConfig.SLOTS - 1]
+            val inner = theme.dp(FeaturesMenuLayout.GLOW_INNER_DP)
+            val outer = theme.dp(FeaturesMenuLayout.GLOW_OUTER_DP)
+            val mid = (outer - inner) / 2f
+            tmp.set(r.left - mid, r.top - mid, r.right + mid, r.bottom + mid)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = inner + outer
+            paint.color = ColorUtils.setAlphaComponent(tipFill, 0x80)
+            canvas.drawRoundRect(tmp, theme.dp(8f) + mid, theme.dp(8f) + mid, paint)
+            paint.style = Paint.Style.FILL
+        }
+
         // Mac button, as in the bar.
         val connected = linkTone == Strip.Tone.GOOD
         paint.color = when {
@@ -222,14 +314,9 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
         canvas.save()
         canvas.clipRect(0f, stripH, width.toFloat(), height.toFloat())
         canvas.translate(0f, -scroll)
-        hintPaint.typeface = theme.keyFace
-        hintPaint.textSize = theme.sp(13.5f)
         hintPaint.color = theme.ink
-        hintPaint.getFontMetrics(fm)
-        canvas.drawText(HINT, width / 2f, hintY - (fm.ascent + fm.descent) / 2f, hintPaint)
+        canvas.drawText(HINT, width / 2f, hintBaseline, hintPaint)
 
-        labelPaint.color = theme.ink
-        labelPaint.getFontMetrics(fm)
         for (i in tiles.indices) {
             val r = tileRects[i]
             if (r.bottom + theme.dp(24f) < stripH + scroll || r.top > height + scroll) continue
@@ -240,24 +327,23 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
             val faded = dragging == tool || !tool.availableIn(field)
             ToolbarIcons.draw(canvas, ToolbarIcons.forTool(tool), r.centerX(), r.centerY(), theme.dp(20f), tint(faded), iconPaint)
             labelPaint.color = tint(faded)
-            val label = tileLabels[i]
-            val lw = labelPaint.measureText(label)
-            canvas.drawText(label, r.centerX() - lw / 2f, r.bottom + theme.dp(14.7f), labelPaint)
+            canvas.drawText(tileLabels[i], r.centerX() - tileLabelWidths[i] / 2f, r.bottom + theme.dp(14.7f), labelPaint)
         }
         canvas.restore()
 
-        // Thin scrollbar, as Gboard shows on its menu.
+        // Gboard's scrollbar, only while the grid overflows: a flat 4 dp bar 2 dp from the right
+        // edge (#8D8C90 over the light background, #707174 over the dark one), from just above the
+        // first row of tiles.
         val max = maxScroll()
         if (max > 0f) {
-            val trackTop = stripH + theme.dp(8f)
-            val trackH = height - trackTop - theme.dp(8f)
+            val trackTop = gridTop - theme.dp(3.33f)
+            val trackH = height - trackTop
             val visible = (height - stripH) / (contentHeight - stripH)
             val thumbH = max(theme.dp(32f), trackH * visible.coerceIn(0f, 1f))
             val thumbTop = trackTop + (trackH - thumbH) * (scroll / max)
-            paint.color = ColorUtils.setAlphaComponent(theme.muted, 0x99)
-            val x = width - theme.dp(5f)
-            tmp.set(x - theme.dp(1.8f), thumbTop, x + theme.dp(1.8f), thumbTop + thumbH)
-            canvas.drawRoundRect(tmp, theme.dp(1.8f), theme.dp(1.8f), paint)
+            paint.color = ColorUtils.setAlphaComponent(theme.ink, if (theme.dark) 0x6B else 0x75)
+            val right = width - theme.dp(2f)
+            canvas.drawRect(right - theme.dp(4f), thumbTop, right, thumbTop + thumbH, paint)
         }
 
         // The tile being dragged follows the finger.
@@ -276,6 +362,31 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
     }
 
     private fun tint(faded: Boolean) = if (faded) ColorUtils.setAlphaComponent(theme.ink, 0x61) else theme.ink
+
+    private fun tipShowing() = FeaturesMenuLayout.showTip(customized = !tipEnabled, dragging = dragTool != null)
+
+    override val aboveVisible: Boolean get() = width > 0 && tipShowing()
+
+    /**
+     * Gboard's tip, above the keyboard's top edge: a 38 dp pink pill with 14 sp text and a pointer
+     * down to the slot it names (the last slot, or the one under a dragged tile).
+     */
+    override fun drawAbove(canvas: Canvas) {
+        val slot = if (dragTool != null && hoverSlot >= 0) hoverSlot else ToolbarConfig.SLOTS - 1
+        val anchorX = topRects[slot].centerX()
+        val bottom = -theme.dp(FeaturesMenuLayout.TIP_GAP_DP)
+        val h = theme.dp(FeaturesMenuLayout.TIP_HEIGHT_DP)
+        val left = FeaturesMenuLayout.tipLeft(anchorX, tipWidth, width.toFloat(), theme.dp(FeaturesMenuLayout.TIP_MARGIN_DP))
+        tipBody.set(left, bottom - h, left + tipWidth, bottom)
+        paint.color = tipFill
+        canvas.drawRoundRect(tipBody, h / 2f, h / 2f, paint)
+        canvas.save()
+        canvas.translate(anchorX, bottom)
+        canvas.drawPath(tipPointer, paint)
+        canvas.restore()
+        tipPaint.color = tipInk
+        canvas.drawText(FeaturesMenuLayout.TIP_TEXT, tipBody.centerX(), tipBody.centerY() + tipCapHalf, tipPaint)
+    }
 
     // endregion
 
@@ -338,7 +449,11 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
                 if (dragTool != null) {
                     dragX = event.x
                     dragY = event.y
-                    hoverSlot = slotAt(dragX, dragY)
+                    val slot = slotAt(dragX, dragY)
+                    if (slot != hoverSlot) {
+                        hoverSlot = slot
+                        invalidateTip()
+                    }
                     invalidate()
                 } else {
                     val dy = event.y - downY
@@ -413,6 +528,7 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
     }
 
     private fun endDrag() {
+        if (dragTool != null) invalidateTip()
         dragTool = null
         hoverSlot = -1
     }
@@ -442,5 +558,66 @@ class FeaturesMenu(context: Context, private val theme: KeyboardTheme, private v
     private companion object {
         const val COLUMNS = 4
         const val HINT = "Hold and drag to customize"
+        const val CAP_PROBE = "H"
+
+        // Tip colours where the wallpaper palette is not used: Gboard's #FDD7FA on #2A122C in
+        // light, and the same hue's dark container tones in dark.
+        const val TIP_FILL_LIGHT = 0xFFFDD7FA.toInt()
+        const val TIP_INK_LIGHT = 0xFF2A122C.toInt()
+        const val TIP_FILL_DARK = 0xFF5D3F5E.toInt()
+        const val TIP_INK_DARK = 0xFFFDD7FA.toInt()
     }
+}
+
+/**
+ * The features menu's measurements and rules, kept free of Android types so they are tested on the
+ * JVM. Measured on Gboard's menu at 1080 px and 480 dpi (3 px = 1 dp), keyboard top at y = 1515.
+ */
+object FeaturesMenuLayout {
+    /** Grid tile labels: Gboard's 'E' is 23.5 px tall, Frog's was 26.7 px at 12.5 sp. */
+    const val LABEL_SP = 11f
+
+    /** "Hold and drag to customize": Gboard's 'H' is 25.7 px tall, Frog's was 29 px at 13.5 sp. */
+    const val HINT_SP = 12f
+
+    /** The hint's cap centre: y = 1697.8 on Gboard, 8.93 dp below the 52 dp bar row. */
+    const val HINT_CAP_CENTER_DP = 8.93f
+
+    /** Top-row tiles: 139 x 96 px on Gboard. */
+    const val TOP_TILE_WIDTH_DP = 46.3f
+    const val TOP_TILE_HEIGHT_DP = 32f
+
+    /**
+     * Gboard's tip: a #FDD7FA pill 38 dp tall (y 1377-1490), its bottom 8 dp above the keyboard,
+     * 16 dp of padding around 14 sp text (caps 30 px), a 12 x 7 dp pointer down to the slot and a
+     * 2.3 dp margin from the screen edge (x 585-1072).
+     */
+    const val TIP_TEXT = "Drag here to replace"
+    const val TIP_SP = 14f
+    const val TIP_HEIGHT_DP = 38f
+    const val TIP_PAD_X_DP = 16f
+    const val TIP_GAP_DP = 8f
+    const val TIP_POINTER_WIDTH_DP = 12f
+    const val TIP_POINTER_HEIGHT_DP = 7f
+    const val TIP_MARGIN_DP = 2.33f
+
+    /** The glow ring around the named slot: from 2 dp inside its edge to 5 dp outside. */
+    const val GLOW_INNER_DP = 2f
+    const val GLOW_OUTER_DP = 5f
+
+    /**
+     * Centre of the menu's top row (back circle, pinned tiles, Mac button) from the menu's top: the
+     * bar's own content row, so opening the menu moves nothing (Gboard: tiles y 1533-1628).
+     */
+    fun rowCenterY(stripRowCenter: Float): Float = stripRowCenter
+
+    /** The tip shows until the bar has been customised once, and again during every drag. */
+    fun showTip(customized: Boolean, dragging: Boolean): Boolean = !customized || dragging
+
+    /** Left edge of a [bodyWidth] tip centred on [anchorX], kept [margin] inside a [width] wide menu. */
+    fun tipLeft(anchorX: Float, bodyWidth: Float, width: Float, margin: Float): Float =
+        (anchorX - bodyWidth / 2f).coerceIn(margin, max(margin, width - margin - bodyWidth))
+
+    /** The grid: every menu tool not in the bar. The Mac has its own button, never a tile. */
+    fun gridTools(config: ToolbarConfig): List<ToolbarTool> = config.menuTiles
 }
