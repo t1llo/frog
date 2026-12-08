@@ -1,6 +1,7 @@
 package xyz.beffa.frog.companion.keyboard
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -104,6 +105,42 @@ class DeviceEvalReplayTest {
             assertTrue("'$typed' -> $after (fresh top 8: $before)", after.all { it in before })
         }
         assertTrue(p.predict(type(p, "can you ", null), 3).none { it == "doing" })
+    }
+
+    /**
+     * The capture's typing scene: "hello how are you helo", then four Delete taps take "helo" back. Gboard
+     * then predicts the word after "you" again (I, doing, in); the keyboard asks the same next-word question,
+     * whether its mirror holds the text or only the word's own context does. After "Hi. " the strip shows
+     * its toolbar instead.
+     */
+    @Test fun deletingTheTypedWordBackPredictsTheNextWordAgain() {
+        val p = english(UserHistory())
+        for (keepsReads in listOf(true, false)) {
+            val rig = TypingRig(mirrorKeepsReads = keepsReads)
+            rig.type("hello how are you helo")
+            rig.deliverAll()
+            repeat(4) { rig.delete() }
+            rig.deliverAll()
+            assertEquals("hello how are you ", rig.editor.text.toString())
+            val context = rig.nextWordContext
+            assertEquals("next-word question (mirror text known: $keepsReads)", "you", context?.previous)
+            assertEquals("are", context?.beforePrevious)
+            val predicted = p.predict(context!!, 3)
+            println("'hello how are you ' after deleting 'helo' -> $predicted")
+            assertTrue(predicted.isNotEmpty())
+
+            val hi = TypingRig(mirrorKeepsReads = keepsReads)
+            hi.type("Hi. x")
+            hi.delete()
+            assertTrue(hi.lastCommittedWord!!.sentenceStart)
+            assertNull("a sentence start shows the toolbar", hi.nextWordContext)
+
+            // Mid-token there is no next word to predict: "me@x" back to "me@".
+            val glued = TypingRig(mirrorKeepsReads = keepsReads)
+            glued.type("me@x")
+            glued.delete()
+            assertNull(glued.lastCommittedWord)
+        }
     }
 
     companion object {

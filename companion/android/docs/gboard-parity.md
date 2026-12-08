@@ -217,6 +217,8 @@ An emulator has no paired Mac and no password manager, so the debug build can pr
 | C176 | Key preview popup: geometry | same | P3 | Geometry matches. The preview glyph uses theme.sp(30) (KeyboardView.kt:931), so it grows with the system font scale while key labels are dp. Gboard's preview does not scale. | |
 | C177 | Key pressed-state highlight | same | P3 | Feels equivalent. | |
 | C178 | Key sounds per key type | same | P3 | No volume slider, and repeats are silent (LatinIME plays thinned repeat feedback). Minor. | |
+| N16 | Fast typing keeps the word being typed whole (late selection reports) | same | P0 | Fixed: the editor's late report of the keyboard's own edit ("love " reported after "p" started "pizza") no longer ends the word. Every own edit queues where it leaves the cursor, text known or not (ExpectedSelections, after LatinIME's expected selection); a report is current, belated (skipped: no finishing the word, no dropping the pick's space, the predictions or a delete's Undo) or foreign. Only a foreign one, such as a tap elsewhere, ends the word. A report that shows a composing region must show the edit's own, so a tap inside the word never passes for an own edit; once typing has paused for a second only the latest edit counts, so editors that merge their reports (Compose, WebView) cannot leave stale positions a later tap would match. A panel, a language switch or the editor's Undo that finishes the word tells the mirror. Delete uses the expected cursor too, and a double-space period's Backspace undo now outlives the period's own report. Still open: after Enter or a cursor drag, the next report counts as foreign, so a word typed faster than that report can still split. | r4 |
+| N17 | No underline under the word being typed | same | P1 | Fixed: setComposingText gets the word as a Spannable with no spans (composingText), so BaseInputConnection adds no default underline, in the app's process and in Frog's own playground. Compose and WebView fields draw their own composition underline either way. | r4 |
 
 ## Suggestions, autocorrect, next-word prediction, learning
 
@@ -266,6 +268,7 @@ An emulator has no paired Mac and no password manager, so the debug build can pr
 | C220 | Auto-space after picking a suggestion | same | P3 | None. | |
 | C221 | Punctuation after a picked suggestion (space swap) | same | P3 | None for picked suggestions. | |
 | C222 | Case of suggestions follows typed case | same | P3 | None (but see the ALL-CAPS no-autocorrect row). | |
+| N11 | Next-word predictions after deleting the typed word back | same | P1 | Fixed: when Delete takes the word being typed back to nothing after a space, the strip predicts the word after the text before it again ('hello how are you helo' and four Deletes: doing, feeling, today after 'you'; Gboard I, doing, in). The context comes from the mirror's text, or else the word's own context. After '. ' the toolbar shows, and mid-token ('me@') nothing. A delete's Undo chip still hides the predictions (the strip-state stream). | r4 |
 
 ## Completeness critic: Gboard behaviours no auditor row covers, plus corrections to existing rows
 
