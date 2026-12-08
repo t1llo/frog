@@ -58,7 +58,13 @@ class KeyboardPlaygroundActivity : Activity() {
             if (field == "search") imeOptions = EditorInfo.IME_ACTION_SEARCH
             if (field == "message") imeOptions = EditorInfo.IME_ACTION_SEND
             gravity = Gravity.TOP or Gravity.START
-            minLines = 3
+            // Autofill skips multi-line views, so the login field stays one line for the demo autofill chips.
+            if (field == "password") {
+                isSingleLine = true
+                setAutofillHints(android.view.View.AUTOFILL_HINT_PASSWORD)
+            } else {
+                minLines = 3
+            }
         }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
