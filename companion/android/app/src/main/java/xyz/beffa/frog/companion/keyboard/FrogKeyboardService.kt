@@ -188,10 +188,16 @@ class FrogKeyboardService :
     private val clipChip = ClipChipState()
     /** Wakes the strip when its chip changes by itself: a clip expires or a delete's Undo shows up. */
     private val chipTimer = Runnable { stripRefresher.request() }
-    /** Ends the empty moment after a space-bar cursor drag: the strip resolves for the new cursor. */
+    /**
+     * Caps how long the strip keeps a cursor drag's content while the new position's words are computed:
+     * it then shows the new state without them (they follow when ready), never the old words.
+     */
     private val stripSettle = Runnable {
         val s = strip
-        if (s != null && s.isAttachedToWindow && s.settleCursorDrag()) refreshStripNow()
+        if (s != null && s.isAttachedToWindow && s.settleCursorDrag()) {
+            showSlots(TextRules.StripSlots.EMPTY)
+            refreshStripNow()
+        }
     }
     /** The debug build's fake Mac link ([KeyboardDemo]); always null in release. */
     private var demoLink: CompanionStatus? = null
@@ -1200,9 +1206,13 @@ class FrogKeyboardService :
 
     override fun onCursorDragEnd() {
         cursorRoomAfter = -1
-        // Then one empty strip, then the strip for the new cursor position.
+        // Then the strip for the new cursor position, in one frame: rebuilt now, it keeps the drag's
+        // content only while words it needs are computed, at most until stripSettle.
         val s = strip ?: return
-        if (s.releaseCursorDrag()) s.postDelayed(stripSettle, StripModeRules.SETTLE_MS)
+        if (s.releaseCursorDrag()) {
+            s.postDelayed(stripSettle, StripModeRules.SETTLE_MS)
+            refreshStripNow()
+        }
     }
 
     override fun onCursor(delta: Int) {
@@ -1513,14 +1523,25 @@ class FrogKeyboardService :
     /** Rebuilds the strip before returning, for paths that show it at once (a new field, a panel). */
     private fun refreshStripNow() = stripRefresher.runNow()
 
-    private fun rebuildStrip() {
+    /**
+     * Rebuilds the strip in one go, so it goes from one kind of content to the next in a single frame
+     * (Gboard's recordings show nothing in between): chip, tools and words are applied together. Words
+     * not computed yet are waited for briefly when the strip would otherwise show a frame of another
+     * state ([StripModeRules.waitsForWords]); after a cursor drag the held content stays until they are
+     * in ([arrived]) or [stripSettle] gives up on them.
+     */
+    private fun rebuildStrip(arrived: SuggestionEngine.Answer? = null) {
         val s = strip ?: return
-        // A space-bar cursor drag holds the strip; it is rebuilt once the drag has settled.
-        if (!s.live) return
-        val undoShown = refreshToolbar(s)
-        updatePadStrip()
+        // While the space bar is a trackpad the strip keeps what it showed: nothing is rebuilt.
+        if (s.hold == StripHold.FROZEN) return
+        val settling = s.hold == StripHold.SETTLING
+        val showing = s.mode
+        val chip = stripChip()
         if (emojiSearchActive) {
+            refreshToolbar(s, chip)
+            updatePadStrip()
             showEmojiSearchSuggestions()
+            settleStrip(s)
             return
         }
 
@@ -1528,41 +1549,67 @@ class FrogKeyboardService :
         if (typed.isEmpty()) composingContext = null
         val glided = glideStripSlots()
         // Next-word predictions hide a clip on offer (Gboard's nextword scene) but not an Undo chip.
-        val query = if (glided == null && (typed.isNotEmpty() || !undoShown)) suggestionQuery(typed) else null
+        val query = if (glided == null && (typed.isNotEmpty() || chip?.kind != Strip.ChipKind.UNDO)) suggestionQuery(typed) else null
         stripQuery = query
-        if (glided != null) {
-            // Glide: the live guess while gliding, then the glided word's alternatives and emoji.
-            showSlots(glided)
-        } else if (query == null) {
-            showSlots(TextRules.StripSlots.EMPTY)
-        } else {
-            val ready = suggestionEngine.latest(query)
-            if (ready != null) showAnswer(ready) else suggestionEngine.request(query) { if (it.query == stripQuery) showAnswer(it) }
+        var answer: SuggestionEngine.Answer? = null
+        if (glided == null && query != null) {
+            answer = arrived?.takeIf { it.query == query } ?: suggestionEngine.latest(query)
+            // A first letter after a chip, Undo or the toolbar shows its words in this frame, not that state.
+            if (answer == null && StripModeRules.waitsForWords(typed.isNotEmpty(), showing)) {
+                answer = suggestionEngine.await(query, StripModeRules.WORDS_WAIT_MS)
+            }
+            if (answer == null) {
+                suggestionEngine.request(query) { if (it.query == stripQuery) onStripAnswer(it) }
+                // After a cursor drag the strip keeps the drag's content until these words are in.
+                if (settling) return
+            }
         }
+        refreshToolbar(s, chip)
+        updatePadStrip()
+        when {
+            // Glide: the live guess while gliding, then the glided word's alternatives and emoji.
+            glided != null -> showSlots(glided)
+            query == null -> showSlots(TextRules.StripSlots.EMPTY)
+            answer != null -> showAnswer(answer)
+        }
+        settleStrip(s)
     }
 
-    /**
-     * The bar's own state: pinned tools for this field, the Mac button's tone, the number row of a
-     * password field and the chip (a recent clip, or Undo). Returns whether an Undo chip is up, which
-     * hides next-word predictions.
-     */
-    private fun refreshToolbar(s: Strip): Boolean {
-        s.tools = toolbarConfig.visibleIn(field)
-        s.linkTone = linkTone()
-        s.passwordField = stripField.password
-        val now = SystemClock.elapsedRealtime()
+    /** Words for the strip came in: shown now, or after a cursor drag they finish the rebuild that waited. */
+    private fun onStripAnswer(answer: SuggestionEngine.Answer) {
+        if (strip?.hold == StripHold.SETTLING) rebuildStrip(answer) else showAnswer(answer)
+    }
+
+    /** The strip's new content is applied: a cursor drag's hold ends in this same frame. */
+    private fun settleStrip(s: Strip) {
+        if (s.hold != StripHold.SETTLING) return
+        s.removeCallbacks(stripSettle)
+        s.settleCursorDrag()
+    }
+
+    /** The chip on offer now: a recent clip, or Undo ([ClipChipState.chip]). */
+    private fun stripChip(): Strip.Chip? {
         // While a swipe across Delete selects its words, the selection is the swipe's own.
         val swiping = swipeDeleteAnchorEnd >= 0
-        val chip = clipChip.chip(
-            now,
+        return clipChip.chip(
+            SystemClock.elapsedRealtime(),
             password = field == FieldKind.PASSWORD,
             selStart = if (swiping) DeleteUndo.UNCHECKED else selStart,
             selEnd = if (swiping) DeleteUndo.UNCHECKED else selEnd,
         )
+    }
+
+    /**
+     * The bar's own state: pinned tools for this field, the Mac button's tone, the number row of a
+     * password field and the [chip] (a recent clip, or Undo), woken again when the chip changes by itself.
+     */
+    private fun refreshToolbar(s: Strip, chip: Strip.Chip?) {
+        s.tools = toolbarConfig.visibleIn(field)
+        s.linkTone = linkTone()
+        s.passwordField = stripField.password
         s.chip = chip
         s.removeCallbacks(chipTimer)
-        clipChip.msUntilChange(now)?.let { s.postDelayed(chipTimer, it) }
-        return chip?.kind == Strip.ChipKind.UNDO
+        clipChip.msUntilChange(SystemClock.elapsedRealtime())?.let { s.postDelayed(chipTimer, it) }
     }
 
     /** Green while the paired Mac is connected, amber while Frog is looking for it. */
