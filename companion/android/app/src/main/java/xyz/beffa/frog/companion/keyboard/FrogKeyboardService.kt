@@ -603,8 +603,10 @@ class FrogKeyboardService :
             beforeCursor.composing(composing.length)
         } else {
             ic.beginBatchEdit()
-            // No editor read on the key path: the mirror (or, unknown, the pick's own flag) says the space is there.
-            if (autoSpace && TextRules.attachesToWord(text) && beforeCursor.known()?.endsWith(" ") != false) {
+            // The mirror says whether the pick's space is still there; only when it knows nothing is one char read.
+            if (autoSpace && TextRules.attachesToWord(text) &&
+                (beforeCursor.known()?.endsWith(" ") ?: (ic.getTextBeforeCursor(1, 0)?.toString() == " "))
+            ) {
                 ic.deleteSurroundingText(1, 0)
                 ic.commitText("$text ", 1)
                 beforeCursor.committed("$text ", deletedBefore = 1)
@@ -1119,7 +1121,8 @@ class FrogKeyboardService :
     /**
      * The question to ask about [typed] (empty: the next word), or null when the strip shows no words: at
      * a sentence start with nothing typed it shows its toolbar, as Gboard. A word whose context is not
-     * known yet asks once [contextRead] has read it, unless [readContext] reads it now.
+     * known yet asks without context and without correcting until [contextRead] has read it, unless
+     * [readContext] reads it now.
      */
     private fun suggestionQuery(typed: String, readContext: Boolean = false): SuggestionEngine.Query? {
         if (suggestionsOff) return null
@@ -1130,7 +1133,9 @@ class FrogKeyboardService :
                 readComposingContext(typed)
             } else {
                 if (!contextReadPosted) contextReadPosted = mainHandler.post(contextRead)
-                return null
+                // Until then the strip completes the letters without context rather than blank for a frame,
+                // and corrects nothing (the word may be glued to the text before it).
+                return SuggestionEngine.Query(typed, TypingContext.NONE, suggestionLanguages.map { it.id }, keyLayout, autoCorrect = false)
             }
         }
         val autoCorrect = typed.isNotEmpty() && prefs.autocorrect && !composingGlued && !composingResumed &&
@@ -2155,7 +2160,7 @@ class FrogKeyboardService :
         glideContext = null
         if (suggestionsOff) return
         val context = if (composing.isNotEmpty()) {
-            TypingContext(composing.toString(), (composingContext ?: TypingContext.NONE).previous)
+            (composingContext ?: TypingContext.NONE).then(composing.toString())
         } else {
             lastCommittedWord ?: TextRules.typingContext(currentInputConnection?.getTextBeforeCursor(CONTEXT_CHARS, 0) ?: return)
         }
@@ -2207,7 +2212,7 @@ class FrogKeyboardService :
             beforeCursor.committed(" ")
         }
         // The next word follows the glided one (punctuation in between leaves no word context).
-        lastCommittedWord = if (word != null && space) TypingContext(word, glideWordContext.previous) else null
+        lastCommittedWord = if (word != null && space) glideWordContext.then(word) else null
         return true
     }
 
