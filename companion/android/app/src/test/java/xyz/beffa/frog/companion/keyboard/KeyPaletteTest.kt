@@ -53,9 +53,10 @@ class KeyPaletteTest {
         assertEquals(sys(android.R.color.system_neutral1_100), p.ink)
         assertEquals(sys(android.R.color.system_surface_container_dark), p.background)
         assertEquals(sys(android.R.color.system_surface_container_highest_dark), p.key)
-        // A pressed function key still reads as pressed against the new rest colour.
+        // A pressed function key is M3's outline tone (Gboard's held Delete, r04b video), not a mix.
         assertNotEquals(p.specialKey, p.pressedSpecialKey)
-        assertEquals(KeyboardPalettes.blendArgb(p.specialKey, p.ink, 0.16f), p.pressedSpecialKey)
+        assertEquals(sys(android.R.color.system_neutral2_400), p.pressedSpecialKey)
+        assertEquals(android.R.color.system_neutral2_400, KeyboardPalettes.DARK_PRESSED_FUNCTION)
     }
 
     @Test
@@ -109,7 +110,11 @@ class KeyPaletteTest {
         val dark = KeyboardPalettes.fixedPalette(KeyboardThemeStyle.CLEAN, dark = true)
         assertEquals(listOf("#1E1F25", "#33343A", "#44464F", "#E2E2E9", "#E2E2E9"), listOf(dark.background, dark.key, dark.specialKey, dark.onSpecialKey, dark.ink).map(::hex))
         assertEquals("#44464F", hex(dark.pressedKey))
-        assertEquals("#5D5E67", hex(dark.pressedSpecialKey))
+        // Gboard's held Delete in the dark r04b recording reads #8C8D97-#8F9099 (video-derived).
+        assertEquals("#8F9099", hex(dark.pressedSpecialKey))
+        assertEquals(KeyboardPalettes.CLEAN_DARK_PRESSED_FUNCTION, dark.pressedSpecialKey)
+        // Light keeps its mix: Gboard's light pressed Delete reads #BCC4D9 against Frog's #C0C8DA.
+        assertEquals("#C5CEE8", hex(light.pressedSpecialKey))
         // Without Material You, Dynamic Color draws Clean.
         assertEquals(dark, KeyboardPalettes.fixedPalette(KeyboardThemeStyle.DYNAMIC, dark = true))
     }

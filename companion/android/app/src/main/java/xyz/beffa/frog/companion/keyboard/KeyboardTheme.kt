@@ -296,6 +296,15 @@ internal object KeyboardPalettes {
     /** How far a pressed Enter, ?123 / ABC or pad Delete key moves from its fill towards its glyph's ink. */
     const val PRESSED_TONAL_MIX = 0.12f
 
+    /**
+     * A pressed function key (Shift, Delete, the bottom row's punctuation) in Material You dark:
+     * neutral2 400, M3's outline tone. Gboard's held Delete reads #8C8D97-#8F9099 in the r04b
+     * rec_delete_hold dark recording (its rest #44464F reads #3F444C there), far lighter than the
+     * former 16% mix towards the ink (#5D5E67). Measured on video only: a still capture of a pressed
+     * key may refine it. [CLEAN_DARK_PRESSED_FUNCTION] is the same tone on the baseline wallpaper.
+     */
+    const val DARK_PRESSED_FUNCTION = android.R.color.system_neutral2_400
+
     fun buildPalette(context: Context, style: KeyboardThemeStyle, dark: Boolean): Palette {
         if (style == KeyboardThemeStyle.DYNAMIC && Build.VERSION.SDK_INT >= 31) {
             return dynamicPalette(context, dark)
@@ -436,7 +445,7 @@ internal object KeyboardPalettes {
                 onEnterKey = onEnter,
                 // Gboard's pressed letter key takes the function keys' tone.
                 pressedKey = special,
-                pressedSpecialKey = blendArgb(special, inkColor, 0.16f),
+                pressedSpecialKey = sys(DARK_PRESSED_FUNCTION),
                 card = keyColor,
                 cardBorder = 0x1AFFFFFF,
                 ink = inkColor,
@@ -576,7 +585,7 @@ internal object KeyboardPalettes {
             enterKey = 0xFFB0C6FF.toInt(),
             onEnterKey = 0xFF001945.toInt(),
             pressedKey = 0xFF44464F.toInt(),
-            pressedSpecialKey = 0xFF5D5E67.toInt(),
+            pressedSpecialKey = CLEAN_DARK_PRESSED_FUNCTION,
             card = 0xFF2B2D33.toInt(),
             cardBorder = 0x1AFFFFFF,
             ink = 0xFFE2E2E9.toInt(),
@@ -638,6 +647,9 @@ internal object KeyboardPalettes {
     private val CLEAN_PAD_DELETE = 0xFFFDD7FA.toInt()
     private val CLEAN_ON_PAD_DELETE = 0xFF2A122C.toInt()
     private val CLEAN_PRESSED_PAD_DELETE = 0xFFE3BFE1.toInt()
+
+    /** [DARK_PRESSED_FUNCTION] on the baseline wallpaper (neutral2 400). */
+    val CLEAN_DARK_PRESSED_FUNCTION = 0xFF8F9099.toInt()
 
     private fun frogPalette(dark: Boolean) = if (dark) {
         Palette(
