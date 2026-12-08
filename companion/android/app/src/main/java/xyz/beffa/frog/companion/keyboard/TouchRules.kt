@@ -169,10 +169,17 @@ object PreviewTiming {
             return slot
         }
 
-        /** The finger lifted at [now]: its bubble lingers, or with [linger] false goes at once. Returns its index or -1. */
+        /**
+         * The finger lifted at [now]: its bubble lingers, or with [linger] false goes at once. Only the
+         * last lifted bubble lingers, so rolled-over keys never leave two fading side by side; other
+         * fingers' held bubbles stay. Returns its index or -1.
+         */
         fun release(pointerId: Int, now: Long, linger: Boolean): Int {
             val i = held(pointerId)
             if (i < 0) return -1
+            for (j in 0 until capacity) {
+                if (j != i && active[j] && releasedAt[j] != 0L) active[j] = false
+            }
             if (linger) releasedAt[i] = now.coerceAtLeast(1L) else active[i] = false
             return i
         }

@@ -35,6 +35,37 @@ class PreviewTimingTest {
         assertEquals(2, pool.visibleCount(91L))
     }
 
+    @Test fun rolledOverKeysLeaveOnlyTheLastLiftedBubbleLingering() {
+        val pool = PreviewTiming.Pool(8)
+        // A down, B down while A is held, A up, B up: Gboard's two-thumb rollover.
+        val a = pool.show(0, 0L)
+        val b = pool.show(1, 60L)
+        assertEquals(2, pool.visibleCount(61L))
+        pool.release(0, 90L, linger = true)
+        assertEquals(2, pool.visibleCount(91L))
+        pool.release(1, 120L, linger = true)
+        assertFalse("A's lingering bubble goes when B lifts", pool.isVisible(a, 120L))
+        assertTrue(pool.isVisible(b, 120L))
+        for (now in 120L..400L) assertTrue("at $now ms", pool.visibleCount(now) <= 1)
+    }
+
+    @Test fun rolloverTypingNeverLeavesTwoBubblesFading() {
+        val pool = PreviewTiming.Pool(8)
+        // Two thumbs, a key down every 60 ms, each held 90 ms: every press overlaps the next.
+        val downs = LongArray(20) { 1_000L + it * 60L }
+        var next = 0
+        for (now in 1_000L..2_600L) {
+            for (k in 0 until next) if (downs[k] + 90L == now) pool.release(pointerId = k % 2, now = now, linger = true)
+            if (next < downs.size && now == downs[next]) {
+                pool.show(pointerId = next % 2, now = now)
+                next++
+            }
+            // At most the two held fingers' bubbles, and never more than one that is lifted.
+            assertTrue("at $now ms: ${pool.visibleCount(now)} bubbles", pool.visibleCount(now) <= 2)
+        }
+        assertEquals(0, pool.visibleCount(2_600L))
+    }
+
     @Test fun aLoneBubbleLingersSeventyMsThenGoesQuickly() {
         val pool = PreviewTiming.Pool(8)
         val i = pool.show(0, 0L)
