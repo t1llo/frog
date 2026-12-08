@@ -191,6 +191,24 @@ class EmojiCatalogTest {
         assertEquals("🙋🏽‍♀️", back.displayForm(raising, "🙋‍♀️", SkinTone.NONE))
     }
 
+    @Test fun choicesForFormerGenderCellsMoveToTheMergedCell() {
+        val wrestlers = catalog.cellOf("🤼")!!
+        val dancers = catalog.cellOf("👯")!!
+        val thumbs = catalog.cellOf("👍")!!
+        // Saved when 🤼‍♂️, 👯‍♀️ and 👯‍♂️ were cells of their own; 👯 had its own choice too.
+        val choices = EmojiVariantChoices.decode(
+            "🤼‍♂️\t🤼🏽‍♂️\n👯‍♀️\t👯🏻‍♀️\n👯\t👯🏿\n👍\t👍🏻\n🫠🫠\t🫠🫠",
+        )
+        assertTrue(choices.migrate(catalog))
+        assertEquals("🤼🏽‍♂️", choices.display(wrestlers, SkinTone.NONE))
+        assertEquals("👯🏿", choices.display(dancers, SkinTone.NONE))
+        assertEquals("👍🏻", choices.display(thumbs, SkinTone.NONE))
+        val saved = choices.encode().lines().map { it.substringBefore('\t') }.toSet()
+        assertEquals(setOf("🤼", "👯", "👍", "🫠🫠"), saved)
+        // Nothing left to move.
+        assertFalse(choices.migrate(catalog))
+    }
+
     @Test fun plainTapsDoNotPinAndTheDefaultToneStillApplies() {
         val thumbs = catalog.cellOf("👍")!!
         val wave = catalog.cellOf("👋")!!

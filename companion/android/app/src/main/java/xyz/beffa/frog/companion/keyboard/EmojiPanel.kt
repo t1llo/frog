@@ -246,6 +246,7 @@ class EmojiPanel(context: Context, private val theme: KeyboardTheme, private val
         popup.dismiss()
         catalog = EmojiData.catalogOrNull()
         choices = prefs.loadEmojiChoices()
+        catalog?.let { if (choices.migrate(it)) prefs.saveEmojiChoices(choices) }
         skinTone = prefs.emojiSkinTone
         sections = if (mode == Mode.EMOJI) emojiSections() else emoticonSections()
         grid.rebuild()

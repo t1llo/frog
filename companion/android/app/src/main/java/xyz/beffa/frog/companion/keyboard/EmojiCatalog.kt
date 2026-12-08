@@ -341,6 +341,29 @@ class EmojiVariantChoices(private val chosen: MutableMap<String, String> = HashM
         return SkinTone.variantFor(cell, tone, emoji) ?: emoji
     }
 
+    /**
+     * Moves choices saved under an emoji that is no longer a cell (🤼‍♂️ before the wrestlers became
+     * one cell) to the cell it belongs to now, unless that cell has a choice of its own. Emoji the
+     * (font-filtered) catalog does not know keep their choice, for a later font that draws them.
+     * Returns whether anything changed.
+     */
+    fun migrate(catalog: EmojiCatalog): Boolean {
+        var moved: ArrayList<Pair<String, String>>? = null
+        val it = chosen.entries.iterator()
+        while (it.hasNext()) {
+            val (key, variant) = it.next()
+            val cell = catalog.cellOf(key) ?: continue
+            if (cell.emoji == key) continue
+            it.remove()
+            if (moved == null) moved = ArrayList()
+            moved.add(cell.emoji to variant)
+        }
+        if (moved == null) return false
+        // A cell's own choice wins over a moved one; between moved ones the first kept.
+        for ((cell, variant) in moved) chosen.putIfAbsent(cell, variant)
+        return true
+    }
+
     fun encode(): String = chosen.entries.joinToString("\n") { "${it.key}\t${it.value}" }
 
     companion object {
