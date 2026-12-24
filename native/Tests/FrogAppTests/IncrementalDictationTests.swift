@@ -482,6 +482,9 @@ final class IncrementalDictationTests: XCTestCase {
         }, freeSpace: LocalModels.unlimitedFreeSpace)
         let descriptor = LocalModelDescriptor.find("whisper-base")!
         models.download(descriptor); await models.waitForDownload(descriptor.id)
+        // Loaded already: a cold model loads beside the recording and adds its own preview pass
+        // (RecordingReadinessTests covers that).
+        try? await models.prepare(descriptor.id)
         return Fixture(directory: directory, models: models, engine: engine, recorder: BufferedRecording(seconds: seconds))
     }
 
