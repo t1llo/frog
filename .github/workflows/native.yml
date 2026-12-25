@@ -6,9 +6,9 @@ name: Native macOS
 on:
   push:
     branches: [main]
-    paths-ignore: ['docs/**', '**/*.md']
+    paths-ignore: ['docs/**', '**/*.md', 'store-screenshots/**', '.gitleaksignore', '.github/workflows/secret-scan.yml']
   pull_request:
-    paths-ignore: ['docs/**', '**/*.md']
+    paths-ignore: ['docs/**', '**/*.md', 'store-screenshots/**', '.gitleaksignore', '.github/workflows/secret-scan.yml']
   workflow_dispatch:
 permissions:
   contents: read
