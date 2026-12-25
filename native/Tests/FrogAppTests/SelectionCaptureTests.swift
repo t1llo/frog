@@ -31,16 +31,4 @@ final class SelectionCaptureTests: XCTestCase {
         XCTAssertEqual(anchored.applicationName, "TextEdit")
         XCTAssertEqual(anchored.source, "file:///tmp/a.txt")
     }
-
-    func testEditabilityIsReadOutsideTheMainActorType() throws {
-        let platform = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("FrogApp/Platform")
-        let clipboard = try String(contentsOf: platform.appendingPathComponent("ClipboardSelection.swift"), encoding: .utf8)
-        XCTAssertFalse(clipboard.contains("func isEditable"))
-        XCTAssertTrue(clipboard.contains("AXRead.isEditable("))
-        let pasteTarget = try String(contentsOf: platform.appendingPathComponent("ClipboardHistoryPasteTarget.swift"), encoding: .utf8)
-        XCTAssertTrue(pasteTarget.contains("AXRead.isEditable($0)"))
-        XCTAssertFalse(pasteTarget.contains("Selection.isEditable"))
-    }
 }

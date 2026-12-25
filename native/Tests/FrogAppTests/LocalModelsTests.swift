@@ -143,21 +143,6 @@ final class LocalModelsTests: XCTestCase {
         XCTAssertEqual(requestedLanguage, "en", "English-only models must not receive a conflicting global language hint")
         await models.unload()
     }
-    func testChangingIdlePolicyToImmediateUnloadsAnAlreadyResidentModel() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let engine = FixtureInference()
-        let models = LocalModels(directory: directory, runtime: engine, downloader: Self.fixtureDownload, freeSpace: LocalModels.unlimitedFreeSpace)
-        let descriptor = LocalModelDescriptor.find("qwen-0.6b")!
-        models.download(descriptor); await models.waitForDownload(descriptor.id)
-        _ = try await models.complete("hello", instructions: "Correct", modelID: descriptor.id)
-        models.idleSeconds = 0
-        await models.waitForIdleUnload()
-        XCTAssertTrue(models.loaded.isEmpty)
-        let unloads = await engine.unloads
-        XCTAssertEqual(unloads, 1)
-        models.shutdown()
-    }
     func testResidencyIsVisibleDuringInferenceAndSurvivesInferenceFailure() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

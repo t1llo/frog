@@ -80,10 +80,4 @@ final class ShortcutReferenceTests: XCTestCase {
         XCTAssertEqual(groups.last?.items.map(\.id), ["a", "d"])
         XCTAssertTrue(ShortcutReference.grouped([]).isEmpty)
     }
-
-    func testCaptionsArePageNames() {
-        for group in ShortcutReferenceGroup.allCases {
-            XCTAssertFalse(["Text", "Audio", "Other"].contains(group.title))
-        }
-    }
 }

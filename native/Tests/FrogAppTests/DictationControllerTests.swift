@@ -26,7 +26,9 @@ final class DictationControllerTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let controller = DictationController(makeRecorder: { FixtureRecording() }, authorize: { true }, copy: { _ in },
                                              monitorKeys: false, inputDevices: { [] }, presentsPopup: false)
-        let model = AppModel(dataDirectory: directory, registerShortcuts: false, dictationController: controller)
+        // The login item's status is read in the background: a change that lands while recording is one redraw more.
+        let model = AppModel(dataDirectory: directory, registerShortcuts: false, readLoginStatus: { .init(enabled: false, text: "") },
+                             dictationController: controller)
         model.attachDictation()
         controller.externalTranscription = { _, _ in "Recovered words." }
         // Recover without History, so only the controller's own state reaches the model.

@@ -5,19 +5,13 @@ import FrogCore
 @testable import FrogApp
 
 @MainActor final class MacSettingsTests: XCTestCase {
-    func testInstalledSystemCatalogueAndWarmMixedQueryTiming() async throws {
-        let start = ContinuousClock.now
+    func testInstalledSystemCatalogueIsFoundBySearch() async throws {
         let settings = await Task.detached { MacSettingsDiscovery.scan() }.value
-        print("System settings background discovery: \(settings.count) destinations, \(start.duration(to: .now))")
         let apps = (0..<2000).map { SearchRecord(id: "app:\($0)", title: "Synthetic App \($0)") }
         let records = apps + settings.map(\.record)
-        let queryStart = ContinuousClock.now
-        for _ in 0..<10 {
-            for query in ["Synthetic App 1999", "change desktop background", "wifi", "audio"] {
-                XCTAssertFalse(CommandSearch.results(records, query: query).isEmpty)
-            }
+        for query in ["Synthetic App 1999", "change desktop background", "wifi", "audio"] {
+            XCTAssertFalse(CommandSearch.results(records, query: query).isEmpty, query)
         }
-        print("System settings + 2,000 synthetic apps, 40 mixed queries: \(queryStart.duration(to: .now))")
         XCTAssertEqual(CommandSearch.results(records, query: "change desktop background").first?.title, "Wallpaper")
         XCTAssertEqual(CommandSearch.results(records, query: "do not disturb").first?.title, "Focus")
         let wallpaper = try XCTUnwrap(settings.first { $0.record.title == "Wallpaper" })

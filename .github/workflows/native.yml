@@ -1,6 +1,7 @@
 name: Native macOS
 # Builds, tests and packages the app on GitHub's macOS runner (free for this public repository).
-# A run takes about 25 minutes: three release compiles (tests, the universal app, the Xcode project).
+# The three compiles (tests, the universal app, the Xcode project) share nothing, so each has its own runner:
+# a run takes as long as the slowest one, about 25 minutes, instead of all three in a row.
 # Pushes to main run it too, so a change that breaks the build or a test shows up the same day.
 on:
   push:
@@ -16,7 +17,7 @@ concurrency:
   group: native-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  verify:
+  test:
     runs-on: xcode-27
     timeout-minutes: 60
     steps:
@@ -27,7 +28,9 @@ jobs:
         run: swift --version
       # Only downloaded package sources and binaries are cached, never build products,
       # so a stale cache can make a run slower but never change what it builds.
-      - name: Restore package downloads
+      # The three jobs use the same key; the first to finish saves it.
+      - &packages
+        name: Restore package downloads
         uses: actions/cache@v4
         with:
           path: |
@@ -36,7 +39,8 @@ jobs:
             .build/artifacts
           key: spm-${{ runner.os }}-${{ hashFiles('Package.resolved') }}
           restore-keys: spm-${{ runner.os }}-
-      - name: Install Metal compiler
+      - &metal
+        name: Install Metal compiler
         run: |
           xcodebuild -downloadComponent MetalToolchain
           xcrun metal --version
@@ -46,12 +50,20 @@ jobs:
         env:
           # No one works on the runner's screen, so the tests that show windows run here too.
           FROG_ON_SCREEN_TESTS: "1"
+
+  package:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - *packages
+      - *metal
       - name: Package application
         run: bash scripts/build-app.sh
         env:
           FROG_UNIVERSAL: "1"
-      - name: Build Xcode project
-        run: xcodebuild -project native/Frog.xcodeproj -scheme Frog-macOS -configuration Debug -destination 'platform=macOS' -skipPackagePluginValidation -derivedDataPath .build/xcode build
       - name: Verify packaged app launches
         run: python3 scripts/check-app-launch.py dist/Frog.app
       - name: Verify the frog tool reaches the packaged app
@@ -62,3 +74,14 @@ jobs:
           path: |
             dist/Frog-macOS.zip
             dist/SHA256SUMS
+
+  xcode-project:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - *metal
+      - name: Build Xcode project
+        run: xcodebuild -project native/Frog.xcodeproj -scheme Frog-macOS -configuration Debug -destination 'platform=macOS' -skipPackagePluginValidation -derivedDataPath .build/xcode build

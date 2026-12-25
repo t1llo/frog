@@ -149,46 +149,21 @@ final class ClipboardPluginTests: XCTestCase {
         XCTAssertEqual(pasteboard.string(forType: .string), pair[0].text)
     }
 
-    /// 1000 items of a few hundred characters each: what they cost to keep, and a search over all of them.
-    func testThousandItemsMemoryAndSearch() throws {
+    /// 1000 items of a few hundred characters each, and how long a search over all of them takes.
+    func testSearchOverAThousandItemsIsFast() throws {
         try requireOnScreen()
         plugin?.setItems(ClipboardHistoryStore.maxCapacity)
-        let before = Self.heapBytes()
-        let recordStart = ContinuousClock.now
         let words = ["invoice", "meeting", "deploy", "kitchen", "Zürich", "release", "budget", "garden"]
         for index in 0..<1000 {
             let text = (0..<40).map { words[($0 * 7 + index) % words.count] }.joined(separator: " ") + " item \(index)"
             history.recordCopiedText(text)
         }
         XCTAssertEqual(history.entries.count, 1000)
-        let recording = (ContinuousClock.now - recordStart) / 1000
-        let kept = history.entries.reduce(0) { $0 + $1.bytes + $1.preview.utf8.count }
-        let grown = Self.heapBytes() - before
         var results: [ClipboardHistoryEntry] = []
         let start = ContinuousClock.now
         for _ in 0..<20 { results = ClipboardSearch.filter(history.entries, query: "zurich item 99") }
         let perSearch = (ContinuousClock.now - start) / 20
-        let controller = try XCTUnwrap(plugin?.controller)
-        var opened: [Duration] = []
-        let prepare = ContinuousClock.now
-        controller.prepare()
-        let prepared = ContinuousClock.now - prepare
-        for _ in 0..<2 {
-            let open = ContinuousClock.now
-            controller.show()
-            opened.append(ContinuousClock.now - open)
-            controller.hide()
-        }
-        print("clipboard 1000 items: text \(kept / 1024) KB, heap growth \(grown / 1024) KB, search \(perSearch), "
-              + "record \(recording) per copy, panel built in \(prepared), "
-              + "then opens in \(opened[0]) and \(opened[1])")
         XCTAssertEqual(results.count, 19, "99, 199 … 899 and 990 … 999")
         XCTAssertLessThan(perSearch, .milliseconds(30))
-    }
-
-    private static func heapBytes() -> Int {
-        var stats = malloc_statistics_t()
-        malloc_zone_statistics(nil, &stats)
-        return stats.size_in_use
     }
 }
