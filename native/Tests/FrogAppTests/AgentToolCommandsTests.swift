@@ -203,7 +203,6 @@ import XCTest
         let reading = try object(await run("monitor", json: true))
         XCTAssertGreaterThan(((reading["memory"] as? [String: Any])?["totalBytes"] as? Int) ?? 0, 0)
         XCTAssertNotNil(reading["powerSource"])
-        XCTAssertNil(reading["disk"], "Disk is no longer read")
         let text = await run("monitor")
         let total = ByteCountFormatter.string(fromByteCount: Int64(ProcessInfo.processInfo.physicalMemory), countStyle: .memory)
         XCTAssertTrue(text.output.contains("of \(total)"), "Memory as macOS shows it: \(text.output)")

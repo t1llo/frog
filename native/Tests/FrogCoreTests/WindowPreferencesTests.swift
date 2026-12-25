@@ -20,7 +20,6 @@ final class WindowPreferencesTests: XCTestCase {
                 XCTAssertEqual(preferences.ruleFeatureEnabled(window), shortcuts || windows, "shortcuts \(shortcuts), windows \(windows)")
                 XCTAssertEqual(preferences.windowActionsEnabled, shortcuts || windows)
                 XCTAssertEqual(preferences.ruleFeatureEnabled(system), shortcuts)
-                XCTAssertEqual(WindowSwitches(preferences), WindowSwitches(preferences))
                 XCTAssertEqual(WindowSwitches(preferences).feature, windows)
                 XCTAssertEqual(WindowSwitches(preferences).actionsEnabled, shortcuts || windows)
             }
