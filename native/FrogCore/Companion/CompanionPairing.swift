@@ -71,6 +71,32 @@ public struct PairedPhone: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+/// Why a paired phone's key is not available.
+public enum PhoneKeyProblem: Equatable, Sendable {
+    /// The Keychain refused or failed the read (e.g. denied prompt, locked keychain at login). Reading again can work.
+    case unreadable(String)
+    /// The Keychain has no key for the phone; it has to be paired again.
+    case missing
+}
+
+/// How often a failing Keychain read is retried automatically: right away, then after 30 s, doubling up
+/// to 10 minutes.
+public struct PhoneKeyRetryBackoff: Sendable, Equatable {
+    public static let first: TimeInterval = 30
+    public static let longest: TimeInterval = 600
+    public private(set) var failures = 0
+    public private(set) var notBefore = Date.distantPast
+
+    public init() {}
+
+    public func allows(_ now: Date) -> Bool { now >= notBefore }
+
+    public mutating func failed(at now: Date) {
+        failures += 1
+        notBefore = now.addingTimeInterval(min(Self.first * pow(2, Double(failures - 1)), Self.longest))
+    }
+}
+
 /// Paired phones and this Mac's companion device ID. Names and IDs live in a private file in Frog's
 /// data directory; secrets live in the `PhoneSecretStore`. Neither is part of a configuration export.
 @MainActor
@@ -78,13 +104,19 @@ public final class PhonePairingStore {
     private struct Stored: Codable {
         var macID: UUID
         var phones: [PairedPhone]
+        /// Unpaired phones whose Keychain item could not be deleted yet; each launch tries again.
+        var forgottenKeys: [UUID]?
     }
 
     public let fileURL: URL
     private let secrets: any PhoneSecretStore
     private var secretCache: [UUID: Data] = [:]
+    private var forgottenKeys: [UUID] = []
     public private(set) var macID: UUID
+    public private(set) var macIDPersisted: Bool
     public private(set) var phones: [PairedPhone]
+    /// Paired phones whose key could not be read or is missing from the Keychain.
+    public private(set) var keyProblems: [UUID: PhoneKeyProblem] = [:]
 
     private static let decoder: JSONDecoder = {
         let decoder = JSONDecoder()
@@ -105,26 +137,60 @@ public final class PhonePairingStore {
         if let stored {
             macID = stored.macID
             phones = stored.phones
+            forgottenKeys = stored.forgottenKeys ?? []
+            macIDPersisted = true
         } else {
             macID = UUID()
             phones = []
+            macIDPersisted = false
         }
+        deleteForgottenKeys()
     }
 
     public func phone(_ id: UUID) -> PairedPhone? { phones.first { $0.id == id } }
 
+    /// Writes the Mac ID before a pairing code shows it, so the phone and the file always agree.
+    public func ensureMacIDPersisted() throws {
+        if !macIDPersisted { try persist() }
+    }
+
     public func secret(for id: UUID) -> Data? {
         guard phone(id) != nil else { return nil }
         if let cached = secretCache[id] { return cached }
-        let secret = try? secrets.read(phoneID: id)
-        secretCache[id] = secret
-        return secret
+        if keyProblems[id] != nil { return nil }
+        return readSecret(id)
+    }
+
+    /// Reads keys that could not be read before, e.g. after unlocking the Keychain or granting access.
+    public func reloadSecrets(only ids: Set<UUID>? = nil) {
+        for (id, problem) in keyProblems where problem != .missing && (ids?.contains(id) ?? true) {
+            guard phone(id) != nil else { keyProblems[id] = nil; continue }
+            _ = readSecret(id)
+        }
+    }
+
+    @discardableResult
+    private func readSecret(_ id: UUID) -> Data? {
+        do {
+            guard let secret = try secrets.read(phoneID: id) else {
+                keyProblems[id] = .missing
+                return nil
+            }
+            keyProblems[id] = nil
+            secretCache[id] = secret
+            return secret
+        } catch {
+            keyProblems[id] = .unreadable(error.localizedDescription)
+            return nil
+        }
     }
 
     /// Stores a newly paired phone; a known ID gets its new name and secret.
     public func save(id: UUID, name: String, secret: Data, at date: Date = Date()) throws {
         try secrets.save(secret, phoneID: id)
         secretCache[id] = secret
+        keyProblems[id] = nil
+        forgottenKeys.removeAll { $0 == id }
         if let index = phones.firstIndex(where: { $0.id == id }) {
             phones[index].name = name
         } else {
@@ -140,40 +206,92 @@ public final class PhonePairingStore {
     }
 
     public func remove(_ id: UUID) throws {
-        try? secrets.delete(phoneID: id)
+        do {
+            try secrets.delete(phoneID: id)
+        } catch {
+            if !forgottenKeys.contains(id) { forgottenKeys.append(id) }
+        }
         secretCache[id] = nil
+        keyProblems[id] = nil
         phones.removeAll { $0.id == id }
         try persist()
+    }
+
+    private func deleteForgottenKeys() {
+        guard !forgottenKeys.isEmpty else { return }
+        let before = forgottenKeys
+        forgottenKeys.removeAll { id in
+            guard !phones.contains(where: { $0.id == id }) else { return true }
+            do { try secrets.delete(phoneID: id); return true } catch { return false }
+        }
+        if forgottenKeys != before { try? persist() }
     }
 
     private func persist() throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        try PrivateFile.write(try encoder.encode(Stored(macID: macID, phones: phones)), to: fileURL)
+        let stored = Stored(macID: macID, phones: phones, forgottenKeys: forgottenKeys.isEmpty ? nil : forgottenKeys)
+        try PrivateFile.write(try encoder.encode(stored), to: fileURL)
+        macIDPersisted = true
     }
 }
 
 /// Saves received files into a folder (Downloads in the app), never overwriting.
 public enum CompanionFileSaver {
+    /// The longest name `sanitized` returns, in UTF-8 bytes: `uniqueURL`'s " 2" still fits the 255-byte limit.
+    public static let maxNameBytes = 200
+
     public static func save(_ data: Data, suggestedName: String?, in folder: URL) throws -> URL {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let url = uniqueURL(for: sanitized(suggestedName), in: folder)
+        var url = uniqueURL(for: sanitized(suggestedName), in: folder)
+        for _ in 0..<5 {
+            do {
+                try data.write(to: url, options: .withoutOverwriting)
+                return url
+            } catch CocoaError.fileWriteFileExists {
+                url = uniqueURL(for: url.lastPathComponent, in: folder)
+            }
+        }
         try data.write(to: url, options: .withoutOverwriting)
         return url
     }
 
-    /// A safe single file name: no separators, no leading dots, at most about 150 characters.
+    /// A safe single file name: no separators, no leading dots, no control or format characters
+    /// (such as bidi overrides), and at most `maxNameBytes` UTF-8 bytes with the extension kept.
     public static func sanitized(_ name: String?) -> String {
-        var cleaned = (name ?? "")
+        var scalars = String.UnicodeScalarView()
+        for scalar in (name ?? "").unicodeScalars {
+            switch scalar.properties.generalCategory {
+            case .control, .format: continue
+            default: scalars.append(scalar)
+            }
+        }
+        var cleaned = String(scalars)
             .replacingOccurrences(of: "/", with: "-")
             .replacingOccurrences(of: ":", with: "-")
-            .replacingOccurrences(of: "\0", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         while cleaned.hasPrefix(".") { cleaned.removeFirst() }
-        if cleaned.isEmpty { cleaned = "Phone file" }
-        if cleaned.utf8.count > 200 { cleaned = String(cleaned.prefix(150)) }
-        return cleaned
+        cleaned = truncated(cleaned, maxBytes: maxNameBytes)
+        return cleaned.isEmpty ? "Phone file" : cleaned
+    }
+
+    /// At most `maxBytes` of UTF-8, cut between characters, keeping a short extension.
+    static func truncated(_ name: String, maxBytes: Int) -> String {
+        guard name.utf8.count > maxBytes else { return name }
+        let ext = (name as NSString).pathExtension
+        let keepsExtension = !ext.isEmpty && ext.utf8.count <= 16
+        let suffix = keepsExtension ? "." + ext : ""
+        let stem = keepsExtension ? (name as NSString).deletingPathExtension : name
+        var kept = ""
+        var used = suffix.utf8.count
+        for character in stem {
+            used += character.utf8.count
+            if used > maxBytes { break }
+            kept.append(character)
+        }
+        kept = kept.trimmingCharacters(in: .whitespaces)
+        return kept.isEmpty ? "" : kept + suffix
     }
 
     /// "photo.jpg", then "photo 2.jpg", "photo 3.jpg", like Finder.

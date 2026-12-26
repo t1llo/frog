@@ -1,5 +1,7 @@
 import AppKit
+import CoreBluetooth
 import FrogCore
+import Network
 import XCTest
 @testable import FrogApp
 
@@ -194,6 +196,186 @@ final class PhoneControllerTests: XCTestCase {
         XCTAssertEqual(try client.messages(pipe.takeSent()), [.unpair])
         XCTAssertTrue(pipe.closed)
         XCTAssertTrue(phone.phones.isEmpty)
+    }
+
+    func testOnePairingCodePairsOnlyOnePhoneAndRejectsCancelledCodeWithoutHello() throws {
+        phone.beginPairing()
+        let url = try XCTUnwrap(CompanionPairingURL(string: try XCTUnwrap(phone.pairing?.url)))
+        XCTAssertTrue(phone.store.macIDPersisted, "Mac ID is saved to disk before the QR code is shown")
+
+        // Two phones complete their cleartext handshakes while the code is still shown.
+        let firstPipe = TestPipe(), secondPipe = TestPipe()
+        phone.accept(firstPipe)
+        phone.accept(secondPipe)
+        var first = TestPhone(secret: url.secret), second = TestPhone(secret: url.secret)
+        firstPipe.feed(CompanionHandshake(deviceID: first.id, nonce: first.nonce).encoded())
+        secondPipe.feed(CompanionHandshake(deviceID: second.id, nonce: second.nonce).encoded())
+        first.reader.append(firstPipe.takeSent())
+        second.reader.append(secondPipe.takeSent())
+        let server1 = try XCTUnwrap(try first.reader.readHandshake())
+        let server2 = try XCTUnwrap(try second.reader.readHandshake())
+        let keys1 = CompanionKeys.derive(secret: url.secret, clientNonce: first.nonce, serverNonce: server1.nonce)
+        let keys2 = CompanionKeys.derive(secret: url.secret, clientNonce: second.nonce, serverNonce: server2.nonce)
+        first.sealer = CompanionFrameSealer(key: keys1.clientToServer); first.opener = CompanionFrameOpener(key: keys1.serverToClient)
+        second.sealer = CompanionFrameSealer(key: keys2.clientToServer); second.opener = CompanionFrameOpener(key: keys2.serverToClient)
+
+        // The first phone finishes hello and pairs; the second finishes afterwards and gets no hello.
+        firstPipe.feed(try first.frame(.hello(name: "First phone", platform: "android", version: 1)))
+        XCTAssertEqual(try first.messages(firstPipe.takeSent()), [.hello(name: "Test Mac", platform: "macos", version: 1)])
+        secondPipe.feed(try second.frame(.hello(name: "Second phone", platform: "android", version: 1)))
+        XCTAssertTrue(secondPipe.sent.isEmpty, "Second phone must not receive Mac hello after code was used")
+        XCTAssertTrue(secondPipe.closed)
+        XCTAssertEqual(phone.phones.map(\.name), ["First phone"])
+
+        // Cancel a new code after handshake: a late hello is closed without sending Mac's hello.
+        phone.beginPairing()
+        let cancelledURL = try XCTUnwrap(CompanionPairingURL(string: try XCTUnwrap(phone.pairing?.url)))
+        let latePipe = TestPipe()
+        phone.accept(latePipe)
+        var late = TestPhone(secret: cancelledURL.secret)
+        latePipe.feed(CompanionHandshake(deviceID: late.id, nonce: late.nonce).encoded())
+        late.reader.append(latePipe.takeSent())
+        let server3 = try XCTUnwrap(try late.reader.readHandshake())
+        let keys3 = CompanionKeys.derive(secret: cancelledURL.secret, clientNonce: late.nonce, serverNonce: server3.nonce)
+        late.sealer = CompanionFrameSealer(key: keys3.clientToServer); late.opener = CompanionFrameOpener(key: keys3.serverToClient)
+        phone.endPairing()
+        latePipe.feed(try late.frame(.hello(name: "Late phone", platform: "android", version: 1)))
+        XCTAssertTrue(latePipe.sent.isEmpty, "Cancelled pairing must never send hello")
+        XCTAssertTrue(latePipe.closed)
+        XCTAssertEqual(phone.phones.map(\.name), ["First phone"])
+    }
+
+    func testPendingConnectionCapClosesExcessUnauthenticatedPipes() {
+        let pipes = (0...CompanionProtocol.maxPendingConnections).map { _ in TestPipe() }
+        for pipe in pipes { phone.accept(pipe) }
+        for pipe in pipes.dropLast() { XCTAssertFalse(pipe.closed) }
+        XCTAssertTrue(pipes.last?.closed == true, "Excess pending connection must be refused")
+    }
+
+    func testPairingURLRefreshesWhenPortOrNetworkChanges() throws {
+        var hosts = ["192.0.2.10"]
+        let store = PhonePairingStore(fileURL: PhonePairingStore.defaultFile(in: directory.appendingPathComponent("refresh")),
+                                      secrets: InMemoryPhoneSecretStore())
+        let controller = PhoneController(store: store, clipboard: history, downloads: directory.appendingPathComponent("Downloads"),
+                                         macName: "Test Mac", startsTransports: false, ipv4Addresses: { hosts })
+        controller.start()
+        defer { controller.stop() }
+        controller.beginPairing()
+        let initial = try XCTUnwrap(CompanionPairingURL(string: try XCTUnwrap(controller.pairing?.url)))
+        XCTAssertEqual(initial.port, CompanionProtocol.defaultTCPPort)
+        XCTAssertEqual(initial.hosts, ["192.0.2.10"])
+
+        controller.updateListeningPort(54321)
+        hosts = ["198.51.100.7"]
+        controller.refreshPairingURL()
+        let updated = try XCTUnwrap(CompanionPairingURL(string: try XCTUnwrap(controller.pairing?.url)))
+        XCTAssertEqual(updated.secret, initial.secret, "Secret stays stable while URL refreshes")
+        XCTAssertEqual(updated.port, 54321)
+        XCTAssertEqual(updated.hosts, ["198.51.100.7"])
+    }
+
+    func testBluetoothRadioResetDropsPublishedService() {
+        XCTAssertEqual(PhoneBluetoothPeripheral.RadioChange(.poweredOn), .init(availability: .on, dropsService: false))
+        XCTAssertEqual(PhoneBluetoothPeripheral.RadioChange(.poweredOff), .init(availability: .off, dropsService: true))
+        XCTAssertEqual(PhoneBluetoothPeripheral.RadioChange(.unauthorized), .init(availability: .unauthorized, dropsService: true))
+        XCTAssertEqual(PhoneBluetoothPeripheral.RadioChange(.unsupported), .init(availability: .unsupported, dropsService: true))
+        XCTAssertEqual(PhoneBluetoothPeripheral.RadioChange(.resetting), .init(availability: .unknown, dropsService: true))
+    }
+
+    /// Real local TCP loopback with `PhoneTCPServer` and `NWConnection`, exercising the exact wire sequence
+    /// Frog Companion on Android uses: pair handshake -> hello -> clip -> ack -> ping -> pong -> unpair.
+    func testLiveTCPLoopbackWithAndroidWireProtocol() async throws {
+        let server = PhoneTCPServer(deviceID: phone.store.macID, port: 0, advertise: false, loopbackOnly: true)
+        var boundPort: UInt16?
+        let ready = expectation(description: "TCP server listening")
+        server.onPortChange = { port in
+            if let port, boundPort == nil { boundPort = port; ready.fulfill() }
+        }
+        server.onNewPipe = { [weak self] pipe in self?.phone.accept(pipe) }
+        server.start()
+        defer { server.stop() }
+        await fulfillment(of: [ready], timeout: 5)
+        let port = try XCTUnwrap(boundPort)
+
+        phone.beginPairing()
+        let url = try XCTUnwrap(CompanionPairingURL(string: try XCTUnwrap(phone.pairing?.url)))
+        let connection = NWConnection(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+        defer { connection.cancel() }
+        let connected = expectation(description: "TCP client connected")
+        connection.stateUpdateHandler = { state in
+            if case .ready = state { connected.fulfill() }
+        }
+        connection.start(queue: .global(qos: .userInitiated))
+        await fulfillment(of: [connected], timeout: 5)
+
+        func sendBytes(_ data: Data) async throws {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                connection.send(content: data, completion: .contentProcessed { error in
+                    if let error { cont.resume(throwing: error) } else { cont.resume() }
+                })
+            }
+        }
+        func readChunk() async throws -> Data {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, error in
+                    if let error { cont.resume(throwing: error) }
+                    else { cont.resume(returning: data ?? Data()) }
+                }
+            }
+        }
+
+        let clientID = UUID()
+        let clientNonce = CompanionBytes.random(count: 32)
+        try await sendBytes(CompanionHandshake(deviceID: clientID, nonce: clientNonce).encoded())
+
+        var reader = CompanionFrameReader()
+        var serverHandshake: CompanionHandshake?
+        while serverHandshake == nil {
+            reader.append(try await readChunk())
+            serverHandshake = try reader.readHandshake()
+        }
+        let serverHelloHandshake = try XCTUnwrap(serverHandshake)
+        XCTAssertEqual(serverHelloHandshake.deviceID, phone.store.macID)
+
+        let keys = CompanionKeys.derive(secret: url.secret, clientNonce: clientNonce, serverNonce: serverHelloHandshake.nonce)
+        var sealer = CompanionFrameSealer(key: keys.clientToServer)
+        var opener = CompanionFrameOpener(key: keys.serverToClient)
+        func nextMessage() async throws -> CompanionMessage {
+            while true {
+                if let sealed = try reader.readSealedFrame() {
+                    return try CompanionMessage.decode(try opener.open(sealed))
+                }
+                reader.append(try await readChunk())
+            }
+        }
+
+        // Hello exchange
+        try await sendBytes(try sealer.seal(CompanionMessage.hello(name: "Android Loopback", platform: "android", version: 1).encoded()))
+        let macHello = try await nextMessage()
+        XCTAssertEqual(macHello, .hello(name: "Test Mac", platform: "macos", version: 1))
+        XCTAssertEqual(phone.overall, .wifi)
+
+        // Text clip -> clipboard + ack
+        let clipBody = Data("Hello from Android over loopback".utf8)
+        let clipID = UUID().companionString
+        let clip = CompanionClipHeader(id: clipID, kind: .text, mime: "text/plain", size: clipBody.count)
+        try await sendBytes(try sealer.seal(CompanionMessage.clip(clip, body: clipBody).encoded()))
+        let ack = try await nextMessage()
+        XCTAssertEqual(ack, .ack(id: clipID))
+        XCTAssertEqual(pasteboard.string(forType: .string), "Hello from Android over loopback")
+
+        // Ping -> pong
+        try await sendBytes(try sealer.seal(CompanionMessage.ping.encoded()))
+        let pong = try await nextMessage()
+        XCTAssertEqual(pong, .pong)
+
+        // Unpair -> Frog forgets phone
+        try await sendBytes(try sealer.seal(CompanionMessage.unpair.encoded()))
+        for _ in 0..<40 where !phone.phones.isEmpty {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(phone.phones.isEmpty)
+        XCTAssertEqual(phone.overall, .offline)
     }
 }
 

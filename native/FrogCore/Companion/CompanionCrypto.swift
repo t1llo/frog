@@ -149,11 +149,29 @@ public struct CompanionByteQueue: Sendable {
         return CompanionBytes.uint32(storage, at: offset)
     }
 
+    public func peek(upTo max: Int) -> Data? {
+        guard count > 0, max > 0 else { return nil }
+        let n = min(count, max)
+        let start = storage.startIndex + offset
+        return storage.subdata(in: start..<start + n)
+    }
+
+    public mutating func skip(_ n: Int) {
+        guard n > 0 else { return }
+        offset = min(storage.count, offset + n)
+        compactIfNeeded()
+    }
+
     public mutating func read(_ n: Int) -> Data? {
         guard count >= n else { return nil }
         let start = storage.startIndex + offset
         let out = storage.subdata(in: start..<start + n)
         offset += n
+        compactIfNeeded()
+        return out
+    }
+
+    private mutating func compactIfNeeded() {
         if offset == storage.count {
             storage = Data()
             offset = 0
@@ -161,7 +179,6 @@ public struct CompanionByteQueue: Sendable {
             storage = storage.subdata(in: storage.startIndex + offset..<storage.endIndex)
             offset = 0
         }
-        return out
     }
 
     public mutating func removeAll() {
@@ -189,10 +206,11 @@ public struct CompanionFrameReader: Sendable {
     }
 
     /// The next `sealed` payload without its length, or nil while incomplete. Throws as soon as a
-    /// length outside 16...268,436,480 is seen.
-    public mutating func readSealedFrame() throws -> Data? {
+    /// length outside 16...`maxLength` is seen.
+    public mutating func readSealedFrame(maxLength: Int = CompanionProtocol.maxSealedLength) throws -> Data? {
         guard let n = queue.peekUInt32() else { return nil }
-        guard n >= UInt32(CompanionProtocol.minSealedLength), n <= UInt32(CompanionProtocol.maxSealedLength) else {
+        let limit = min(maxLength, CompanionProtocol.maxSealedLength)
+        guard n >= UInt32(CompanionProtocol.minSealedLength), n <= UInt32(limit) else {
             throw CompanionFrameError.invalidLength(n)
         }
         guard queue.count >= 4 + Int(n) else { return nil }

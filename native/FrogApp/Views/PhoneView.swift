@@ -46,7 +46,21 @@ struct PhonePage: View {
                 ForEach(phone.phones) { paired in
                     PhoneRow(paired: paired, connection: phone.connection(for: paired)) { phone.unpair(paired) }
                 }
+                if !phone.keyProblems.isEmpty {
+                    FrogRow("A phone’s pairing key could not be read from the Keychain.") {
+                        Button("Try again") { phone.retryKeys() }.buttonStyle(.frog())
+                    }
+                }
                 if let issue = Self.bluetoothIssue(phone.bluetooth) { FrogRowNote(text: issue, tone: FrogStyle.warning) }
+            }
+            if phone.frogConnectRunning {
+                FrogRowNote(text: "Frog Connect is also running. Quit Frog Connect or turn off Phone in Frog so only one app answers your phone.",
+                            tone: FrogStyle.warning)
+            }
+            if phone.localNetworkDenied {
+                FrogRowNote(text: "Local Network access is off: Privacy & Security → Local Network.", tone: FrogStyle.warning)
+            } else if phone.portTaken, !phone.frogConnectRunning {
+                FrogRowNote(text: "Port 47321 is in use; your phone still finds Frog on Wi-Fi through Bonjour.")
             }
         }
     }

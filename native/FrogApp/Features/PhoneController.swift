@@ -24,7 +24,7 @@ final class PhoneController: ObservableObject {
     /// The QR code while it is shown, and the phone that paired with it.
     struct Pairing: Equatable {
         let secret: Data
-        let url: String
+        var url: String
         let expiresAt: Date
         var pairedPhoneName: String?
 
@@ -33,6 +33,7 @@ final class PhoneController: ObservableObject {
 
     static let pairingLifetime: TimeInterval = 10 * 60
     static let recentLimit = 20
+    static let frogConnectBundleID = "xyz.beffa.frog.connect"
     private static let outboxLimit = 20
     private static let notificationKey = "phoneFile"
     private static let fileCategory = "frog.phone.file"
@@ -44,6 +45,10 @@ final class PhoneController: ObservableObject {
     @Published private(set) var pairing: Pairing?
     @Published private(set) var bluetooth = PhoneBluetoothPeripheral.Availability.unknown
     @Published private(set) var listeningPort: UInt16?
+    @Published private(set) var localNetworkDenied = false
+    @Published private(set) var portTaken = false
+    @Published private(set) var keyProblems: [UUID: PhoneKeyProblem] = [:]
+    @Published private(set) var frogConnectRunning = false
     /// Sends new copies of text and images; set from `auto-send` in `[phone]`.
     @Published var autoSend = true
 
@@ -52,6 +57,7 @@ final class PhoneController: ObservableObject {
     private let clipboard: ClipboardHistoryStore
     private let downloads: URL
     private let startsTransports: Bool
+    private let ipv4Addresses: () -> [String]
     private var tcp: PhoneTCPServer?
     private var ble: PhoneBluetoothPeripheral?
     private var sessions: [UUID: CompanionSession] = [:]
@@ -60,6 +66,8 @@ final class PhoneController: ObservableObject {
     /// The last 64 received clip IDs, lowercased.
     private var receivedIDs: [String] = []
     private var pairingExpiry: Task<Void, Never>?
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var keyBackoff = PhoneKeyRetryBackoff()
     private var running = false
     private var askedForNotifications = false
     private let log = Logger(subsystem: "frog", category: "phone")
@@ -70,13 +78,16 @@ final class PhoneController: ObservableObject {
     }
 
     init(store: PhonePairingStore, clipboard: ClipboardHistoryStore, downloads: URL? = nil,
-         macName: String = Host.current().localizedName ?? "Mac", startsTransports: Bool = true) {
+         macName: String = PhoneNetwork.computerName(), startsTransports: Bool = true,
+         ipv4Addresses: @escaping () -> [String] = PhoneNetwork.ipv4Addresses) {
         self.store = store
         self.clipboard = clipboard
         self.downloads = downloads ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
         self.macName = macName
         self.startsTransports = startsTransports
+        self.ipv4Addresses = ipv4Addresses
         phones = store.phones
+        keyProblems = store.keyProblems
     }
 
     // MARK: Lifecycle
@@ -93,8 +104,15 @@ final class PhoneController: ObservableObject {
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
         }
         guard startsTransports else { return }
+        watchFrogConnect()
         let tcp = PhoneTCPServer(deviceID: store.macID)
-        tcp.onPortChange = { [weak self] in self?.listeningPort = $0 }
+        tcp.onPortChange = { [weak self] port in
+            self?.listeningPort = port
+            self?.refreshPairingURL()
+        }
+        tcp.onLocalNetworkDeniedChange = { [weak self] in self?.localNetworkDenied = $0 }
+        tcp.onPortTakenChange = { [weak self] in self?.portTaken = $0 }
+        tcp.onNetworkChange = { [weak self] in self?.refreshPairingURL() }
         tcp.onNewPipe = { [weak self] in self?.accept($0) }
         tcp.start()
         self.tcp = tcp
@@ -109,6 +127,7 @@ final class PhoneController: ObservableObject {
         guard running else { return }
         running = false
         NotificationRouter.shared.unregister(key: Self.notificationKey)
+        unwatchFrogConnect()
         endPairing()
         for session in Array(sessions.values) { session.close(reason: "Phone turned off") }
         sessions = [:]
@@ -116,8 +135,32 @@ final class PhoneController: ObservableObject {
         tcp?.stop(); tcp = nil
         ble?.stop(); ble = nil
         listeningPort = nil
+        localNetworkDenied = false
+        portTaken = false
         bluetooth = .unknown
+        frogConnectRunning = false
         connections = [:]
+    }
+
+    private func watchFrogConnect() {
+        frogConnectRunning = NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == Self.frogConnectBundleID }
+        let center = NSWorkspace.shared.notificationCenter
+        let refresh: @Sendable (Notification) -> Void = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.running else { return }
+                self.frogConnectRunning = NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == Self.frogConnectBundleID }
+            }
+        }
+        workspaceObservers = [
+            center.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: nil, using: refresh),
+            center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: nil, using: refresh),
+        ]
+    }
+
+    private func unwatchFrogConnect() {
+        let center = NSWorkspace.shared.notificationCenter
+        for observer in workspaceObservers { center.removeObserver(observer) }
+        workspaceObservers = []
     }
 
     // MARK: Status
@@ -142,10 +185,15 @@ final class PhoneController: ObservableObject {
     func beginPairing() {
         // A Phone page still on screen after Phone was turned off holds a stopped controller: it pairs nothing.
         guard running else { return }
+        do {
+            try store.ensureMacIDPersisted()
+        } catch {
+            log.error("Could not save Mac ID before pairing: \(error.localizedDescription, privacy: .public)")
+        }
         let secret = CompanionBytes.random(count: CompanionProtocol.secretLength)
         let url = CompanionPairingURL(macID: store.macID, macName: macName, secret: secret,
                                       port: listeningPort ?? CompanionProtocol.defaultTCPPort,
-                                      hosts: PhoneNetwork.ipv4Addresses()).string
+                                      hosts: ipv4Addresses()).string
         pairing = Pairing(secret: secret, url: url, expiresAt: Date().addingTimeInterval(Self.pairingLifetime))
         pairingExpiry?.cancel()
         pairingExpiry = Task { [weak self] in
@@ -153,6 +201,31 @@ final class PhoneController: ObservableObject {
             guard !Task.isCancelled, let self, self.pairing?.secret == secret, self.pairing?.pairedPhoneName == nil else { return }
             self.endPairing()
         }
+    }
+
+    /// Rebuilds the QR code URL when the bound port or network addresses change while the code is shown.
+    func refreshPairingURL() {
+        guard var current = pairing, current.isPending() else { return }
+        let url = CompanionPairingURL(macID: store.macID, macName: macName, secret: current.secret,
+                                      port: listeningPort ?? CompanionProtocol.defaultTCPPort,
+                                      hosts: ipv4Addresses()).string
+        guard url != current.url else { return }
+        current.url = url
+        pairing = current
+    }
+
+    /// Updates the known bound port (used by the TCP listener and tests).
+    func updateListeningPort(_ port: UInt16?) {
+        guard listeningPort != port else { return }
+        listeningPort = port
+        refreshPairingURL()
+    }
+
+    /// Retries reading pairing keys that the Keychain previously refused.
+    func retryKeys() {
+        keyBackoff = PhoneKeyRetryBackoff()
+        store.reloadSecrets()
+        keyProblems = store.keyProblems
     }
 
     /// Hides the QR code and forgets its secret.
@@ -176,6 +249,7 @@ final class PhoneController: ObservableObject {
         do { try store.remove(id) } catch { log.error("Could not forget a phone: \(error.localizedDescription, privacy: .public)") }
         outbox[id] = nil
         phones = store.phones
+        keyProblems = store.keyProblems
         for session in Array(sessions.values) where session.peerID == id && !session.isClosed { session.close(reason: "forgotten") }
         refreshConnections()
     }
@@ -185,6 +259,12 @@ final class PhoneController: ObservableObject {
     /// Takes a new connection from a transport, or from a test.
     func accept(_ pipe: any CompanionPipe) {
         guard running else { pipe.close(); return }
+        let pendingCount = sessions.values.filter { !$0.isEstablished && !$0.isClosed }.count
+        guard pendingCount < CompanionProtocol.maxPendingConnections else {
+            log.info("Refusing a connection: too many waiting for their hello")
+            pipe.close()
+            return
+        }
         let session = CompanionSession(pipe: pipe, localID: store.macID, localName: macName)
         session.delegate = self
         sessions[session.id] = session
@@ -399,20 +479,38 @@ extension PhoneController: CompanionSessionDelegate {
     func session(_ session: CompanionSession, secretsForClient clientID: UUID) -> [CompanionSecretCandidate] {
         var candidates: [CompanionSecretCandidate] = []
         if let stored = store.secret(for: clientID) { candidates.append(.init(secret: stored, isPending: false)) }
-        if let pending = pendingSecret { candidates.append(.init(secret: pending, isPending: true)) }
+        if keyProblems != store.keyProblems { keyProblems = store.keyProblems }
+        if let pending = pendingSecret, candidates.first?.secret != pending {
+            candidates.append(.init(secret: pending, isPending: true))
+        }
         return candidates
     }
 
-    func sessionDidEstablish(_ session: CompanionSession, using candidate: CompanionSecretCandidate) {
-        guard let peer = session.peerID else { return }
+    func session(_ session: CompanionSession, didRefuseUnknownClient clientID: UUID) {
+        guard case .unreadable = store.keyProblems[clientID], keyBackoff.allows(Date()) else { return }
+        store.reloadSecrets(only: [clientID])
+        keyProblems = store.keyProblems
+        if case .unreadable = keyProblems[clientID] {
+            keyBackoff.failed(at: Date())
+        } else {
+            keyBackoff = PhoneKeyRetryBackoff()
+        }
+    }
+
+    func sessionDidEstablish(_ session: CompanionSession, using candidate: CompanionSecretCandidate) -> Bool {
+        guard let peer = session.peerID else { return false }
         let name = session.peerName.isEmpty ? "Android phone" : session.peerName
         if candidate.isPending {
+            // One code, one phone, and only while it is still on screen and unexpired.
+            guard let current = pairing, current.isPending(), current.secret == candidate.secret else {
+                log.info("Refused a pairing: its code was withdrawn, expired or already used")
+                return false
+            }
             do {
                 try store.save(id: peer, name: name, secret: candidate.secret)
             } catch {
                 log.error("Could not store a pairing: \(error.localizedDescription, privacy: .public)")
-                session.close(reason: "pairing not stored")
-                return
+                return false
             }
             pairing?.pairedPhoneName = name
             pairingExpiry?.cancel()
@@ -420,12 +518,14 @@ extension PhoneController: CompanionSessionDelegate {
             store.rename(peer, to: name)
         }
         phones = store.phones
+        keyProblems = store.keyProblems
         // One session per phone and link: the newest wins.
         for other in Array(sessions.values) where other !== session && other.peerID == peer && other.transport == session.transport {
             other.close(reason: "replaced by a newer connection")
         }
         refreshConnections()
         flush(peer)
+        return true
     }
 
     func session(_ session: CompanionSession, didReceiveClip header: CompanionClipHeader, body: Data) -> CompanionReceiveResult {

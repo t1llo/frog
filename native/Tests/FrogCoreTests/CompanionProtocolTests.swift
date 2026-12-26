@@ -228,11 +228,80 @@ final class PhonePairingStoreTests: XCTestCase {
     func testFileNamesAreSafeAndUnique() throws {
         XCTAssertEqual(CompanionFileSaver.sanitized("../a/b:c"), "-a-b-c")
         XCTAssertEqual(CompanionFileSaver.sanitized("  "), "Phone file")
+        XCTAssertEqual(CompanionFileSaver.sanitized("invoice\u{202E}fdp.app"), "invoicefdp.app")
+        XCTAssertEqual(CompanionFileSaver.sanitized("a\nb\rc\0.txt"), "abc.txt")
+        let longEmoji = String(repeating: "🐸", count: 80) + ".pdf"
+        let shortened = CompanionFileSaver.sanitized(longEmoji)
+        XCTAssertLessThanOrEqual(shortened.utf8.count, CompanionFileSaver.maxNameBytes)
+        XCTAssertTrue(shortened.hasSuffix(".pdf"))
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("frog-phone-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let first = try CompanionFileSaver.save(Data([1]), suggestedName: "photo.jpg", in: folder)
         let second = try CompanionFileSaver.save(Data([2]), suggestedName: "photo.jpg", in: folder)
         XCTAssertEqual(first.lastPathComponent, "photo.jpg")
         XCTAssertEqual(second.lastPathComponent, "photo 2.jpg")
+    }
+
+    func testEnsureMacIDPersistedKeepsIDAcrossRestarts() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("frog-phone-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = PhonePairingStore.defaultFile(in: folder)
+        let secrets = InMemoryPhoneSecretStore()
+        let first = PhonePairingStore(fileURL: file, secrets: secrets)
+        XCTAssertFalse(first.macIDPersisted)
+        try first.ensureMacIDPersisted()
+        XCTAssertTrue(first.macIDPersisted)
+        let reloaded = PhonePairingStore(fileURL: file, secrets: secrets)
+        XCTAssertEqual(reloaded.macID, first.macID)
+    }
+
+    func testFailedKeychainReadAndDeleteRecoverCleanly() throws {
+        final class FlakySecretStore: PhoneSecretStore, @unchecked Sendable {
+            var failReads = false
+            var failDeletes = false
+            var readCalls = 0
+            private let inner = InMemoryPhoneSecretStore()
+            struct Boom: Error {}
+            func read(phoneID: UUID) throws -> Data? {
+                readCalls += 1
+                if failReads { throw Boom() }
+                return try inner.read(phoneID: phoneID)
+            }
+            func save(_ secret: Data, phoneID: UUID) throws { try inner.save(secret, phoneID: phoneID) }
+            func delete(phoneID: UUID) throws {
+                if failDeletes { throw Boom() }
+                try inner.delete(phoneID: phoneID)
+            }
+        }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("frog-phone-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = PhonePairingStore.defaultFile(in: folder)
+        let secrets = FlakySecretStore()
+        let phoneID = UUID()
+        let initial = PhonePairingStore(fileURL: file, secrets: secrets)
+        try initial.save(id: phoneID, name: "Test phone", secret: CompanionVector.secret)
+
+        // Simulate locked Keychain on relaunch: one failed read records keyProblem without spamming Keychain.
+        secrets.failReads = true
+        let locked = PhonePairingStore(fileURL: file, secrets: secrets)
+        XCTAssertNil(locked.secret(for: phoneID))
+        XCTAssertNotNil(locked.keyProblems[phoneID])
+        let callsAfterFirstFail = secrets.readCalls
+        XCTAssertNil(locked.secret(for: phoneID))
+        XCTAssertEqual(secrets.readCalls, callsAfterFirstFail, "Must not hammer Keychain while key problem is open")
+
+        // Unlocking Keychain and reloading recovers the secret.
+        secrets.failReads = false
+        locked.reloadSecrets()
+        XCTAssertTrue(locked.keyProblems.isEmpty)
+        XCTAssertEqual(locked.secret(for: phoneID), CompanionVector.secret)
+
+        // Failing Keychain delete on unpair records forgottenKey and deletes it on next launch.
+        secrets.failDeletes = true
+        try locked.remove(phoneID)
+        XCTAssertEqual(try secrets.read(phoneID: phoneID), CompanionVector.secret, "Still in Keychain while delete failed")
+        secrets.failDeletes = false
+        _ = PhonePairingStore(fileURL: file, secrets: secrets)
+        XCTAssertNil(try secrets.read(phoneID: phoneID), "Forgotten key deleted on next launch")
     }
 }

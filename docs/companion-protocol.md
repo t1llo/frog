@@ -20,11 +20,14 @@ The Mac shows a QR code whose text is:
 frog://pair?v=1&id=<mac uuid>&n=<mac name, percent-encoded>&k=<secret base64url>&p=<tcp port>&h=<comma-separated IPv4 addresses>
 ```
 
-While the QR code is shown, that secret is the Mac's **pending secret**. The phone stores the Mac's
-ID, name, secret, port and hosts, then connects. When the Mac receives a handshake from a client ID
-it does not know, it uses the pending secret; if that client's `hello` decrypts, the Mac stores
-`{clientId, name, secret}` permanently and clears the pending secret. A client ID the Mac does not
-know while no pending secret exists is disconnected immediately.
+While the QR code is shown (at most 10 minutes), that secret is the Mac's **pending secret**. The phone
+stores the Mac's ID, name, secret, port and hosts, then connects. When the Mac receives a handshake from a
+client ID it does not know, it uses the pending secret; if that client's `hello` decrypts and the code is
+still shown, unexpired and unused, the Mac stores `{clientId, name, secret}` permanently, clears the pending
+secret and sends its own `hello`. A client ID the Mac does not know while no pending secret exists is
+disconnected immediately, without a server handshake. If the code was withdrawn, expired or already used, or
+the pairing could not be stored, the Mac closes without sending its `hello`, so the phone does not take
+itself for paired.
 
 ## 2. Handshake (cleartext)
 
@@ -85,7 +88,9 @@ The header always has a `"type"`. Unknown types are ignored; unknown fields are 
 | `unpair` | — | none |
 
 - The first frame in each direction must be `hello`. The server sends its `hello` only after the
-  client's `hello` decrypted.
+  client's `hello` decrypted and, for a new pairing, after it stored the phone. Before authentication, the
+  client's first frame may be at most 64 KiB, the handshake and `hello` must finish within 15 s, and at most
+  8 unauthenticated connections may wait at once.
 - `text` bodies are UTF-8 with `mime` `text/plain`. `image` bodies are PNG or JPEG with the
   matching `mime`. `file` bodies are the raw file.
 - A receiver sends `ack` after it has stored a clip. It remembers the last 64 clip IDs and drops a
@@ -115,8 +120,9 @@ The header always has a `"type"`. Unknown types are ignored; unknown fields are 
   `min(central.maximumUpdateValueLength, 512)`. Chunk boundaries mean nothing.
 - The pairing QR's `n` is RFC 3986 percent-encoded (`%20` for a space; `+` is a literal plus).
   UUIDs are parsed case-insensitively and written lowercase.
-- The stream starts when the phone has subscribed to tx and writes its handshake. A new
-  subscription resets the stream on the Mac. One phone at a time over Bluetooth.
+- The stream starts when the phone has subscribed to tx and writes its handshake. Each subscribed central
+  gets its own pipe and session (up to 4 at once), so a nearby device cannot interrupt the paired phone's
+  link; only the same central subscribing again replaces its own pipe.
 - The phone uses Bluetooth only when no TCP connection works, and retries TCP every 30 s while on
   Bluetooth; when TCP succeeds, it drops the Bluetooth link.
 

@@ -16,6 +16,12 @@ public enum CompanionProtocol {
     public static let minSealedLength = 16
     /// 256 MiB + 1 KiB
     public static let maxSealedLength = 268_436_480
+    /// The client's first frame (its `hello`) is tiny; a bigger one is refused before buffering.
+    public static let maxHelloSealedLength = 64 * 1024
+    /// From accept to an established session.
+    public static let handshakeDeadline: TimeInterval = 15
+    /// Connections that may wait for their `hello` at once.
+    public static let maxPendingConnections = 8
 
     public static let maxClipTCP = 200 * 1024 * 1024
     public static let maxClipBluetooth = 1024 * 1024
@@ -28,12 +34,17 @@ public enum CompanionProtocol {
 
     public static let defaultTCPPort: UInt16 = 47321
     public static let bonjourType = "_frogcompanion._tcp"
+    public static let bonjourTXTKey = "id"
 
     public static let bleServiceUUID = "F0C00001-2A32-4AC4-AF29-8824B655BF6F"
     public static let bleRxUUID = "F0C00002-2A32-4AC4-AF29-8824B655BF6F"
     public static let bleTxUUID = "F0C00003-2A32-4AC4-AF29-8824B655BF6F"
+    public static let bleLocalName = "Frog"
     /// An ATT value is at most 512 bytes, whatever the MTU.
     public static let maxBluetoothChunk = 512
+
+    public static let platformMac = "macos"
+    public static let platformAndroid = "android"
 
     public static let infoC2S = Data("frog-companion/v1/c2s".utf8)
     public static let infoS2C = Data("frog-companion/v1/s2c".utf8)

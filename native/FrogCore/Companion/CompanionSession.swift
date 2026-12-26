@@ -37,11 +37,18 @@ public enum CompanionReceiveResult: Sendable, Equatable {
 @MainActor
 public protocol CompanionSessionDelegate: AnyObject {
     func session(_ session: CompanionSession, secretsForClient clientID: UUID) -> [CompanionSecretCandidate]
-    func sessionDidEstablish(_ session: CompanionSession, using candidate: CompanionSecretCandidate)
+    /// Called before closing when a client ID has no candidate secret (e.g. a paired phone whose key could not be read).
+    func session(_ session: CompanionSession, didRefuseUnknownClient clientID: UUID)
+    /// Validates and stores the pairing if pending. Return false to close without sending the Mac's `hello`.
+    func sessionDidEstablish(_ session: CompanionSession, using candidate: CompanionSecretCandidate) -> Bool
     func session(_ session: CompanionSession, didReceiveClip header: CompanionClipHeader, body: Data) -> CompanionReceiveResult
     func session(_ session: CompanionSession, didReceiveAck clipID: String)
     func sessionDidReceiveUnpair(_ session: CompanionSession)
     func sessionDidClose(_ session: CompanionSession)
+}
+
+public extension CompanionSessionDelegate {
+    func session(_ session: CompanionSession, didRefuseUnknownClient clientID: UUID) {}
 }
 
 /// Runs Frog Companion protocol v1 as the server, the Mac, over any `CompanionPipe`.
@@ -78,28 +85,37 @@ public final class CompanionSession {
     private var reader = CompanionFrameReader()
     private var sealer: CompanionFrameSealer?
     private var opener: CompanionFrameOpener?
+    /// The Mac's sealed `hello`, held until `sessionDidEstablish` accepts the session.
+    private var heldReply: Data?
+    private var startedAt = Date()
     private var lastSent = Date()
     private var lastReceived = Date()
     private var ticker: Task<Void, Never>?
     private let clock: () -> Date
+    private let randomNonce: () -> Data
     private let tickInterval: Duration?
     private static let log = Logger(subsystem: "frog", category: "phone")
 
     /// `tickInterval` nil leaves the timers to `tick()`, which tests call with their own clock.
     public init(pipe: any CompanionPipe, localID: UUID, localName: String,
-                clock: @escaping () -> Date = Date.init, tickInterval: Duration? = .seconds(1)) {
+                clock: @escaping () -> Date = Date.init,
+                randomNonce: @escaping () -> Data = { CompanionBytes.random(count: CompanionProtocol.nonceLength) },
+                tickInterval: Duration? = .seconds(1)) {
         self.pipe = pipe
         self.localID = localID
         self.localName = localName
         self.clock = clock
+        self.randomNonce = randomNonce
         self.tickInterval = tickInterval
     }
 
     public func start() {
         pipe.onReceive = { [weak self] data in self?.receive(data) }
         pipe.onClose = { [weak self] in self?.close(reason: "pipe closed") }
-        lastSent = clock()
-        lastReceived = clock()
+        let now = clock()
+        startedAt = now
+        lastSent = now
+        lastReceived = now
         pipe.start()
         guard let tickInterval else { return }
         ticker = Task { [weak self] in
@@ -116,8 +132,15 @@ public final class CompanionSession {
         guard isEstablished, var sealer else { throw Failure.notEstablished }
         let frame = try sealer.seal(message.encoded())
         self.sealer = sealer
-        pipe.send(frame)
+        let prefix = takeHeldReply()
+        pipe.send(prefix.isEmpty ? frame : prefix + frame)
         lastSent = clock()
+    }
+
+    /// The Mac's `hello`, once: whatever is written next must follow it.
+    private func takeHeldReply() -> Data {
+        defer { heldReply = nil }
+        return heldReply ?? Data()
     }
 
     /// Sends `unpair`, as far as it goes, and closes.
@@ -133,6 +156,9 @@ public final class CompanionSession {
         ticker?.cancel()
         ticker = nil
         reader = CompanionFrameReader()
+        sealer = nil
+        opener = nil
+        heldReply = nil
         pipe.onReceive = nil
         pipe.onClose = nil
         pipe.close()
@@ -161,14 +187,17 @@ public final class CompanionSession {
             case .awaitingHandshake:
                 guard let hello = try reader.readHandshake() else { return }
                 let candidates = delegate?.session(self, secretsForClient: hello.deviceID) ?? []
-                guard !candidates.isEmpty else { throw Failure.unknownClient }
-                let mine = CompanionHandshake.random(deviceID: localID)
+                guard !candidates.isEmpty else {
+                    delegate?.session(self, didRefuseUnknownClient: hello.deviceID)
+                    throw Failure.unknownClient
+                }
+                let mine = CompanionHandshake(deviceID: localID, nonce: randomNonce())
                 pipe.send(mine.encoded())
                 lastSent = clock()
                 phase = .awaitingHello(clientID: hello.deviceID, clientNonce: hello.nonce, serverNonce: mine.nonce, candidates: candidates)
 
             case let .awaitingHello(clientID, clientNonce, serverNonce, candidates):
-                guard let sealed = try reader.readSealedFrame() else { return }
+                guard let sealed = try reader.readSealedFrame(maxLength: CompanionProtocol.maxHelloSealedLength) else { return }
                 // Each candidate secret, the stored one first, is tried on the client's first frame.
                 var match: (CompanionKeys, CompanionSecretCandidate, Data)?
                 for candidate in candidates {
@@ -181,13 +210,25 @@ public final class CompanionSession {
                 guard let (keys, candidate, plaintext) = match else { throw CompanionFrameError.decryptFailed }
                 guard case let .hello(name, platform, _) = try CompanionMessage.decode(plaintext) else { throw Failure.expectedHello }
                 opener = CompanionFrameOpener(key: keys.clientToServer, counter: 1)
-                sealer = CompanionFrameSealer(key: keys.serverToClient)
+                var newSealer = CompanionFrameSealer(key: keys.serverToClient)
+                let reply = try newSealer.seal(CompanionMessage.hello(name: localName, platform: CompanionProtocol.platformMac,
+                                                                      version: CompanionProtocol.version).encoded())
+                sealer = newSealer
+                heldReply = reply
                 peerID = clientID
                 peerName = name
                 peerPlatform = platform
                 phase = .established
-                try send(.hello(name: localName, platform: "macos", version: CompanionProtocol.version))
-                delegate?.sessionDidEstablish(self, using: candidate)
+                let accepted = delegate?.sessionDidEstablish(self, using: candidate) ?? true
+                guard accepted, isEstablished else {
+                    close(reason: "pairing not accepted")
+                    return
+                }
+                let pending = takeHeldReply()
+                if !pending.isEmpty {
+                    pipe.send(pending)
+                    lastSent = clock()
+                }
 
             case .established:
                 guard let sealed = try reader.readSealedFrame(), var opener else { return }
@@ -231,14 +272,20 @@ public final class CompanionSession {
 
     // MARK: Timers
 
-    /// Closes after 60 s of silence and pings after 15 s (TCP) or 25 s (Bluetooth) without sending.
+    /// Closes after the handshake deadline (15 s before `hello`) or 60 s of silence, and pings after
+    /// 15 s (TCP) or 25 s (Bluetooth) without sending.
     public func tick() {
+        if case .closed = phase { return }
         let now = clock()
+        if !isEstablished, now.timeIntervalSince(startedAt) >= CompanionProtocol.handshakeDeadline {
+            close(reason: "handshake timeout")
+            return
+        }
         if now.timeIntervalSince(lastReceived) >= CompanionProtocol.receiveTimeout {
             close(reason: "timeout")
             return
         }
-        if isEstablished, now.timeIntervalSince(lastSent) >= transport.pingInterval {
+        if isEstablished, heldReply == nil, now.timeIntervalSince(lastSent) >= transport.pingInterval {
             try? send(.ping)
         }
     }
